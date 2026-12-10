@@ -2,6 +2,10 @@ pub mod shellenv;
 pub mod source;
 pub mod store;
 pub mod sync;
+pub mod tools;
+pub mod hooks;
+pub mod worktree;
+pub mod session;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
