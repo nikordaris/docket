@@ -41,7 +41,7 @@ pub fn agent_name(slug: &str) -> String {
 }
 
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
-    let mut item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
+    let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let tags = item.effective_tags();
     let name = agent_name(slug);
@@ -68,8 +68,11 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
         herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
     }
     if item.session.as_deref() != Some(&name) {
-        item.session = Some(name.clone());
-        store.write_item(&item)?;
+        store.update_item(slug, |now| {
+            let mut r = now?;
+            r.session = Some(name.clone());
+            Some(r)
+        })?;
     }
     Ok(Session { agent: name, cwd })
 }
@@ -77,11 +80,21 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
 /// The real Herdr, through its CLI.
 pub struct HerdrCli {
     pub tools: Tools,
+    /// Herdr session name; `None` is Herdr's default session (shared with the Herdr TUI).
+    pub session: Option<String>,
 }
 
 impl HerdrCli {
+    fn herdr(&self) -> std::process::Command {
+        let mut c = self.tools.cmd("herdr");
+        if let Some(s) = &self.session {
+            c.args(["--session", s]);
+        }
+        c
+    }
+
     fn run(&self, args: &[&str]) -> Result<serde_json::Value, String> {
-        let o = self.tools.cmd("herdr").args(args).output().map_err(|e| format!("cannot run herdr: {e}"))?;
+        let o = self.herdr().args(args).output().map_err(|e| format!("cannot run herdr: {e}"))?;
         let out = String::from_utf8_lossy(&o.stdout).into_owned();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap_or(serde_json::Value::Null);
         if !o.status.success() || v.get("error").is_some() {
@@ -95,8 +108,7 @@ impl HerdrCli {
     }
 
     fn server_running(&self) -> bool {
-        self.tools
-            .cmd("herdr")
+        self.herdr()
             .args(["status", "server"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).contains("status: running"))
@@ -109,9 +121,24 @@ impl Herdr for HerdrCli {
         if self.server_running() {
             return Ok(());
         }
-        // `herdr server` starts the headless server and returns once it is up.
-        let _ = self.tools.cmd("herdr").arg("server").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-        for _ in 0..50 {
+        // `herdr server` runs the headless server in the foreground. Start it detached, in its
+        // own process group, so it keeps running after Docket quits; then wait until it answers.
+        let mut c = self.herdr();
+        c.arg("server")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        let mut child = c.spawn().map_err(|e| format!("cannot start herdr server: {e}"))?;
+        // Reap it whenever it exits so it never lingers as a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        for _ in 0..100 {
             if self.server_running() {
                 return Ok(());
             }
@@ -248,6 +275,20 @@ mod tests {
         assert!(matches!(err, OpenError::Worktree(WorktreeError::UnmappedRepo(_))));
         assert!(herdr.calls.lock().unwrap().is_empty());
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap(), it);
+    }
+
+    /// Live check against the installed Herdr, in a throwaway session.
+    /// Run with `cargo test --lib -- --ignored herdr_server`.
+    #[test]
+    #[ignore]
+    fn herdr_server_starts_detached() {
+        let h = HerdrCli { tools: Tools::login(), session: Some("docket-test".into()) };
+        let t = std::time::Instant::now();
+        h.ensure_server().unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(12));
+        assert!(h.server_running());
+        h.ensure_server().unwrap(); // already running: returns at once
+        let _ = h.herdr().args(["server", "stop"]).output();
     }
 
     #[test]

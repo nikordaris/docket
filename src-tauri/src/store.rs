@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 pub type Tags = BTreeMap<String, String>;
 
+static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {
@@ -193,6 +195,22 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Read-modify-write one item under a process-wide lock, so sync and the UI never lose
+    /// each other's changes. `f` gets the current record (if any) and returns what to store
+    /// (`None` leaves the file alone). Returns what was stored.
+    pub fn update_item(
+        &self,
+        slug: &str,
+        f: impl FnOnce(Option<ItemRecord>) -> Option<ItemRecord>,
+    ) -> io::Result<Option<ItemRecord>> {
+        let _g = ITEM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let next = f(self.read_item(slug)?);
+        if let Some(n) = &next {
+            self.write_item(n)?;
+        }
+        Ok(next)
     }
 
     pub fn write_item(&self, item: &ItemRecord) -> io::Result<()> {

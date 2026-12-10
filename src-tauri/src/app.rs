@@ -52,9 +52,15 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Slugs come from the UI; refuse anything that could leave `items/`.
+pub fn check_slug(slug: &str) -> Result<(), String> {
+    let ok = !slug.is_empty() && slug.len() <= 64 && slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if ok { Ok(()) } else { Err(format!("invalid item `{slug}`")) }
+}
+
 impl Inner {
     fn herdr(&self) -> HerdrCli {
-        HerdrCli { tools: self.tools.clone() }
+        HerdrCli { tools: self.tools.clone(), session: None }
     }
 
     fn sync_one(&self, id: &str) {
@@ -193,6 +199,7 @@ pub struct DocTab {
 /// `doc.md` first, then `notes/*.md` by name.
 #[tauri::command]
 pub fn read_docs(state: State<AppState>, slug: String) -> Result<Vec<DocTab>, String> {
+    check_slug(&slug)?;
     let dir = state.0.store.item_dir(&slug);
     let mut tabs = vec![DocTab {
         name: "doc.md".into(),
@@ -213,16 +220,24 @@ pub fn read_docs(state: State<AppState>, slug: String) -> Result<Vec<DocTab>, St
 
 #[tauri::command]
 pub fn set_user_tags(state: State<AppState>, slug: String, tags: Tags) -> Result<(), String> {
-    let mut it = state.0.store.read_item(&slug).map_err(err)?.ok_or("no such item")?;
-    it.user_tags = tags;
-    state.0.store.write_item(&it).map_err(err)
+    check_slug(&slug)?;
+    let r = state.0.store.update_item(&slug, |now| {
+        let mut r = now?;
+        r.user_tags = tags;
+        Some(r)
+    });
+    r.map_err(err)?.map(|_| ()).ok_or_else(|| "no such item".into())
 }
 
 #[tauri::command]
 pub fn set_done(state: State<AppState>, slug: String, done: bool) -> Result<(), String> {
-    let mut it = state.0.store.read_item(&slug).map_err(err)?.ok_or("no such item")?;
-    it.state = if done { ItemState::Done } else { ItemState::Open };
-    state.0.store.write_item(&it).map_err(err)
+    check_slug(&slug)?;
+    let r = state.0.store.update_item(&slug, |now| {
+        let mut r = now?;
+        r.state = if done { ItemState::Done } else { ItemState::Open };
+        Some(r)
+    });
+    r.map_err(err)?.map(|_| ()).ok_or_else(|| "no such item".into())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -234,6 +249,7 @@ pub struct Selection {
 
 #[tauri::command]
 pub fn save_selection(state: State<AppState>, slug: String, selection: Selection) -> Result<(), String> {
+    check_slug(&slug)?;
     if selection.text.chars().count() > SELECTION_CAP + 200 {
         return Err("selection too long".into());
     }
@@ -243,12 +259,14 @@ pub fn save_selection(state: State<AppState>, slug: String, selection: Selection
 
 #[tauri::command]
 pub fn read_selection(state: State<AppState>, slug: String) -> Option<Selection> {
+    check_slug(&slug).ok()?;
     let p = state.0.store.item_dir(&slug).join("selection.json");
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
 }
 
 #[tauri::command]
 pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), String> {
+    check_slug(&slug)?;
     match std::fs::remove_file(state.0.store.item_dir(&slug).join("selection.json")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
         _ => Ok(()),
@@ -259,6 +277,7 @@ pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), Strin
 
 #[tauri::command]
 pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
+    check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools, &s.herdr(), &slug).map_err(err))
         .await
@@ -268,6 +287,7 @@ pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Sessi
 /// Whether the item's Claude agent is alive in Herdr.
 #[tauri::command]
 pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<bool, String> {
+    check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use crate::session::Herdr;
@@ -303,6 +323,9 @@ pub fn pty_spawn(
     rows: u16,
     on_data: Channel<String>,
 ) -> Result<u32, String> {
+    if let TermKind::Chat { slug } | TermKind::Shell { slug } = &term {
+        check_slug(slug)?;
+    }
     let st = &state.0;
     let herdr = st.tools.which("herdr").unwrap_or_else(|| "herdr".into());
     let mut cmd = match &term {
@@ -505,4 +528,38 @@ pub async fn open_add_source(state: State<'_, AppState>) -> Result<String, Strin
     })
     .await
     .map_err(err)?
+}
+
+#[cfg(test)]
+mod tests {
+    /// Live, read-only: the bundled GitHub source through the real sync, in a temp store.
+    /// Run with `cargo test --lib -- --ignored live_github`.
+    #[test]
+    #[ignore]
+    fn live_github_prs_sync() {
+        let t = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(t.path());
+        store.init().unwrap();
+        super::install_bundled(&store).unwrap();
+        assert!(crate::sync::sync(&store, "github-prs").is_err(), "bundled source must start disabled");
+        store.enable_source("github-prs").unwrap();
+        let r = crate::sync::sync(&store, "github-prs").unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let items = store.list_items().unwrap();
+        assert_eq!(items.len(), r.added);
+        let first = &items[0];
+        let doc = std::fs::read_to_string(store.item_dir(&first.slug).join("doc.md")).unwrap();
+        assert!(doc.starts_with("# "));
+        eprintln!("synced {} PRs; newest: {} ({} bytes of doc)", r.added, first.title, doc.len());
+        let again = crate::sync::sync(&store, "github-prs").unwrap();
+        assert_eq!((again.added, again.updated), (0, 0));
+    }
+
+    #[test]
+    fn slugs_cannot_escape() {
+        assert!(super::check_slug("github-prs-0123456789ab").is_ok());
+        for bad in ["", "../x", "a/b", "A", "x.md"] {
+            assert!(super::check_slug(bad).is_err(), "{bad}");
+        }
+    }
 }

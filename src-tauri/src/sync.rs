@@ -47,9 +47,12 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
                 continue;
             }
         };
-        let rec = merge(existing.as_ref(), source_id, &slug, item);
-        write_atomic(&store.item_dir(&slug).join("doc.md"), doc.as_bytes())?;
-        store.write_item(&rec)?;
+        // Merge against the record as it is now, not as it was before the render.
+        store.update_item(&slug, |now| {
+            let rec = merge(now.as_ref(), source_id, &slug, item);
+            write_atomic(&store.item_dir(&slug).join("doc.md"), doc.as_bytes()).ok()?;
+            Some(rec)
+        })?;
         if existing.is_some() {
             report.updated += 1;
         } else {
@@ -57,7 +60,7 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
         }
     }
 
-    for mut rec in store.list_items()? {
+    for rec in store.list_items()? {
         if rec.source != source_id || rec.state != ItemState::Open || seen.contains(&rec.slug) {
             continue;
         }
@@ -66,9 +69,17 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
         match state {
             Ok(CheckState::Open) => {}
             Ok(CheckState::Closed) => {
-                rec.state = if rec.session.is_some() { ItemState::ClosedAtSource } else { ItemState::Done };
-                store.write_item(&rec)?;
-                report.closed += 1;
+                let closed = store.update_item(&rec.slug, |now| {
+                    let mut r = now?;
+                    if r.state != ItemState::Open {
+                        return None;
+                    }
+                    r.state = if r.session.is_some() { ItemState::ClosedAtSource } else { ItemState::Done };
+                    Some(r)
+                })?;
+                if closed.is_some() {
+                    report.closed += 1;
+                }
             }
             Err(e) => report.errors.push(format!("{}: {e}", rec.id)),
         }
@@ -128,7 +139,12 @@ case "$1" in
     [ -f $CTL/list.sleep ] && sleep 5
     cat $CTL/list.out
     exit $(cat $CTL/list.exit 2>/dev/null || echo 0) ;;
-  render) echo "# rendered"; cat ;;
+  render)
+    # Simulate the user editing tags while a render is in flight.
+    [ -f $CTL/render.edits_tags ] && python3 -c 'import glob,json
+for f in glob.glob("../../items/*/item.json"):
+    d=json.load(open(f)); d["userTags"]["race"]="kept"; json.dump(d,open(f,"w"))'
+    echo "# rendered"; cat ;;
   check) cat > /dev/null; cat $CTL/check.out ;;
 esac
 "##;
@@ -173,7 +189,7 @@ esac
     }
 
     fn quick() -> Limits {
-        Limits { timeout: Duration::from_millis(1500), max_output: 5 * 1024 * 1024 }
+        Limits { timeout: Duration::from_secs(3), max_output: 5 * 1024 * 1024 }
     }
 
     fn setup() -> (tempfile::TempDir, Store) {
@@ -262,6 +278,17 @@ esac
         assert_eq!(a.updated_at, "2026-03-01");
         assert_eq!(a.user_tags.get("jira").unwrap(), "ABC-1");
         assert_eq!(a.effective_tags().get("k").unwrap(), "mine");
+    }
+
+    #[test]
+    fn user_tags_written_during_render_survive() {
+        let (_t, s) = setup();
+        sync_with(&s, "fake", quick()).unwrap();
+        ctl(&s, "render.edits_tags", "");
+        ctl(&s, "list.out", &list_json(&[("a", "2026-04-01"), ("b", "2026-01-02")]));
+        sync_with(&s, "fake", quick()).unwrap();
+        let a = s.read_item(&source::item_slug("fake", "a")).unwrap().unwrap();
+        assert_eq!(a.user_tags.get("race").map(String::as_str), Some("kept"));
     }
 
     #[test]
