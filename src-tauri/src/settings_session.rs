@@ -14,7 +14,6 @@ use std::sync::Mutex;
 
 pub const AGENT: &str = "dk-settings";
 const LABEL: &str = "settings";
-const TITLE: &str = "Docket: settings";
 
 pub fn sessions_dir(store: &Store) -> PathBuf {
     store.root.join("sessions")
@@ -56,7 +55,8 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     let mut deny = Vec::new();
     for rel in ["items", "sources", "workspaces", "bin"] {
         let p = rule_path(&root.join(rel));
-        for tool in ["Read", "Edit", "Write"] {
+        // Claude Code's Edit rules cover Write too; a Write rule only draws a "never matches" warning.
+        for tool in ["Read", "Edit"] {
             deny.push(format!("{tool}({p}/**)"));
         }
     }
@@ -67,14 +67,12 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
         hash_path(store),
     ] {
         let p = rule_path(&f);
-        for tool in ["Read", "Edit", "Write"] {
+        for tool in ["Read", "Edit"] {
             deny.push(format!("{tool}({p})"));
         }
     }
     let own = rule_path(&work_dir(store).join(".claude"));
-    for tool in ["Edit", "Write"] {
-        deny.push(format!("{tool}({own}/**)"));
-    }
+    deny.push(format!("Edit({own}/**)"));
     let v = json!({
         "permissions": {
             "defaultMode": "acceptEdits",
@@ -86,10 +84,18 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     (md, v)
 }
 
-fn hash_of(md: &str, v: &serde_json::Value) -> String {
+/// The `claude` arguments. Local only: no `--remote-control`, since this session can change what
+/// Docket runs and shouldn't be driven from elsewhere.
+fn claude_args(store: &Store) -> Vec<String> {
+    vec!["--settings".into(), settings_path(store).display().to_string()]
+}
+
+/// What the session runs with; a change restarts it.
+fn hash_of(md: &str, v: &serde_json::Value, args: &[String]) -> String {
     let mut h = Sha256::new();
     h.update(md.as_bytes());
     h.update(serde_json::to_vec_pretty(v).expect("serializable"));
+    h.update(args.join("\0").as_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -97,7 +103,8 @@ fn hash_of(md: &str, v: &serde_json::Value) -> String {
 pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     crate::app::install_bundled(store).map_err(|e| e.to_string())?;
     let (md, v) = files(store);
-    let hash = hash_of(&md, &v);
+    let args = claude_args(store);
+    let hash = hash_of(&md, &v, &args);
     herdr.ensure_server()?;
     let current = std::fs::read_to_string(hash_path(store)).unwrap_or_default();
     if herdr.agent_exists(AGENT) && current.trim() == hash {
@@ -108,16 +115,7 @@ pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     write_atomic(&settings_path(store), &serde_json::to_vec_pretty(&v).expect("serializable")).map_err(io)?;
     herdr.close_workspaces_labeled(LABEL)?;
     let pane = herdr.create_workspace(&work_dir(store), LABEL, &[("DOCKET_SESSION".into(), LABEL.into())])?;
-    herdr.start_agent(
-        AGENT,
-        &pane,
-        &[
-            "--settings".into(),
-            settings_path(store).display().to_string(),
-            "--remote-control".into(),
-            TITLE.into(),
-        ],
-    )?;
+    herdr.start_agent(AGENT, &pane, &args)?;
     // Record the hash only once the session runs with it, so a failed start is retried.
     write_atomic(&hash_path(store), hash.as_bytes()).map_err(io)?;
     Ok(AGENT.into())
@@ -162,14 +160,15 @@ mod tests {
         let deny: Vec<String> = serde_json::from_value(p["deny"].clone()).unwrap();
         for want in [
             format!("Read(/{root}/items/**)"),
-            format!("Write(/{root}/workspaces/**)"),
+            format!("Edit(/{root}/workspaces/**)"),
             format!("Edit(/{root}/enabled-plugins.json)"),
             format!("Edit(/{root}/enabled-source-plugins.json)"),
-            format!("Write(/{root}/sessions/settings.json)"),
+            format!("Edit(/{root}/sessions/settings.json)"),
             format!("Edit(/{root}/sessions/settings/.claude/**)"),
         ] {
             assert!(deny.contains(&want), "missing {want}");
         }
+        assert!(!deny.iter().any(|r| r.starts_with("Write(")), "Write rules never match: {deny:?}");
         assert!(md.contains("source-plugins/README.md") && md.contains("workspace-plugins/README.md"));
         assert!(md.contains("review"));
     }
@@ -186,7 +185,7 @@ mod tests {
         let start = calls.iter().find(|c| c.starts_with("start ")).unwrap();
         assert!(start.contains("dk-settings"));
         assert!(start.contains(&format!("--settings {}", settings_path(&store).display())));
-        assert!(start.ends_with("--remote-control Docket: settings"), "no opening prompt: {start}");
+        assert!(!start.contains("--remote-control"), "settings session must be local only: {start}");
     }
 
     #[test]
