@@ -311,12 +311,13 @@ pub async fn open_item(state: State<'_, AppState>, slug: String, workspace: Opti
 }
 
 /// End the item's Claude session, release its workspace directories and unbind it. Returns the
-/// plugins' release failures (the session is ended regardless).
+/// plugins' release failures; then the item stays bound unless `force`.
 #[tauri::command]
-pub async fn close_item(state: State<'_, AppState>, slug: String) -> Result<Vec<String>, String> {
+pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || session::close_item(&s.store, &s.herdr(), &slug).map_err(err))
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || session::close_item(&s.store, &s.herdr(), &slug, force).map_err(err))
         .await
         .map_err(err)?
 }

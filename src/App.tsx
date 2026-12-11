@@ -120,13 +120,30 @@ export default function App() {
         "The item's notes are kept. You can then start fresh in any workspace."
       : "End this Claude session? You can then start fresh in any workspace.";
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
-    api
-      .closeItem(item.slug)
-      .then((problems) => {
-        setChat(problems.length ? { state: "error", msg: `Session ended, but cleanup failed: ${problems.join("; ")}` } : { state: "none" });
-        loadItems();
-      })
-      .catch((e) => setChat({ state: "error", msg: String(e) }));
+    const slug = item.slug;
+    try {
+      const problems = await api.closeItem(slug);
+      if (problems.length && b) {
+        // The item is still bound, so End session can retry once the problem is fixed.
+        const force = await ask(
+          `Claude has stopped, but the item's working folders couldn't be deleted:\n\n${problems.join("\n")}\n\n` +
+            `The item stays in workspace ${b.name}, so you can fix this (e.g. enable the plugin under Workspaces) and End session again.\n\n` +
+            "Or end anyway and leave the folders on disk?",
+          "End anyway",
+        );
+        if (force) {
+          const left = await api.closeItem(slug, true);
+          setChat(left.length ? { state: "error", msg: `Ended. These were left on disk: ${b.dirs.join(", ")}` } : { state: "none" });
+        } else {
+          setChat({ state: "error", msg: `Cleanup failed, item still in ${b.name}: ${problems.join("; ")}` });
+        }
+      } else {
+        setChat({ state: "none" });
+      }
+    } catch (e) {
+      setChat({ state: "error", msg: String(e) });
+    }
+    loadItems();
   };
 
   const onSelect = (s: Selection) => {

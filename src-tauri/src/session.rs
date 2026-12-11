@@ -62,8 +62,9 @@ pub fn open_item(
 /// End the item's session and take it out of its workspace, so it can start fresh in any
 /// workspace. Each workspace plugin then releases what it made for the item (the git plugin
 /// removes the worktree; commits stay on their branch). The item's folder with its notes stays.
-/// Returns the plugins' release failures, if any; the session is ended either way.
-pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str) -> Result<Vec<String>, OpenError> {
+/// The session is always ended. If a plugin fails to release its directories, the item stays bound
+/// (so ending again retries the cleanup) unless `force`; the failures are returned either way.
+pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     // Closing the item's Herdr workspace ends its agent (and frees the worktree).
@@ -72,13 +73,18 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str) -> Result<Vec<St
         Some(b) => workspace::release(store, &b.name, &item),
         None => vec![],
     };
+    let unbind = errors.is_empty() || force;
     store.update_item(slug, |now| {
         let mut r = now?;
         r.session = None;
-        r.workspace = None;
+        if unbind {
+            r.workspace = None;
+        }
         Some(r)
     })?;
-    let _ = std::fs::remove_file(store.item_dir(slug).join("context.json"));
+    if unbind {
+        let _ = std::fs::remove_file(store.item_dir(slug).join("context.json"));
+    }
     Ok(errors)
 }
 
@@ -389,7 +395,7 @@ mod tests {
         open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
         std::fs::write(store.workspace_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
 
-        assert!(close_item(&store, &herdr, slug).unwrap().is_empty());
+        assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!((it.session, it.workspace), (None, None));
         assert!(herdr.agents.lock().unwrap().is_empty());
@@ -398,6 +404,35 @@ mod tests {
         assert!(store.workspace_item_dir("docket", slug).join("notes/a.md").exists());
         open_item(&store, &Tools::current(), &herdr, slug, Some("other")).unwrap();
         assert_eq!(store.read_item(slug).unwrap().unwrap().workspace.unwrap().name, "other");
+    }
+
+    #[test]
+    fn failed_cleanup_keeps_the_item_bound_unless_forced() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        workspace::tests::ready_workspace(&store, "docket");
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
+
+        let errors = close_item(&store, &herdr, slug, false).unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let it = store.read_item(slug).unwrap().unwrap();
+        assert_eq!(it.session, None);
+        assert_eq!(it.workspace.unwrap().name, "docket", "still bound so ending again retries");
+        assert!(store.workspace_dir("docket").join("code/wt/one").exists());
+
+        std::fs::remove_file(store.root.join("ctl/release.fail")).unwrap();
+        assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
+        assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
+        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace, None);
+
+        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
+        assert_eq!(close_item(&store, &herdr, slug, true).unwrap().len(), 1);
+        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace, None, "forced");
     }
 
     #[test]

@@ -71,8 +71,9 @@ Plugins write only inside their own folder.
   - Printing nothing is fine for a plugin with nothing per item.
 - `release` runs when the user ends the item's session (after Claude has stopped). Remove what `prepare` made
   for the item so nothing lingers; the git plugin removes the worktree, which keeps commits on their branch and
-  frees the branch. Docket warns the user first. Make it idempotent. A failure is shown but doesn't stop the
-  session from ending.
+  frees the branch. Docket warns the user first. Make it idempotent. If it fails (exit non-zero), Claude still
+  stops, but the item stays in the workspace so ending again retries `release`; the user can also end anyway and
+  leave the folders.
 - `Item` is `{"slug", "source", "id", "title", "tags", "payload"}`. `tags` includes the tags the user edited.
   `itemDir` is the item's data folder; read it, but leave writing there to Docket and Claude.
 - Exit 0 means success. Any other exit shows stderr in Docket.
