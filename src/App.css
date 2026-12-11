@@ -60,19 +60,27 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .small { font-size: 11px; white-space: pre-wrap; margin: 4px 0 0; max-width: 420px; }
 
 .app { display: flex; flex-direction: column; height: 100%; }
-header { display: flex; align-items: center; gap: 16px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
-header nav { display: flex; gap: 4px; }
-header nav button { border: none; background: none; }
-header nav button.on { background: var(--sel); }
+header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.header-actions, .footer-actions { display: flex; gap: 4px; }
+.header-actions button, .footer-actions button { border: none; background: none; }
+.header-actions button.on, .footer-actions button.on { background: var(--sel); }
+.footer-actions button { font-size: 12px; padding: 2px 8px; }
+footer { display: flex; justify-content: flex-end; padding: 2px 8px; border-top: 1px solid var(--line); background: var(--panel); }
 
-.work {
-  flex: 1; min-height: 0; display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) minmax(0, 0.9fr);
-  grid-template-rows: minmax(0, 1fr) 220px;
-  grid-template-areas: "queue viewer chat" "queue shell shell";
-}
-.work[hidden] { display: none; }
-.placeholder { grid-area: viewer / viewer / shell / chat; display: grid; place-items: center; color: var(--muted); }
+/* Drag handles on panel edges: sit over the border, on top of the panel. */
+.splitter { position: relative; z-index: 20; }
+.splitter.left, .splitter.right { width: 6px; cursor: col-resize; }
+.splitter.right { justify-self: end; margin-right: -3px; }
+.splitter.left { justify-self: start; margin-left: -3px; }
+.splitter.top { height: 6px; align-self: start; margin-top: -3px; cursor: row-resize; }
+.splitter:hover, .splitter:active { background: var(--accent); opacity: 0.5; }
+body.resizing-h, body.resizing-h * { cursor: col-resize !important; user-select: none; }
+body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select: none; }
+
+/* Columns, rows and areas are set inline by App from the panel sizes and toggles. */
+.work { flex: 1; min-height: 0; display: grid; }
+.placeholder, .page-area { grid-area: viewer; }
+.placeholder { display: grid; place-items: center; color: var(--muted); }
 
 .queue { grid-area: queue; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
@@ -94,7 +102,7 @@ header nav button.on { background: var(--sel); }
 .tag { font-size: 11px; background: var(--bg); border-radius: 4px; padding: 0 5px; font-family: "SF Mono", Menlo, monospace; }
 .tag.mine { outline: 1px solid var(--accent); }
 
-.viewer { grid-area: viewer; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); border-right: 1px solid var(--line); }
+.viewer { grid-area: viewer; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); }
 /* flex: none keeps the tab bar from being squeezed away by a long document. */
 .tabs { flex: none; display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs button { border: none; border-radius: 6px 6px 0 0; background: none; color: var(--muted); }
@@ -124,7 +132,7 @@ header nav button.on { background: var(--sel); }
 .doc a { color: var(--accent); }
 .img-blocked { color: var(--muted); font-style: italic; }
 
-.chat { grid-area: chat; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--term); }
+.chat { grid-area: chat; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--term); }
 .chat-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .chat-title { font-weight: 600; }
 .chip { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--sel); border-bottom: 1px solid var(--line); font-size: 12px; }
@@ -132,15 +140,9 @@ header nav button.on { background: var(--sel); }
 .chip button { border: none; background: none; font-size: 16px; line-height: 1; padding: 0 4px; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: #c9ced6; padding: 20px; text-align: center; }
 .chat-empty .hint { color: #8b93a1; font-size: 12px; }
+.shell[hidden] { display: none; }
 .shell { grid-area: shell; min-height: 0; background: var(--term); border-top: 1px solid var(--line); }
 .term { width: 100%; height: 100%; min-height: 0; flex: 1; padding: 4px; }
-
-/* Settings: plugins on the left, the plugin-writing Claude session on the right. */
-.settings-host { flex: 1; min-height: 0; display: flex; }
-.settings-host[hidden] { display: none; }
-.settings { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr); }
-.settings-main { overflow: auto; padding: 16px 24px; }
-.settings-claude { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--term); border-left: 1px solid var(--line); }
 
 /* Sources and workspaces under the queue list, and their pages in the main area. */
 .queue ul { flex: 1; }
@@ -154,7 +156,7 @@ header nav button.on { background: var(--sel); }
 .dot.ok { background: #2e9e5b; }
 .dot.err { background: var(--err); }
 .dot.busy { background: var(--warn); }
-.page-area { grid-column: 2 / -1; grid-row: 1 / -1; min-height: 0; overflow: auto; background: var(--panel); }
+.page-area { min-height: 0; overflow: auto; background: var(--panel); }
 .page { padding: 16px 24px; max-width: 900px; }
 .page .actions button { margin-left: 4px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; }
@@ -188,10 +190,6 @@ td input { width: 100%; }
 }
 
 /* File explorer and file tabs. */
-.work.with-files {
-  grid-template-columns: 300px 240px minmax(0, 1fr) minmax(0, 0.9fr);
-  grid-template-areas: "queue files viewer chat" "queue files shell shell";
-}
 .explorer { grid-area: files; min-height: 0; overflow: hidden; background: var(--panel); border-right: 1px solid var(--line); padding-top: 4px; font-size: 12px; }
 .fnode { display: flex; align-items: center; gap: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; padding-right: 6px; }
 .fnode:hover { background: var(--sel); }
@@ -214,4 +212,6 @@ td input { width: 100%; }
 .explorer { display: flex; flex-direction: column; }
 .explorer-note { margin: 4px 8px; font-size: 11px; color: var(--muted); }
 .tree-box { flex: 1; min-height: 0; }
-.end-session { margin-left: auto; font-size: 12px; }
+.chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.end-session { font-size: 12px; }
+.hide-chat { font-size: 16px; line-height: 1; }

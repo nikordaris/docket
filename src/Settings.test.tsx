@@ -19,7 +19,18 @@ vi.mock("./Term", () => ({
 }));
 vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
 
-import { Settings } from "./Settings";
+import { SettingsChat, SettingsPage, useSettingsSession } from "./Settings";
+
+/** What App does: the session hook, its body in the Claude panel, and the page. */
+function Settings({ active }: { active: boolean }) {
+  const s = useSettingsSession(active);
+  return (
+    <>
+      {active && <SettingsPage />}
+      <SettingsChat session={s.session} onRetry={s.open} onExit={s.ended} />
+    </>
+  );
+}
 
 describe("Settings", () => {
   beforeEach(() => {
@@ -41,7 +52,7 @@ describe("Settings", () => {
 
   it("does not start while hidden", async () => {
     render(<Settings active={false} />);
-    await waitFor(() => expect(api.listPlugins).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 10));
     expect(api.openSettingsSession).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, effectiveTags, workspaceReady, type DocTab, type Item, type Page, type Workspace } from "./lib/api";
 import type { Selection } from "./lib/selection";
@@ -7,8 +7,10 @@ import { Viewer } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
-import { Settings } from "./Settings";
+import { SettingsChat, SettingsPage, useSettingsSession } from "./Settings";
 import { Sidebar } from "./Sidebar";
+import { Splitter } from "./Splitter";
+import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import "./App.css";
 
@@ -47,25 +49,52 @@ function useEvent(name: string, fn: () => void) {
   }, [name, fn]);
 }
 
+/** An on/off preference kept in localStorage. */
+function useStoredFlag(key: string, initial: boolean): [boolean, () => void] {
+  const [on, setOn] = useState(() => {
+    const v = localStorage.getItem(key);
+    return v === null ? initial : v === "1";
+  });
+  const toggle = () =>
+    setOn((was) => {
+      localStorage.setItem(key, was ? "0" : "1");
+      return !was;
+    });
+  return [on, toggle];
+}
+
+/** Panel sizes in px; the middle column takes what's left. */
+type Sizes = { queue: number; files: number; chat: number; shell: number };
+const DEFAULT_SIZES: Sizes = { queue: 300, files: 240, chat: 520, shell: 220 };
+function loadSizes(): Sizes {
+  try {
+    return { ...DEFAULT_SIZES, ...JSON.parse(localStorage.getItem("docket.layout") ?? "{}") };
+  } catch {
+    return DEFAULT_SIZES;
+  }
+}
+
 export default function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [slug, setSlug] = useState<string | null>(null);
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [screen, setScreen] = useState<"queue" | "settings">("queue");
   const [page, setPage] = useState<Page>({ kind: "item" });
+  const settings = useSettingsSession(page.kind === "settings");
+  const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
+  const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
+  /** Shells started so far, most recently shown first; hidden ones keep running. */
+  const [shells, setShells] = useState<Shell[]>([]);
+  const [sizes, setSizes] = useState<Sizes>(loadSizes);
+  const resize = (k: keyof Sizes) => (px: number) => setSizes((s) => ({ ...s, [k]: px }));
+  const saveSizes = () => setSizes((s) => (localStorage.setItem("docket.layout", JSON.stringify(s)), s));
   const backToItem = () => setPage({ kind: "item" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   /** Workspace picked for an unbound item; "" is the item folder. */
   const [pick, setPick] = useState("");
   const item = items.find((i) => i.slug === slug) ?? null;
-  const [showFiles, setShowFiles] = useState(() => localStorage.getItem("docket.files") === "1");
-  const toggleFiles = () =>
-    setShowFiles((on) => {
-      localStorage.setItem("docket.files", on ? "0" : "1");
-      return !on;
-    });
+  const [showFiles, toggleFiles] = useStoredFlag("docket.files", false);
 
   const loadItems = useCallback(() => {
     api.listItems().then(setItems);
@@ -138,22 +167,127 @@ export default function App() {
     api.saveSelection(slug, s).then(() => setSelection(s));
   };
 
+  const chatHead = (title: string, extra?: ReactNode) => (
+    <div className="chat-head">
+      <span className="chat-title">{title}</span>
+      {extra}
+      <button className="link hide-chat" onClick={toggleChat} title="Hide the Claude panel" aria-label="Hide the Claude panel">
+        »
+      </button>
+    </div>
+  );
+
+  const itemChat = item && (
+    <>
+      {chatHead(
+        `Claude · ${item.title}`,
+        <>
+          {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
+          {(item.session || item.workspace) && chat.state !== "opening" && (
+            <button className="end-session" onClick={endSession} title="End the session and unbind its workspace">
+              End session
+            </button>
+          )}
+        </>,
+      )}
+      {selection && (
+        <div className="chip" title={selection.text}>
+          <span>
+            Highlight
+            {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
+            {selection.text.length > 80 ? "…" : ""}” — goes with your next message
+          </span>
+          <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
+            ×
+          </button>
+        </div>
+      )}
+      {chat.state === "live" ? (
+        <Term key={`chat-${item.slug}-${chat.n}`} spec={{ kind: "chat", slug: item.slug }} onExit={() => setChat({ state: "ended" })} />
+      ) : (
+        <div className="chat-empty">
+          {chat.state === "opening" && <p>Starting a Claude session…</p>}
+          {chat.state === "error" && <p className="error">{chat.msg}</p>}
+          {chat.state === "ended" && <p>The chat detached or the session ended.</p>}
+          {chat.state !== "opening" && (
+            <div className="start-row">
+              {!item.workspace && (
+                <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Workspace">
+                  <option value="">Item folder only</option>
+                  {workspaces.filter(workspaceReady).map((w) => (
+                    <option key={w.name} value={w.name}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button className="primary" onClick={openSession}>
+                {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
+              </button>
+            </div>
+          )}
+          {item.workspace ? (
+            <p className="hint">
+              Runs in workspace <strong>{item.workspace.name}</strong> · <code>{item.workspace.cwd}</code>
+              {item.workspace.dirs.length > 0 && (
+                <>
+                  {" "}
+                  with access to{" "}
+                  {item.workspace.dirs.map((d, i) => (
+                    <span key={d}>
+                      {i ? ", " : ""}
+                      <code>{d}</code>
+                    </span>
+                  ))}
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="hint">
+              {pick
+                ? "The item gets a folder in this workspace, and its plugins prepare what it needs (e.g. a worktree). The item stays in this workspace."
+                : "Runs in the item's own folder."}
+              {!workspaces.some(workspaceReady) && " Add a workspace with + under Workspaces to work in a repo."}
+            </p>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  const onSettings = page.kind === "settings";
+  const onItem = page.kind === "item" && !!item;
+  // The terminal follows the selection. Start (or bring forward) its shell once it's shown.
+  const current = shellFor(page, item);
+  if (shellOpen && shells[0]?.key !== current.key) setShells(remember(shells, current));
+  const filesOn = showFiles && onItem;
+  // The terminal row shows on every page: the item's shell when an item is open, else a home shell.
+  const shellOn = shellOpen;
+  // Columns left to right, by grid area; the middle (viewer) takes what's left.
+  const cols: [string, string][] = [["queue", `${sizes.queue}px`]];
+  if (filesOn) cols.push(["files", `${sizes.files}px`]);
+  cols.push(["viewer", "minmax(0, 1fr)"]);
+  if (chatOpen) cols.push(["chat", `${sizes.chat}px`]);
+  // The shell sits under the middle column only; side panels run full height.
+  const row = (mid: string) => `"${cols.map(([a]) => (a === "viewer" ? mid : a)).join(" ")}"`;
+  const grid = {
+    gridTemplateColumns: cols.map(([, w]) => w).join(" "),
+    gridTemplateRows: shellOn ? `minmax(0, 1fr) ${sizes.shell}px` : "minmax(0, 1fr)",
+    gridTemplateAreas: shellOn ? `${row("viewer")} ${row("shell")}` : row("viewer"),
+  };
+  const maxSide = Math.max(240, Math.round(window.innerWidth * 0.6));
+
   return (
     <div className="app">
       <header>
         <strong>Docket</strong>
-        <nav>
-          {(["queue", "settings"] as const).map((s) => (
-            <button key={s} className={screen === s ? "on" : ""} onClick={() => setScreen(s)}>
-              {s[0].toUpperCase() + s.slice(1)}
-            </button>
-          ))}
-        </nav>
+        <div className="header-actions">
+          <button className={onSettings ? "on" : ""} onClick={() => setPage(onSettings ? { kind: "item" } : { kind: "settings" })}>
+            ⚙ Settings
+          </button>
+        </div>
       </header>
-      <div className="settings-host" hidden={screen !== "settings"}>
-        <Settings active={screen === "settings"} />
-      </div>
-      <main className={`work${showFiles && item && page.kind === "item" ? " with-files" : ""}`} hidden={screen !== "queue"}>
+      <main className="work" style={grid}>
         <Queue
           items={items}
           selected={page.kind === "item" ? slug : null}
@@ -164,7 +298,11 @@ export default function App() {
         >
           <Sidebar current={page} onOpen={setPage} />
         </Queue>
-        {page.kind === "source" ? (
+        {page.kind === "settings" ? (
+          <div className="page-area">
+            <SettingsPage />
+          </div>
+        ) : page.kind === "source" ? (
           <div className="page-area">
             <SourcePage name={page.name} onOpen={setPage} onGone={backToItem} />
           </div>
@@ -183,89 +321,69 @@ export default function App() {
               onToggleFiles={toggleFiles}
               onSelect={onSelect}
             />
-            <section className="chat">
-              <div className="chat-head">
-                <span className="chat-title">Claude</span>
-                {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
-                {(item.session || item.workspace) && chat.state !== "opening" && (
-                  <button className="end-session" onClick={endSession} title="End the session and unbind its workspace">
-                    End session
-                  </button>
-                )}
-              </div>
-              {selection && (
-                <div className="chip" title={selection.text}>
-                  <span>
-                    Highlight
-                    {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
-                    {selection.text.length > 80 ? "…" : ""}” — goes with your next message
-                  </span>
-                  <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
-                    ×
-                  </button>
-                </div>
-              )}
-              {chat.state === "live" ? (
-                <Term key={`chat-${item.slug}-${chat.n}`} spec={{ kind: "chat", slug: item.slug }} onExit={() => setChat({ state: "ended" })} />
-              ) : (
-                <div className="chat-empty">
-                  {chat.state === "opening" && <p>Starting a Claude session…</p>}
-                  {chat.state === "error" && <p className="error">{chat.msg}</p>}
-                  {chat.state === "ended" && <p>The chat detached or the session ended.</p>}
-                  {chat.state !== "opening" && (
-                    <div className="start-row">
-                      {!item.workspace && (
-                        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Workspace">
-                          <option value="">Item folder only</option>
-                          {workspaces
-                            .filter(workspaceReady)
-                            .map((w) => (
-                              <option key={w.name} value={w.name}>
-                                {w.name}
-                              </option>
-                            ))}
-                        </select>
-                      )}
-                      <button className="primary" onClick={openSession}>
-                        {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
-                      </button>
-                    </div>
-                  )}
-                  {item.workspace ? (
-                    <p className="hint">
-                      Runs in workspace <strong>{item.workspace.name}</strong> · <code>{item.workspace.cwd}</code>
-                      {item.workspace.dirs.length > 0 && (
-                        <>
-                          {" "}
-                          with access to{" "}
-                          {item.workspace.dirs.map((d, i) => (
-                            <span key={d}>
-                              {i ? ", " : ""}
-                              <code>{d}</code>
-                            </span>
-                          ))}
-                        </>
-                      )}
-                    </p>
-                  ) : (
-                    <p className="hint">
-                      {pick
-                        ? "The item gets a folder in this workspace, and its plugins prepare what it needs (e.g. a worktree). The item stays in this workspace."
-                        : "Runs in the item's own folder."}
-                      {!workspaces.some(workspaceReady) && " Add a workspace with + under Workspaces to work in a repo."}
-                    </p>
-                  )}
-                </div>
-              )}
-            </section>
-            <section className="shell">
-              <Term key={`shell-${item.slug}-${chat.state === "live" ? 1 : 0}`} spec={{ kind: "shell", slug: item.slug }} />
-            </section>
           </>
         ) : (
           <div className="placeholder">Pick an item from the queue.</div>
         )}
+        {/* One shell per context; the others are hidden, not removed, so they keep running. */}
+        {shells.map((sh) => (
+          <section key={sh.key} className="shell" data-shell={sh.key} hidden={!shellOpen || sh.key !== current.key}>
+            <Term spec={sh.spec} />
+          </section>
+        ))}
+        <Splitter area="queue" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
+        {filesOn && (
+          <Splitter area="files" edge="right" label="Resize files" size={sizes.files} min={140} max={maxSide} onResize={resize("files")} onDone={saveSizes} />
+        )}
+        {shellOn && (
+          <Splitter
+            area="shell"
+            edge="top"
+            label="Resize terminal"
+            size={sizes.shell}
+            min={80}
+            max={Math.max(120, window.innerHeight - 240)}
+            onResize={resize("shell")}
+            onDone={saveSizes}
+          />
+        )}
+        {chatOpen && (
+          <Splitter area="chat" edge="left" label="Resize Claude panel" size={sizes.chat} min={280} max={maxSide} onResize={resize("chat")} onDone={saveSizes} />
+        )}
+        {chatOpen && (
+          <section className="chat">
+            {onSettings ? (
+              <>
+                {chatHead("Claude · writes and edits plugins")}
+                <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
+              </>
+            ) : (
+              itemChat || (
+                <>
+                  {chatHead("Claude")}
+                  <div className="chat-empty">
+                    <p>Pick an item from the queue to work on it with Claude.</p>
+                  </div>
+                </>
+              )
+            )}
+          </section>
+        )}
       </main>
+      <footer>
+        <div className="footer-actions">
+          <button
+            className={shellOpen ? "on" : ""}
+            onClick={toggleShell}
+            title={shellOpen ? "Hide the terminal" : "Show the terminal"}
+          >
+            Terminal
+          </button>
+          <button className={chatOpen ? "on" : ""} onClick={toggleChat} title={chatOpen ? "Hide the Claude panel" : "Show the Claude panel"}>
+            Claude
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

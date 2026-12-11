@@ -97,9 +97,13 @@ export interface Root {
 }
 
 /** What the queue screen's main area shows: the selected item, or a source or workspace page (`name: null` is "new"). */
-export type Page = { kind: "item" } | { kind: "source" | "workspace"; name: string | null };
+export type Page = { kind: "item" } | { kind: "settings" } | { kind: "source" | "workspace"; name: string | null };
 
-export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string };
+export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
+  | { kind: "home" }
+  | { kind: "settings-shell" }
+  | { kind: "workspace-shell"; name: string }
+  | { kind: "source-shell"; name: string };
 
 export const effectiveTags = (i: Item): Tags => ({ ...i.tags, ...i.userTags });
 

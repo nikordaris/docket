@@ -385,6 +385,26 @@ pub enum TermKind {
     Shell { slug: String },
     /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
+    /// A plain login shell in the home folder, for when nothing with a folder is selected.
+    Home,
+    /// A plain login shell in the Docket folder, which holds the plugin folders (the Settings page).
+    #[serde(rename = "settings-shell")]
+    SettingsShell,
+    /// A plain login shell in a workspace's folder.
+    #[serde(rename = "workspace-shell")]
+    WorkspaceShell { name: String },
+    /// A plain login shell in a source's folder.
+    #[serde(rename = "source-shell")]
+    SourceShell { name: String },
+}
+
+/// `$SHELL -l` in `cwd`.
+fn login_shell(cwd: &std::path::Path) -> CommandBuilder {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let mut c = CommandBuilder::new(shell);
+    c.arg("-l");
+    c.cwd(cwd);
+    c
 }
 
 #[tauri::command]
@@ -398,6 +418,11 @@ pub fn pty_spawn(
 ) -> Result<u32, String> {
     if let TermKind::Chat { slug } | TermKind::Shell { slug } = &term {
         check_slug(slug)?;
+    }
+    if let TermKind::WorkspaceShell { name } | TermKind::SourceShell { name } = &term {
+        if !crate::plugin::valid_id(name) {
+            return Err(format!("invalid name `{name}`"));
+        }
     }
     let st = &state.0;
     let herdr = st.tools.which("herdr").unwrap_or_else(|| "herdr".into());
@@ -423,11 +448,12 @@ pub fn pty_spawn(
             c.cwd(&st.store.root);
             c
         }
+        TermKind::Home => login_shell(&dirs::home_dir().unwrap_or_else(|| st.store.root.clone())),
+        TermKind::SettingsShell => login_shell(&st.store.root),
+        TermKind::WorkspaceShell { name } => login_shell(&st.store.workspace_dir(name)),
+        TermKind::SourceShell { name } => login_shell(&st.store.source_dir(name)),
         TermKind::Shell { slug } => {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            let mut c = CommandBuilder::new(shell);
-            c.arg("-l");
-            c.cwd(item_cwd(&st.store, slug));
+            let mut c = login_shell(&item_cwd(&st.store, slug));
             c.env("DOCKET_ITEM", st.store.item_dir(slug));
             c
         }
