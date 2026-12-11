@@ -1,5 +1,8 @@
-//! Source extension API, version 1: a folder with `source.json` and one program.
-use crate::store::Tags;
+//! Queue sources. A source plugin (`source-plugins/<id>/`: `plugin.json` and one program) knows how
+//! to talk to a service; a source (`sources/<name>/source.json`) is one use of it with settings,
+//! such as one GitHub repo and which events make an item.
+use crate::plugin;
+use crate::store::{PluginKind, Store, Tags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -11,8 +14,12 @@ use std::time::{Duration, Instant};
 pub enum SourceError {
     #[error("source manifest: {0}")]
     Manifest(String),
-    #[error("source `{0}` is not enabled (new or changed since it was enabled)")]
+    #[error("source plugin `{0}` is not enabled (new or changed since it was enabled); review it under Sources")]
     Disabled(String),
+    #[error("source `{0}` is paused")]
+    Paused(String),
+    #[error("no source `{0}`")]
+    NoSource(String),
     #[error("`{cmd}` exited with {code:?}: {stderr}")]
     Exit { cmd: String, code: Option<i32>, stderr: String },
     #[error("`{0}` timed out")]
@@ -23,18 +30,6 @@ pub enum SourceError {
     BadOutput { cmd: String, msg: String },
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Manifest {
-    pub api_version: u32,
-    pub id: String,
-    pub name: String,
-    pub exec: String,
-    pub interval_seconds: u64,
-    #[serde(default)]
-    pub env: Vec<String>,
 }
 
 /// An item as a source reports it.
@@ -67,36 +62,40 @@ struct CheckOutput {
     state: CheckState,
 }
 
-pub fn valid_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    !b.is_empty()
-        && b.len() <= 32
-        && b[0].is_ascii_lowercase()
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+pub use crate::plugin::valid_id;
+
+/// A source plugin's manifest; it must say how often to run.
+pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, SourceError> {
+    let m = plugin::load_manifest(dir).map_err(SourceError::Manifest)?;
+    match m.interval_seconds {
+        Some(n) if n >= 60 => Ok(m),
+        _ => Err(SourceError::Manifest("intervalSeconds must be at least 60".into())),
+    }
 }
 
-pub fn load_manifest(dir: &Path) -> Result<Manifest, SourceError> {
-    let bytes = std::fs::read(dir.join("source.json"))
-        .map_err(|e| SourceError::Manifest(format!("{}: {e}", dir.display())))?;
-    let m: Manifest = serde_json::from_slice(&bytes).map_err(|e| SourceError::Manifest(e.to_string()))?;
-    let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if m.api_version != 1 {
-        return Err(SourceError::Manifest(format!("unsupported apiVersion {}", m.api_version)));
+/// Source `name`'s program and its plugin's manifest, if the plugin is enabled and the source
+/// is not paused. The program runs in the plugin folder, with the source's name and settings in
+/// `DOCKET_SOURCE` and `DOCKET_CONFIG` (a JSON object).
+pub fn program(store: &Store, name: &str) -> Result<(Program, plugin::Manifest), SourceError> {
+    let rec = store.read_source(name)?.ok_or_else(|| SourceError::NoSource(name.into()))?;
+    let dir = store.source_plugin_dir(&rec.plugin);
+    let m = load_manifest(&dir)?;
+    if !store.is_enabled_of(PluginKind::Source, &rec.plugin)? {
+        return Err(SourceError::Disabled(rec.plugin));
     }
-    if !valid_id(&m.id) {
-        return Err(SourceError::Manifest(format!("invalid id `{}`", m.id)));
+    if rec.paused {
+        return Err(SourceError::Paused(name.into()));
     }
-    if m.id != folder {
-        return Err(SourceError::Manifest(format!("id `{}` does not match folder `{folder}`", m.id)));
-    }
-    if m.interval_seconds < 60 {
-        return Err(SourceError::Manifest("intervalSeconds must be at least 60".into()));
-    }
-    let exec = dir.join(&m.exec);
-    if !exec.starts_with(dir) || m.exec.contains("..") {
-        return Err(SourceError::Manifest("exec must be inside the source folder".into()));
-    }
-    Ok(m)
+    let prog = Program {
+        exec: dir.join(&m.exec),
+        cwd: dir,
+        env: m.env.clone(),
+        extra_env: vec![
+            ("DOCKET_SOURCE".into(), rec.name.clone()),
+            ("DOCKET_CONFIG".into(), serde_json::to_string(&rec.config).expect("serializable")),
+        ],
+    };
+    Ok((prog, m))
 }
 
 /// `<source id>-<first 12 hex of sha256(item id)>`.
@@ -117,18 +116,22 @@ impl Default for Limits {
     }
 }
 
-pub fn run_source(dir: &Path, cmd: &str, stdin: Option<&[u8]>) -> Result<String, SourceError> {
-    run_source_with(dir, cmd, stdin, Limits::default())
+/// A plugin program and how to run it.
+pub struct Program {
+    pub exec: PathBuf,
+    pub cwd: PathBuf,
+    /// Variables passed through from Docket's environment, by name.
+    pub env: Vec<String>,
+    /// Variables Docket sets itself.
+    pub extra_env: Vec<(String, String)>,
 }
 
-/// Run `<exec> <cmd>` in the source folder with a clean environment: `PATH`, `HOME`, and the
-/// variables the manifest names. Fails on non-zero exit, timeout, or oversized output.
-pub fn run_source_with(dir: &Path, cmd: &str, stdin: Option<&[u8]>, limits: Limits) -> Result<String, SourceError> {
-    let m = load_manifest(dir)?;
-    let exec: PathBuf = dir.join(&m.exec);
-    let mut c = Command::new(&exec);
+/// Run `<exec> <cmd>` in `cwd` with a clean environment: `PATH`, `HOME`, the named variables
+/// and `extra_env`. Fails on non-zero exit, timeout, or oversized output.
+pub fn run_program(p: &Program, cmd: &str, stdin: Option<&[u8]>, limits: Limits) -> Result<String, SourceError> {
+    let mut c = Command::new(&p.exec);
     c.arg(cmd)
-        .current_dir(dir)
+        .current_dir(&p.cwd)
         .env_clear()
         .env("PATH", crate::shellenv::path())
         .stdin(Stdio::piped())
@@ -137,10 +140,13 @@ pub fn run_source_with(dir: &Path, cmd: &str, stdin: Option<&[u8]>, limits: Limi
     if let Some(home) = dirs::home_dir() {
         c.env("HOME", home);
     }
-    for k in &m.env {
+    for k in &p.env {
         if let Ok(v) = std::env::var(k) {
             c.env(k, v);
         }
+    }
+    for (k, v) in &p.extra_env {
+        c.env(k, v);
     }
     #[cfg(unix)]
     {

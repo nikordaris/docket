@@ -1,4 +1,5 @@
 pub mod app;
+pub mod plugin;
 pub mod hooks;
 pub mod pty;
 pub mod session;
@@ -7,23 +8,53 @@ pub mod source;
 pub mod store;
 pub mod sync;
 pub mod tools;
-pub mod worktree;
+pub mod workspace;
 
-use tauri::Manager;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+/// Save the window's place shortly after it stops moving or resizing, so a
+/// dev reload or Ctrl+C keeps it. The plugin only saves on a clean quit.
+fn save_window_state_on_change(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let (tx, rx) = mpsc::channel::<()>();
+    window.on_window_event(move |e| {
+        if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            let _ = tx.send(());
+        }
+    });
+    let app = app.clone();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            // Wait until events stop for half a second, then save once.
+            while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
+            // Leave out VISIBLE: a save while hidden would keep it hidden next launch.
+            let _ = app.save_window_state(StateFlags::all() - StateFlags::VISIBLE);
+        }
+    });
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = app::new_state();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
+        // Reopen the window where it was last (monitor, position, size).
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(state.clone())
         .setup(move |a| {
+            save_window_state_on_change(a.handle());
             app::start_background(a.handle(), state.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app::list_items,
             app::read_docs,
+            app::item_roots,
             app::set_user_tags,
             app::set_done,
             app::save_selection,
@@ -35,13 +66,20 @@ pub fn run() {
             app::pty_write,
             app::pty_resize,
             app::pty_kill,
+            app::list_plugins,
+            app::read_plugin_files,
+            app::enable_plugin,
+            app::disable_plugin,
             app::list_sources,
-            app::source_files,
-            app::enable_source,
-            app::disable_source,
+            app::create_source,
+            app::set_source_paused,
+            app::delete_source,
             app::sync_now,
-            app::get_config,
-            app::save_config,
+            app::list_workspaces,
+            app::create_workspace,
+            app::add_workspace_plugin,
+            app::retry_workspace_plugin,
+            app::remove_workspace_plugin,
             app::open_add_source,
         ])
         .build(tauri::generate_context!())

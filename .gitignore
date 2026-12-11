@@ -25,3 +25,10 @@ dist-ssr
 
 .superpowers/
 spike/target/
+
+# Dev-mode Docket data (npm run dev)
+.docket-dev/
+
+# Build and tool caches
+__pycache__/
+*.tsbuildinfo

@@ -20,24 +20,51 @@ Also needed: Xcode command line tools, Node 20+, `python3`, `git`, `gh` (logged 
 ## Run, test, build
 
 ```bash
-npm run tauri dev        # app with hot reload
+npm run dev              # app with hot reload, isolated from your installed Docket (see below)
 npm test                 # vitest + GitHub source tests
 (cd src-tauri && cargo test --lib)
 (cd src-tauri && cargo test --lib -- --ignored)   # live: starts a throwaway Herdr server, syncs your real PRs read-only
 npm run tauri build      # src-tauri/target/release/bundle/macos/Docket.app
 ```
 
-Set `DOCKET_HOME=/some/dir` to use a store other than `~/.docket`.
+`npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in a separate
+Herdr session (`docket-dev`; attach with `herdr --session docket-dev`), so it never touches the installed app's
+`~/.docket` or its agents. Delete `.docket-dev/` to start fresh. It also puts Homebrew's rustup on PATH for you.
+
+Under the hood: `DOCKET_HOME=/some/dir` picks the store (default `~/.docket`) and `DOCKET_HERDR_SESSION=name` picks
+the Herdr session (default: Herdr's default session). `npm run tauri dev` runs without either, i.e. against your real data.
 
 ## Layout
 
-- `src-tauri/src/` — `store` (files under `~/.docket`), `source` + `sync` (source API v1), `worktree`,
-  `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH), `app` (Tauri commands).
-- `src/` — `Queue`, `Viewer`, `Term` (xterm.js, used for chat and shell), `Sources`, `Settings`.
-- `sources/` — the bundled GitHub PR source and the source contract (`README.md`); copied to `~/.docket/sources/` on start.
+- `src-tauri/src/` — `store` (files under `~/.docket`), `plugin` (manifests and settings shared by both plugin
+  kinds), `source` + `sync` (source plugin API v1), `workspace` (workspace plugin API v1), `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH),
+  `app` (Tauri commands).
+- `src/` — `Queue`, `Viewer`, `Term` (xterm.js, used for chat and shell), `Sources`, `Workspaces`, `Plugins` +
+  `PluginReview` (shared plugin list, review and settings form).
+- `source-plugins/` — the bundled GitHub plugin and the source plugin contract (`README.md`); copied to
+  `~/.docket/source-plugins/` on start.
+- `workspace-plugins/` — the bundled git plugin and the workspace plugin contract (`README.md`); copied to
+  `~/.docket/workspace-plugins/` on start.
+
+Both use reviewed, then enabled **plugins** and named **instances** of them with settings.
+Sources say what needs you: the GitHub plugin plus `repo=owner/name` and "issues assigned to me" is a source, and
+its items go in the queue. Workspaces say where you work on an item. A workspace is a project folder,
+`~/.docket/workspaces/<name>/`, that you add plugin instances to, each in its own folder (git: a clone in
+`<instance>/repo`, a worktree per item in `<instance>/worktrees/<slug>`). Each item is bound to the workspace you
+pick when you first open it and gets a data folder there, `items/<slug>/`: a copy of the item kept up to date, plus
+its notes. Claude starts in that folder, with the plugins' directories (e.g. the worktree) as additional
+directories in its settings. See `workspace-plugins/README.md`.
+
+The **Files** button in the viewer shows the same folders Claude can see as a tree (react-arborist). Files open in
+tabs in a CodeMirror editor (Cmd+S saves; selecting lines sends them to Claude as a highlight). File access goes
+through Tauri's fs plugin, which only reaches folders of items you've opened.
 
 ## First run
 
-1. Sources → Review & enable GitHub PRs. Your open PRs appear within a minute.
-2. Settings → map `owner/name` to your local clone, so PR items get a worktree.
-3. Pick an item → Start Claude session. The first time, Claude asks whether to trust the folder; answer it in the chat panel.
+1. Sources → Review & enable the GitHub plugin → New source: a name, `owner/name`, and what becomes a work item
+   (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear within a minute.
+2. Workspaces → Review & enable Git repository → New workspace (e.g. `docket`) → Add plugin: Git repository, named
+   e.g. `code`, repository `owner/docket`. Docket clones it into `~/.docket/workspaces/docket/code/repo`. A workspace
+   with no plugins is fine for items that aren't code: each item still gets its own folder of local files.
+3. Pick an item, choose its workspace (one matching the item's repo is preselected) → Start Claude session. PR items
+   get a worktree on the PR branch, and Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the chat panel.

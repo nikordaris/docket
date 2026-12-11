@@ -1,0 +1,243 @@
+import { useState } from "react";
+import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
+import { PluginReview } from "./PluginReview";
+
+export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The plugins of one kind: status, Review & enable, Disable. */
+export function PluginsTable(props: {
+  kind: PluginKind;
+  plugins: PluginInfo[];
+  /** What enabling lets the plugin do, shown in the review. */
+  enabling: string;
+  onChange: () => void;
+  onError: (e: string) => void;
+}) {
+  const [review, setReview] = useState<{ id: string; files: DocTab[] } | null>(null);
+  const reviewed = review && props.plugins.find((p) => p.id === review.id);
+  const fail = (e: unknown) => props.onError(String(e));
+  return (
+    <>
+      <table>
+        <thead>
+          <tr>
+            <th>Plugin</th>
+            <th>Status</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {props.plugins.map((p) => (
+            <tr key={p.id}>
+              <td>
+                <strong>{p.name ?? p.id}</strong>
+                <div className="muted">
+                  {p.id}
+                  {p.intervalSeconds ? ` · every ${Math.round(p.intervalSeconds / 60)} min` : ""}
+                </div>
+              </td>
+              <td>
+                {p.manifestError ? (
+                  <span className="error">{p.manifestError}</span>
+                ) : p.enabled ? (
+                  "Enabled"
+                ) : p.changed ? (
+                  <span className="warn">Changed — review again</span>
+                ) : (
+                  "Off"
+                )}
+              </td>
+              <td className="actions">
+                {p.enabled ? (
+                  <button onClick={() => api.disablePlugin(props.kind, p.id).then(props.onChange).catch(fail)}>Disable</button>
+                ) : (
+                  !p.manifestError && (
+                    <button onClick={() => api.pluginFiles(props.kind, p.id).then((files) => setReview({ id: p.id, files }))}>Review & enable</button>
+                  )
+                )}
+              </td>
+            </tr>
+          ))}
+          {!props.plugins.length && (
+            <tr>
+              <td colSpan={3} className="muted">
+                No plugins installed.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      {review && reviewed && (
+        <PluginReview
+          title={`Review ${reviewed.name ?? review.id}`}
+          intro={
+            <>
+              <p>
+                {props.enabling} It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
+                can.
+              </p>
+              <p>
+                Environment variables it asks for: {reviewed.env.length ? reviewed.env.map((v) => <code key={v}>{v} </code>) : <em>none</em>}
+              </p>
+            </>
+          }
+          files={review.files}
+          openFile="plugin.json"
+          onEnable={() =>
+            api
+              .enablePlugin(props.kind, review.id)
+              .then(() => {
+                setReview(null);
+                props.onChange();
+              })
+              .catch(fail)
+          }
+          onCancel={() => setReview(null)}
+        />
+      )}
+    </>
+  );
+}
+
+const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((f) => [f.key, f.default ?? ""]));
+
+const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
+
+/** "New source" / "New workspace": pick an enabled plugin, name it, fill in its settings. */
+export function NewFromPlugin(props: {
+  title: string;
+  plugins: PluginInfo[];
+  namePlaceholder: string;
+  /** Button label; defaults to "Create". */
+  submitLabel?: string;
+  onCreate: (name: string, plugin: string, config: Record<string, string>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const enabled = props.plugins.filter((p) => p.enabled);
+  const [plugin, setPlugin] = useState(enabled[0]?.id ?? "");
+  const [name, setName] = useState("");
+  const fields = enabled.find((p) => p.id === plugin)?.config ?? [];
+  const [config, setConfig] = useState<Record<string, string>>(() => initialConfig(fields));
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div className="review">
+      <h3>{props.title}</h3>
+      <div className="form">
+        <label>
+          Plugin
+          <select
+            value={plugin}
+            onChange={(e) => {
+              setPlugin(e.target.value);
+              setConfig(initialConfig(enabled.find((p) => p.id === e.target.value)?.config ?? []));
+            }}
+          >
+            {enabled.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name ?? p.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Name
+          <input value={name} placeholder={props.namePlaceholder} onChange={(e) => setName(e.target.value.trim())} />
+        </label>
+        {fields.map((f) => (
+          <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
+        ))}
+      </div>
+      {name && !NAME_RE.test(name) && <p className="warn">Lowercase letters, digits and dashes, starting with a letter.</p>}
+      <div className="review-actions">
+        <button
+          className="primary"
+          disabled={busy || !NAME_RE.test(name) || missing(fields, config)}
+          onClick={() => {
+            setBusy(true);
+            props.onCreate(name, plugin, config).finally(() => setBusy(false));
+          }}
+        >
+          {props.submitLabel ?? "Create"}
+        </button>
+        <button onClick={props.onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value: string; onChange: (v: string) => void }) {
+  const label = `${f.label}${f.required ? "" : " (optional)"}`;
+  if (f.type !== "choices") {
+    return (
+      <label>
+        {label}
+        <input value={value} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />
+      </label>
+    );
+  }
+  if (!f.multiple) {
+    return (
+      <label>
+        {label}
+        <select value={value} onChange={(e) => onChange(e.target.value)}>
+          {!f.required && <option value="">—</option>}
+          {f.options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  const picked = new Set(value.split(",").filter(Boolean));
+  const toggle = (v: string) => {
+    if (picked.has(v)) picked.delete(v);
+    else picked.add(v);
+    // Keep the manifest's order.
+    onChange(
+      f.options
+        .map((o) => o.value)
+        .filter((x) => picked.has(x))
+        .join(","),
+    );
+  };
+  return (
+    <>
+      <span>{label}</span>
+      <div className="choices">
+        {f.options.map((o) => (
+          <label key={o.value} className="check">
+            <input type="checkbox" checked={picked.has(o.value)} onChange={() => toggle(o.value)} /> {o.label}
+          </label>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Settings as `label: value`, with choice values shown by their labels. */
+export function ConfigSummary({ config, fields }: { config: Record<string, string>; fields: ConfigField[] | undefined }) {
+  return (
+    <>
+      {Object.entries(config)
+        .filter(([, v]) => v)
+        .map(([k, v]) => {
+          const f = fields?.find((x) => x.key === k);
+          const shown =
+            f?.type === "choices"
+              ? v
+                  .split(",")
+                  .map((x) => f.options.find((o) => o.value === x)?.label ?? x)
+                  .join(", ")
+              : v;
+          return (
+            <div key={k}>
+              {f?.label ?? k}: <code>{shown}</code>
+            </div>
+          );
+        })}
+    </>
+  );
+}

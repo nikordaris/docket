@@ -39,6 +39,20 @@ pub struct ItemRecord {
     /// Herdr agent name once a session has been opened for this item.
     #[serde(default)]
     pub session: Option<String>,
+    /// The workspace this item is worked in, chosen the first time it is opened.
+    #[serde(default)]
+    pub workspace: Option<WorkspaceBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceBinding {
+    pub name: String,
+    /// The item's data folder in the workspace, `workspaces/<name>/items/<slug>/`, where Claude starts.
+    pub cwd: PathBuf,
+    /// Directories the workspace's plugins prepared for this item (e.g. a git worktree). Claude gets
+    /// file access to them through `permissions.additionalDirectories`.
+    #[serde(default)]
+    pub dirs: Vec<PathBuf>,
 }
 
 impl ItemRecord {
@@ -50,10 +64,55 @@ impl ItemRecord {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Config {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceStatus {
+    Creating,
+    Ready,
+    Error,
+}
+
+/// A workspace: a project folder, `workspaces/<name>/`, with plugin instances added to it.
+/// Stored as `workspaces/<name>/workspace.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceRecord {
+    pub name: String,
     #[serde(default)]
-    pub repos: BTreeMap<String, String>,
+    pub plugins: Vec<PluginInstance>,
+}
+
+/// One use of a workspace plugin inside a workspace. It owns `workspaces/<ws>/<name>/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginInstance {
+    pub name: String,
+    pub plugin: String,
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
+    pub status: WorkspaceStatus,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A queue source: one use of a source plugin, with settings. `sources/<name>/source.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceRecord {
+    pub name: String,
+    pub plugin: String,
+    #[serde(default)]
+    pub config: BTreeMap<String, String>,
+    /// Paused sources don't sync; their items stay.
+    #[serde(default)]
+    pub paused: bool,
+}
+
+/// The two kinds of user-reviewed plugin folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginKind {
+    /// `source-plugins/<id>/`: what queue sources run.
+    Source,
+    /// `workspace-plugins/<id>/`: workspace plugins.
+    Workspace,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +137,14 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> io::Result<
     match fs::read(path) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_opt<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -136,8 +203,64 @@ impl Store {
     }
 
     pub fn init(&self) -> io::Result<()> {
-        for d in ["sources", "items", "worktrees"] {
+        for d in ["source-plugins", "sources", "items", "workspace-plugins", "workspaces"] {
             fs::create_dir_all(self.root.join(d))?;
+        }
+        self.move_legacy_sources()?;
+        self.move_legacy_workspaces()
+    }
+
+    /// Before workspaces held plugin instances, a workspace was one plugin (`workspace.json` had a
+    /// `plugin` key). Move those to `legacy/workspaces/` and unbind the items that used them.
+    fn move_legacy_workspaces(&self) -> io::Result<()> {
+        let mut moved = Vec::new();
+        for e in fs::read_dir(self.workspaces_dir())?.flatten() {
+            let p = e.path();
+            let legacy = fs::read(p.join("workspace.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .is_some_and(|v| v.get("plugin").is_some());
+            if p.is_dir() && legacy {
+                let to = self.root.join("legacy").join("workspaces").join(e.file_name());
+                fs::create_dir_all(to.parent().unwrap())?;
+                if !to.exists() {
+                    fs::rename(&p, &to)?;
+                    moved.push(e.file_name().to_string_lossy().to_string());
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Ok(());
+        }
+        for item in self.list_items()? {
+            if item.workspace.as_ref().is_some_and(|b| moved.contains(&b.name)) {
+                self.update_item(&item.slug, |now| {
+                    let mut r = now?;
+                    r.workspace = None;
+                    Some(r)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Before source plugins, `sources/<id>/` held a source's program. Move such folders to
+    /// `legacy/sources/` so `sources/` only holds source records.
+    fn move_legacy_sources(&self) -> io::Result<()> {
+        let _ = fs::remove_file(self.sources_dir().join("README.md"));
+        for e in fs::read_dir(self.sources_dir())?.flatten() {
+            let p = e.path();
+            let is_record = fs::read(p.join("source.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .is_some_and(|v| v.get("plugin").is_some());
+            if p.is_dir() && !is_record {
+                let to = self.root.join("legacy").join("sources").join(e.file_name());
+                fs::create_dir_all(to.parent().unwrap())?;
+                if !to.exists() {
+                    fs::rename(&p, &to)?;
+                }
+            }
         }
         Ok(())
     }
@@ -145,45 +268,117 @@ impl Store {
     pub fn sources_dir(&self) -> PathBuf {
         self.root.join("sources")
     }
-    pub fn source_dir(&self, id: &str) -> PathBuf {
-        self.sources_dir().join(id)
+    pub fn source_dir(&self, name: &str) -> PathBuf {
+        self.sources_dir().join(name)
+    }
+    pub fn source_plugins_dir(&self) -> PathBuf {
+        self.root.join("source-plugins")
+    }
+    pub fn source_plugin_dir(&self, id: &str) -> PathBuf {
+        self.source_plugins_dir().join(id)
     }
     pub fn item_dir(&self, slug: &str) -> PathBuf {
         self.root.join("items").join(slug)
     }
-    pub fn worktree_dir(&self, slug: &str) -> PathBuf {
-        self.root.join("worktrees").join(slug)
+    pub fn workspace_plugins_dir(&self) -> PathBuf {
+        self.root.join("workspace-plugins")
+    }
+    pub fn workspace_plugin_dir(&self, id: &str) -> PathBuf {
+        self.workspace_plugins_dir().join(id)
+    }
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+    pub fn workspace_dir(&self, name: &str) -> PathBuf {
+        self.workspaces_dir().join(name)
+    }
+    /// The item's data folder inside a workspace.
+    pub fn workspace_item_dir(&self, ws: &str, slug: &str) -> PathBuf {
+        self.workspace_dir(ws).join("items").join(slug)
     }
 
-    pub fn config(&self) -> io::Result<Config> {
-        read_json(&self.root.join("config.json"))
+    pub fn plugin_dir(&self, kind: PluginKind, id: &str) -> PathBuf {
+        match kind {
+            PluginKind::Source => self.source_plugin_dir(id),
+            PluginKind::Workspace => self.workspace_plugin_dir(id),
+        }
     }
-    pub fn save_config(&self, c: &Config) -> io::Result<()> {
-        write_json(&self.root.join("config.json"), c)
-    }
-
-    pub fn enabled(&self) -> io::Result<BTreeMap<String, String>> {
-        read_json(&self.root.join("enabled.json"))
-    }
-
-    /// Record the source folder's current hash; it runs until any file in it changes.
-    pub fn enable_source(&self, id: &str) -> io::Result<()> {
-        let mut e = self.enabled()?;
-        e.insert(id.to_string(), hash_dir(&self.source_dir(id))?);
-        write_json(&self.root.join("enabled.json"), &e)
+    fn enabled_file(&self, kind: PluginKind) -> PathBuf {
+        self.root.join(match kind {
+            PluginKind::Source => "enabled-source-plugins.json",
+            PluginKind::Workspace => "enabled-plugins.json",
+        })
     }
 
-    pub fn disable_source(&self, id: &str) -> io::Result<()> {
-        let mut e = self.enabled()?;
+    /// Plugin id → folder hash at the time the user enabled it.
+    pub fn enabled_of(&self, kind: PluginKind) -> io::Result<BTreeMap<String, String>> {
+        read_json(&self.enabled_file(kind))
+    }
+
+    /// Record the plugin folder's current hash; it runs until any file in it changes.
+    pub fn enable(&self, kind: PluginKind, id: &str) -> io::Result<()> {
+        let mut e = self.enabled_of(kind)?;
+        e.insert(id.to_string(), hash_dir(&self.plugin_dir(kind, id))?);
+        write_json(&self.enabled_file(kind), &e)
+    }
+
+    pub fn disable(&self, kind: PluginKind, id: &str) -> io::Result<()> {
+        let mut e = self.enabled_of(kind)?;
         e.remove(id);
-        write_json(&self.root.join("enabled.json"), &e)
+        write_json(&self.enabled_file(kind), &e)
     }
 
-    pub fn is_enabled(&self, id: &str) -> io::Result<bool> {
-        let Some(want) = self.enabled()?.get(id).cloned() else {
+    pub fn is_enabled_of(&self, kind: PluginKind, id: &str) -> io::Result<bool> {
+        let Some(want) = self.enabled_of(kind)?.get(id).cloned() else {
             return Ok(false);
         };
-        Ok(hash_dir(&self.source_dir(id))? == want)
+        Ok(hash_dir(&self.plugin_dir(kind, id))? == want)
+    }
+
+    pub fn read_source(&self, name: &str) -> io::Result<Option<SourceRecord>> {
+        read_opt(&self.source_dir(name).join("source.json"))
+    }
+
+    pub fn write_source(&self, r: &SourceRecord) -> io::Result<()> {
+        write_json(&self.source_dir(&r.name).join("source.json"), r)
+    }
+
+    /// Every readable source, by name.
+    pub fn list_sources(&self) -> io::Result<Vec<SourceRecord>> {
+        let mut out = Vec::new();
+        let Ok(rd) = fs::read_dir(self.sources_dir()) else {
+            return Ok(out);
+        };
+        for e in rd.flatten() {
+            if let Ok(Some(r)) = self.read_source(&e.file_name().to_string_lossy()) {
+                out.push(r);
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub fn read_workspace(&self, name: &str) -> io::Result<Option<WorkspaceRecord>> {
+        read_opt(&self.workspace_dir(name).join("workspace.json"))
+    }
+
+    pub fn write_workspace(&self, w: &WorkspaceRecord) -> io::Result<()> {
+        write_json(&self.workspace_dir(&w.name).join("workspace.json"), w)
+    }
+
+    /// Every readable workspace, by name.
+    pub fn list_workspaces(&self) -> io::Result<Vec<WorkspaceRecord>> {
+        let mut out = Vec::new();
+        let Ok(rd) = fs::read_dir(self.workspaces_dir()) else {
+            return Ok(out);
+        };
+        for e in rd.flatten() {
+            if let Ok(Some(w)) = self.read_workspace(&e.file_name().to_string_lossy()) {
+                out.push(w);
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     pub fn read_item(&self, slug: &str) -> io::Result<Option<ItemRecord>> {
@@ -197,7 +392,7 @@ impl Store {
         }
     }
 
-    /// Read-modify-write one item under a process-wide lock, so sync and the UI never lose
+    /// Read-modify-write one item under a process-wide lock (and refresh its copy in its workspace), so sync and the UI never lose
     /// each other's changes. `f` gets the current record (if any) and returns what to store
     /// (`None` leaves the file alone). Returns what was stored.
     pub fn update_item(
@@ -209,6 +404,13 @@ impl Store {
         let next = f(self.read_item(slug)?);
         if let Some(n) = &next {
             self.write_item(n)?;
+            // Keep the copy in the item's workspace in step. A failure here must not lose the
+            // update itself; the next open mirrors again.
+            if let Some(b) = &n.workspace {
+                if self.workspace_dir(&b.name).is_dir() {
+                    let _ = crate::workspace::mirror(self, &b.name, n);
+                }
+            }
         }
         Ok(next)
     }

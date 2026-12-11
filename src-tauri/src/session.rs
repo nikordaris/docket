@@ -1,8 +1,8 @@
-//! Opening an item: worktree, settings, Herdr workspace and Claude agent.
+//! Opening an item: its workspace directory, settings, Herdr workspace and Claude agent.
 use crate::hooks;
-use crate::store::Store;
+use crate::store::{Store, WorkspaceBinding};
 use crate::tools::Tools;
-use crate::worktree::{self, WorktreeError};
+use crate::workspace::{self, WorkspaceError};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ pub enum OpenError {
     #[error("no item `{0}`")]
     NoItem(String),
     #[error(transparent)]
-    Worktree(#[from] WorktreeError),
+    Workspace(#[from] WorkspaceError),
     #[error("herdr: {0}")]
     Herdr(String),
     #[error("io: {0}")]
@@ -35,46 +35,111 @@ pub trait Herdr: Send + Sync {
     fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String>;
 }
 
+/// Herdr session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
+/// the installed app's agents); `None` means Herdr's default session.
+pub fn session_from_env() -> Option<String> {
+    std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())
+}
+
 /// `dk-<hash>` from `<source>-<hash>`.
 pub fn agent_name(slug: &str) -> String {
     format!("dk-{}", slug.rsplit('-').next().unwrap_or(slug))
 }
 
-pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
+/// Open (or attach to) the item's Claude session. An item is bound to a workspace the first time
+/// it is opened with one; after that `workspace` is ignored. `None` on an unbound item runs in the
+/// item folder.
+pub fn open_item(
+    store: &Store,
+    tools: &Tools,
+    herdr: &dyn Herdr,
+    slug: &str,
+    workspace: Option<&str>,
+) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
-    let tags = item.effective_tags();
     let name = agent_name(slug);
 
-    let cwd = match tags.get("repo") {
-        Some(repo) => worktree::ensure(store, tools, slug, repo, tags.get("pr").map(String::as_str))?,
-        None => item_dir.clone(),
+    // A bound item keeps its workspace; otherwise the caller's pick binds it.
+    let ws_name = item.workspace.as_ref().map(|b| b.name.clone()).or(workspace.map(str::to_string));
+    let (cwd, prepared) = match &ws_name {
+        Some(w) => {
+            let a = workspace::attach(store, w, &item)?;
+            (a.cwd, a.prepared)
+        }
+        None => (item_dir.clone(), vec![]),
     };
+    let dirs: Vec<PathBuf> = prepared.iter().flat_map(|p| p.dirs.clone()).collect();
+    let binding = ws_name.map(|w| WorkspaceBinding { name: w, cwd: cwd.clone(), dirs: dirs.clone() });
+    hooks::write_context(store, slug, binding.as_ref(), &prepared)?;
 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     if !herdr.agent_exists(&name) {
-        let settings = hooks::write_settings(store, tools, slug)?;
+        let settings = hooks::write_settings(store, tools, slug, &dirs)?;
         herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
         let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
         let pane = herdr.create_workspace(&cwd, slug, &env).map_err(OpenError::Herdr)?;
+        // Plugin directories come in through the settings' additionalDirectories (file access
+        // only), not --add-dir, which would also load skills and agents found there.
         let args = vec![
             "--settings".into(),
             settings.display().to_string(),
-            "--add-dir".into(),
-            item_dir.display().to_string(),
             "--remote-control".into(),
             item.title.clone(),
         ];
         herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
     }
-    if item.session.as_deref() != Some(&name) {
+    if item.session.as_deref() != Some(&name) || item.workspace != binding {
         store.update_item(slug, |now| {
             let mut r = now?;
             r.session = Some(name.clone());
+            r.workspace = binding.clone();
             Some(r)
         })?;
     }
     Ok(Session { agent: name, cwd })
+}
+
+/// How long to wait for a new pane's shell to reach its prompt.
+/// Prompts like starship can take a while to draw in a big repo.
+const PANE_READY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run `start` (a Herdr `agent start`), retrying while the pane is still busy. A new pane's login
+/// shell takes a moment to reach its prompt, and until then Herdr answers `agent_pane_busy`.
+fn start_when_ready(
+    mut start: impl FnMut() -> Result<(), String>,
+    wait: std::time::Duration,
+    every: std::time::Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match start() {
+            Ok(()) => return Ok(()),
+            // Claude is waiting on a dialog (e.g. folder trust); the agent exists and the chat
+            // panel shows the dialog.
+            Err(e) if e.starts_with("agent_not_ready") => return Ok(()),
+            Err(e) if e.starts_with("agent_pane_busy") && std::time::Instant::now() < deadline => {
+                std::thread::sleep(every)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// A Herdr CLI reply. Results come as JSON on stdout; errors as `{"error":{"code","message"}}`,
+/// on stderr. Errors become `"<code>: <message>"` so callers can match on the code.
+fn parse_reply(ok: bool, stdout: &str, stderr: &str) -> Result<serde_json::Value, String> {
+    let json = |s: &str| serde_json::from_str::<serde_json::Value>(s.trim()).ok();
+    let v = json(stdout).filter(|v| !v.is_null()).or_else(|| json(stderr)).unwrap_or(serde_json::Value::Null);
+    if ok && v.get("error").is_none() {
+        return Ok(v);
+    }
+    let code = v["error"]["code"].as_str().unwrap_or("");
+    Err(match v["error"]["message"].as_str() {
+        Some(msg) if !code.is_empty() => format!("{code}: {msg}"),
+        Some(msg) => msg.to_string(),
+        None => format!("{} {}", stdout.trim(), stderr.trim()).trim().to_string(),
+    })
 }
 
 /// The real Herdr, through its CLI.
@@ -95,16 +160,7 @@ impl HerdrCli {
 
     fn run(&self, args: &[&str]) -> Result<serde_json::Value, String> {
         let o = self.herdr().args(args).output().map_err(|e| format!("cannot run herdr: {e}"))?;
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or(serde_json::Value::Null);
-        if !o.status.success() || v.get("error").is_some() {
-            let msg = v["error"]["message"].as_str().map(str::to_string).unwrap_or_else(|| {
-                format!("{} {}", out.trim(), String::from_utf8_lossy(&o.stderr).trim())
-            });
-            let code = v["error"]["code"].as_str().unwrap_or("").to_string();
-            return Err(if code.is_empty() { msg } else { format!("{code}: {msg}") });
-        }
-        Ok(v)
+        parse_reply(o.status.success(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr))
     }
 
     fn server_running(&self) -> bool {
@@ -179,13 +235,7 @@ impl Herdr for HerdrCli {
     fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String> {
         let mut a: Vec<&str> = vec!["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--"];
         a.extend(args.iter().map(String::as_str));
-        match self.run(&a) {
-            Ok(_) => Ok(()),
-            // Claude is waiting on a dialog (e.g. folder trust); the agent exists and the chat
-            // panel shows the dialog.
-            Err(e) if e.starts_with("agent_not_ready") => Ok(()),
-            Err(e) => Err(e),
-        }
+        start_when_ready(|| self.run(&a).map(|_| ()), PANE_READY_WAIT, std::time::Duration::from_millis(200))
     }
 }
 
@@ -236,6 +286,7 @@ mod tests {
                 payload: serde_json::Value::Null,
                 state: ItemState::Open,
                 session: session.map(str::to_string),
+                workspace: None,
             })
             .unwrap();
     }
@@ -247,7 +298,7 @@ mod tests {
         store.init().unwrap();
         item(&store, "manual-0123456789ab", Some("dk-0123456789ab"));
         let herdr = FakeHerdr::default();
-        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
+        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", None).unwrap();
         assert_eq!(s.agent, "dk-0123456789ab");
         assert_eq!(s.cwd, store.item_dir("manual-0123456789ab"));
         let calls = herdr.calls.lock().unwrap().clone();
@@ -257,24 +308,81 @@ mod tests {
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
 
         // Second open finds the live agent and starts nothing.
-        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
+        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", None).unwrap();
         assert_eq!(herdr.calls.lock().unwrap().len(), 3);
     }
 
     #[test]
-    fn unmapped_repo_leaves_item_usable() {
+    fn first_open_binds_the_workspace_and_later_opens_keep_it() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        workspace::tests::ready_workspace(&store, "docket");
+        workspace::tests::ready_workspace(&store, "other");
+        item(&store, "manual-0123456789ab", None);
+        let herdr = FakeHerdr::default();
+        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("docket")).unwrap();
+        // Claude starts in the item's data folder in the workspace; the plugin's worktree is an
+        // additional directory in the settings, not --add-dir.
+        let want = store.workspace_item_dir("docket", "manual-0123456789ab").canonicalize().unwrap();
+        assert_eq!(s.cwd, want);
+        let wt = store.workspace_dir("docket").join("code/wt/one").canonicalize().unwrap();
+        let b = store.read_item("manual-0123456789ab").unwrap().unwrap().workspace.unwrap();
+        assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
+        let calls = herdr.calls.lock().unwrap().clone();
+        assert!(calls[1].starts_with(&format!("create manual-0123456789ab {}", want.display())), "{calls:?}");
+        assert!(!calls[2].contains("--add-dir"), "{calls:?}");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(store.item_dir("manual-0123456789ab").join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["permissions"]["additionalDirectories"][0], wt.display().to_string());
+        let ctx = std::fs::read_to_string(store.item_dir("manual-0123456789ab").join("context.json")).unwrap();
+        assert!(ctx.contains("repo at wt/one"), "{ctx}");
+
+        // Bound: a different choice is ignored.
+        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("other")).unwrap();
+        assert_eq!(s.cwd, want);
+        assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap().workspace.unwrap().name, "docket");
+    }
+
+    #[test]
+    fn workspace_failure_leaves_item_usable() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
         item(&store, "manual-0123456789ab", None);
-        let mut it = store.read_item("manual-0123456789ab").unwrap().unwrap();
-        it.tags.insert("repo".into(), "o/unmapped".into());
-        store.write_item(&it).unwrap();
+        let it = store.read_item("manual-0123456789ab").unwrap().unwrap();
         let herdr = FakeHerdr::default();
-        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap_err();
-        assert!(matches!(err, OpenError::Worktree(WorktreeError::UnmappedRepo(_))));
+        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("missing")).unwrap_err();
+        assert!(matches!(err, OpenError::Workspace(WorkspaceError::NoWorkspace(_))), "{err:?}");
         assert!(herdr.calls.lock().unwrap().is_empty());
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap(), it);
+    }
+
+    #[test]
+    fn herdr_errors_on_stderr_keep_their_code() {
+        let busy = r#"{"error":{"code":"agent_pane_busy","message":"agent target pane w3:p1 is not an available shell"},"id":"cli:agent:start"}"#;
+        assert_eq!(parse_reply(false, "", busy), Err("agent_pane_busy: agent target pane w3:p1 is not an available shell".into()));
+        assert_eq!(parse_reply(true, r#"{"result":{"x":1}}"#, "").unwrap()["result"]["x"], 1);
+        assert_eq!(parse_reply(false, "", "boom"), Err("boom".into()));
+        assert!(parse_reply(true, busy, "").unwrap_err().starts_with("agent_pane_busy"), "error on stdout counts too");
+    }
+
+    #[test]
+    fn agent_start_waits_for_a_busy_pane() {
+        use std::time::Duration;
+        let mut n = 0;
+        let r = start_when_ready(
+            || {
+                n += 1;
+                if n < 3 { Err("agent_pane_busy: not an available shell".into()) } else { Ok(()) }
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+        );
+        assert_eq!((r, n), (Ok(()), 3));
+        // Dialog at startup counts as started; other errors and a pane that stays busy do not.
+        assert_eq!(start_when_ready(|| Err("agent_not_ready: blocked".into()), Duration::ZERO, Duration::ZERO), Ok(()));
+        assert!(start_when_ready(|| Err("agent_pane_busy: x".into()), Duration::from_millis(20), Duration::from_millis(1)).is_err());
+        assert!(start_when_ready(|| Err("pane_not_found".into()), Duration::from_secs(5), Duration::ZERO).is_err());
     }
 
     /// Live check against the installed Herdr, in a throwaway session.

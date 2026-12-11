@@ -18,13 +18,10 @@ pub fn sync(store: &Store, source_id: &str) -> Result<SyncReport, SourceError> {
 }
 
 pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncReport, SourceError> {
-    let dir = store.source_dir(source_id);
-    source::load_manifest(&dir)?;
-    if !store.is_enabled(source_id)? {
-        return Err(SourceError::Disabled(source_id.into()));
-    }
+    let (prog, _) = source::program(store, source_id)?;
+    let run = |cmd: &str, stdin: Option<&[u8]>| source::run_program(&prog, cmd, stdin, limits);
     // A failed or malformed list returns before anything is written.
-    let listed = source::parse_list(&source::run_source_with(&dir, "list", None, limits)?)?;
+    let listed = source::parse_list(&run("list", None)?)?;
 
     let mut report = SyncReport::default();
     let mut seen = HashSet::new();
@@ -40,7 +37,7 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
             continue;
         }
         let input = serde_json::to_vec(item).expect("serializable");
-        let doc = match source::run_source_with(&dir, "render", Some(&input), limits) {
+        let doc = match run("render", Some(&input)) {
             Ok(d) => d,
             Err(e) => {
                 report.errors.push(format!("{}: {e}", item.id));
@@ -65,7 +62,7 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
             continue;
         }
         let input = serde_json::to_vec(&as_source_item(&rec)).expect("serializable");
-        let state = source::run_source_with(&dir, "check", Some(&input), limits).and_then(|o| source::parse_check(&o));
+        let state = run("check", Some(&input)).and_then(|o| source::parse_check(&o));
         match state {
             Ok(CheckState::Open) => {}
             Ok(CheckState::Closed) => {
@@ -99,6 +96,7 @@ fn merge(existing: Option<&ItemRecord>, source_id: &str, slug: &str, item: &Sour
         payload: item.payload.clone(),
         state: ItemState::Open,
         session: existing.and_then(|e| e.session.clone()),
+        workspace: existing.and_then(|e| e.workspace.clone()),
     }
 }
 
@@ -120,22 +118,31 @@ pub mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    /// A fake source whose behavior is driven by files in `<root>/ctl/` (outside its folder,
-    /// so changing behavior does not change the folder hash).
-    pub fn fake_source(store: &Store, id: &str) {
+    /// Source `name` using a fake plugin `fake`, whose behavior is driven by files in `<root>/ctl/`
+    /// (outside its folder, so changing behavior does not change the folder hash).
+    pub fn fake_source(store: &Store, name: &str) {
         store.init().unwrap();
-        let dir = store.source_dir(id);
+        let dir = store.source_plugin_dir("fake");
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(store.root.join("ctl")).unwrap();
         fs::write(
-            dir.join("source.json"),
-            format!(r#"{{"apiVersion":1,"id":"{id}","name":"Fake","exec":"./run.sh","intervalSeconds":60,"env":[]}}"#),
+            dir.join("plugin.json"),
+            r#"{"apiVersion":1,"id":"fake","name":"Fake","exec":"./run.sh","intervalSeconds":60,"env":[]}"#,
         )
         .unwrap();
+        store
+            .write_source(&crate::store::SourceRecord {
+                name: name.into(),
+                plugin: "fake".into(),
+                config: [("repo".to_string(), "o/n".to_string())].into(),
+                paused: false,
+            })
+            .unwrap();
         let script = r##"#!/bin/sh
 CTL=../../ctl
 case "$1" in
   list)
+    printf '%s %s' "$DOCKET_SOURCE" "$DOCKET_CONFIG" > $CTL/env.out
     [ -f $CTL/list.sleep ] && sleep 5
     cat $CTL/list.out
     exit $(cat $CTL/list.exit 2>/dev/null || echo 0) ;;
@@ -151,7 +158,7 @@ esac
         let p = dir.join("run.sh");
         fs::write(&p, script).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        store.enable_source(id).unwrap();
+        store.enable(crate::store::PluginKind::Source, "fake").unwrap();
     }
 
     pub fn ctl(store: &Store, name: &str, body: &str) {
@@ -263,14 +270,20 @@ esac
     }
 
     #[test]
-    fn user_tags_survive_sync() {
+    fn user_tags_and_workspace_survive_sync() {
         let (_t, s) = setup();
         sync_with(&s, "fake", quick()).unwrap();
         let slug = source::item_slug("fake", "a");
         let mut a = s.read_item(&slug).unwrap().unwrap();
         a.user_tags.insert("k".into(), "mine".into());
         a.user_tags.insert("jira".into(), "ABC-1".into());
+        crate::workspace::create(&s, "docket").unwrap();
+        let data = s.workspace_item_dir("docket", &slug);
+        let binding = crate::store::WorkspaceBinding { name: "docket".into(), cwd: data.clone(), dirs: vec![] };
+        a.workspace = Some(binding.clone());
         s.write_item(&a).unwrap();
+        std::fs::create_dir_all(data.join("notes")).unwrap();
+        std::fs::write(data.join("notes/mine.md"), "mine").unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-03-01"), ("b", "2026-01-02")]));
         let r = sync_with(&s, "fake", quick()).unwrap();
         assert_eq!(r.updated, 1);
@@ -278,6 +291,12 @@ esac
         assert_eq!(a.updated_at, "2026-03-01");
         assert_eq!(a.user_tags.get("jira").unwrap(), "ABC-1");
         assert_eq!(a.effective_tags().get("k").unwrap(), "mine");
+        assert_eq!(a.workspace, Some(binding));
+        // The workspace copy follows the source; notes there are left alone.
+        let copy: crate::store::ItemRecord = serde_json::from_slice(&std::fs::read(data.join("item.json")).unwrap()).unwrap();
+        assert_eq!(copy.updated_at, "2026-03-01");
+        assert_eq!(std::fs::read_to_string(data.join("doc.md")).unwrap(), std::fs::read_to_string(s.item_dir(&slug).join("doc.md")).unwrap());
+        assert_eq!(std::fs::read_to_string(data.join("notes/mine.md")).unwrap(), "mine");
     }
 
     #[test]
@@ -292,13 +311,46 @@ esac
     }
 
     #[test]
-    fn changed_source_is_disabled() {
+    fn changed_plugin_is_disabled() {
         let (_t, s) = setup();
         sync_with(&s, "fake", quick()).unwrap();
-        fs::write(s.source_dir("fake").join("notes.txt"), "edited").unwrap();
+        fs::write(s.source_plugin_dir("fake").join("notes.txt"), "edited").unwrap();
         assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Disabled(_))));
-        s.enable_source("fake").unwrap();
+        s.enable(crate::store::PluginKind::Source, "fake").unwrap();
         assert!(sync_with(&s, "fake", quick()).is_ok());
+    }
+
+    #[test]
+    fn program_gets_the_source_name_and_settings() {
+        let (_t, s) = setup();
+        sync_with(&s, "fake", quick()).unwrap();
+        assert_eq!(fs::read_to_string(s.root.join("ctl/env.out")).unwrap(), r#"fake {"repo":"o/n"}"#);
+    }
+
+    #[test]
+    fn paused_source_does_not_run() {
+        let (_t, s) = setup();
+        let mut r = s.read_source("fake").unwrap().unwrap();
+        r.paused = true;
+        s.write_source(&r).unwrap();
+        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Paused(_))));
+        assert!(s.list_items().unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_source_folders_are_moved_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        let old = s.source_dir("github-prs");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("source.json"), r#"{"apiVersion":1,"id":"github-prs","exec":"./source.py"}"#).unwrap();
+        fs::write(s.sources_dir().join("README.md"), "old").unwrap();
+        fake_source(&s, "mine"); // runs init
+        assert!(!old.exists());
+        assert!(t.path().join("legacy/sources/github-prs/source.json").exists());
+        assert!(!s.sources_dir().join("README.md").exists());
+        s.init().unwrap();
+        assert_eq!(s.list_sources().unwrap().len(), 1, "records stay");
     }
 
     #[test]

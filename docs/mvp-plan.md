@@ -2,6 +2,12 @@
 
 Source of truth: https://claude.ai/artifact/J7KbaCT3H9wYEN2JWqWKWa (copied here 2026-12-10).
 
+> **Superseded (2026-12-10): workspaces.** The global `repos` map in `config.json` and the automatic worktree for
+> items with a `repo` tag are gone. Where an item is worked on is now a separate plugin kind: workspace plugins
+> (`workspace-plugins/README.md`) make named workspaces under `~/.docket/workspaces/<name>/`, and each item is bound to
+> the workspace picked when it is first opened. Sections below that mention `config.json`, `worktrees/<slug>` or
+> Settings → Repos describe the original MVP.
+
 ## Goal and scope
 
 Build a Mac app that shows a work queue, renders each item as a read-only document, and gives each item its own

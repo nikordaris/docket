@@ -1,0 +1,10 @@
+{
+  "apiVersion": 1,
+  "id": "git",
+  "name": "Git repository",
+  "exec": "./plugin.py",
+  "env": [],
+  "config": [
+    { "key": "repo", "label": "Repository", "placeholder": "owner/name (GitHub) or a clone URL" }
+  ]
+}

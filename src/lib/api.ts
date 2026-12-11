@@ -15,6 +15,8 @@ export interface Item {
   payload: unknown;
   state: ItemState;
   session: string | null;
+  /** The workspace the item is bound to, once its session has been opened in one. */
+  workspace: { name: string; cwd: string; dirs: string[] } | null;
 }
 
 export interface DocTab {
@@ -27,19 +29,71 @@ export interface Session {
   cwd: string;
 }
 
+export type PluginKind = "source" | "workspace";
+
+export interface SourceStatus {
+  lastSync: number | null;
+  lastError: string | null;
+  lastReport: { added: number; updated: number; closed: number } | null;
+}
+
+/** A queue source: one use of a source plugin, with settings. */
 export interface SourceInfo {
+  name: string;
+  plugin: string;
+  config: Record<string, string>;
+  paused: boolean;
+  /** The plugin is installed, valid and enabled. */
+  pluginReady: boolean;
+  intervalSeconds: number | null;
+  status: SourceStatus;
+}
+
+export interface ConfigField {
+  key: string;
+  label: string;
+  type: "text" | "choices";
+  placeholder: string;
+  options: { value: string; label: string }[];
+  /** Choices: the value is the picked values joined by commas. */
+  multiple: boolean;
+  default: string | null;
+  required: boolean;
+}
+
+export interface PluginInfo {
   id: string;
   name: string | null;
   enabled: boolean;
   changed: boolean;
   env: string[];
+  config: ConfigField[];
   intervalSeconds: number | null;
   manifestError: string | null;
-  status: { lastSync: number | null; lastError: string | null; lastReport: { added: number; updated: number; closed: number } | null };
 }
 
-export interface Config {
-  repos: Record<string, string>;
+/** One plugin added to a workspace; it owns `workspaces/<workspace>/<name>/`. */
+export interface PluginInstance {
+  name: string;
+  plugin: string;
+  config: Record<string, string>;
+  status: "creating" | "ready" | "error";
+  error: string | null;
+}
+
+/** A project folder with plugins added to it. */
+export interface Workspace {
+  name: string;
+  plugins: PluginInstance[];
+}
+
+/** Ready to open items in: every plugin in it has finished setting up. */
+export const workspaceReady = (w: Workspace) => w.plugins.every((p) => p.status === "ready");
+
+/** A folder the file explorer shows for an item (what Claude can see). */
+export interface Root {
+  label: string;
+  path: string;
 }
 
 export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string };
@@ -49,12 +103,15 @@ export const effectiveTags = (i: Item): Tags => ({ ...i.tags, ...i.userTags });
 export const api = {
   listItems: () => invoke<Item[]>("list_items"),
   readDocs: (slug: string) => invoke<DocTab[]>("read_docs", { slug }),
+  /** Also grants the webview file access to these folders. */
+  itemRoots: (slug: string) => invoke<Root[]>("item_roots", { slug }),
   setUserTags: (slug: string, tags: Tags) => invoke<void>("set_user_tags", { slug, tags }),
   setDone: (slug: string, done: boolean) => invoke<void>("set_done", { slug, done }),
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
   readSelection: (slug: string) => invoke<Selection | null>("read_selection", { slug }),
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
-  openItem: (slug: string) => invoke<Session>("open_item", { slug }),
+  /** `workspace` binds an unbound item; it is ignored once the item has one. Omit for the item folder. */
+  openItem: (slug: string, workspace?: string) => invoke<Session>("open_item", { slug, workspace: workspace ?? null }),
   sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
   ptySpawn: (term: TermSpec, cols: number, rows: number, onData: (s: string) => void) => {
     const ch = new Channel<string>();
@@ -64,12 +121,21 @@ export const api = {
   ptyWrite: (id: number, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: number, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyKill: (id: number) => invoke<void>("pty_kill", { id }),
+  listPlugins: (kind: PluginKind) => invoke<PluginInfo[]>("list_plugins", { kind }),
+  pluginFiles: (kind: PluginKind, id: string) => invoke<DocTab[]>("read_plugin_files", { kind, id }),
+  enablePlugin: (kind: PluginKind, id: string) => invoke<void>("enable_plugin", { kind, id }),
+  disablePlugin: (kind: PluginKind, id: string) => invoke<void>("disable_plugin", { kind, id }),
   listSources: () => invoke<SourceInfo[]>("list_sources"),
-  sourceFiles: (id: string) => invoke<DocTab[]>("source_files", { id }),
-  enableSource: (id: string) => invoke<void>("enable_source", { id }),
-  disableSource: (id: string) => invoke<void>("disable_source", { id }),
+  createSource: (name: string, plugin: string, config: Record<string, string>) =>
+    invoke<void>("create_source", { name, plugin, config }),
+  setSourcePaused: (name: string, paused: boolean) => invoke<void>("set_source_paused", { name, paused }),
+  deleteSource: (name: string) => invoke<void>("delete_source", { name }),
   syncNow: (id: string) => invoke<void>("sync_now", { id }),
-  getConfig: () => invoke<Config>("get_config"),
-  saveConfig: (config: Config) => invoke<void>("save_config", { config }),
+  listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
+  createWorkspace: (name: string) => invoke<void>("create_workspace", { name }),
+  addWorkspacePlugin: (workspace: string, name: string, plugin: string, config: Record<string, string>) =>
+    invoke<void>("add_workspace_plugin", { workspace, name, plugin, config }),
+  retryWorkspacePlugin: (workspace: string, name: string) => invoke<void>("retry_workspace_plugin", { workspace, name }),
+  removeWorkspacePlugin: (workspace: string, name: string) => invoke<void>("remove_workspace_plugin", { workspace, name }),
   openAddSource: () => invoke<string>("open_add_source"),
 };

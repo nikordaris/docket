@@ -1,13 +1,32 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type DocTab, type Item } from "./lib/api";
+import { api, effectiveTags, workspaceReady, type DocTab, type Item, type Workspace } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { Queue } from "./Queue";
 import { Viewer } from "./Viewer";
 import { Term } from "./Term";
 import { Sources } from "./Sources";
-import { Settings } from "./Settings";
+import { Workspaces } from "./Workspaces";
 import "./App.css";
+
+/** `owner/name` (lowercase) from `owner/name` or a clone URL, for matching items to git workspaces. */
+const repoKey = (r: string) =>
+  r
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .split(/[/:]/)
+    .slice(-2)
+    .join("/")
+    .toLowerCase();
+
+/** The ready workspace with a plugin whose repo matches the item's `repo` tag, else "" (item folder). */
+function defaultWorkspace(item: Item, workspaces: Workspace[]): string {
+  const repo = effectiveTags(item).repo;
+  if (!repo) return "";
+  const matches = (w: Workspace) => w.plugins.some((p) => p.config.repo && repoKey(p.config.repo) === repoKey(repo));
+  return workspaces.find((w) => workspaceReady(w) && matches(w))?.name ?? "";
+}
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
 
@@ -31,8 +50,17 @@ export default function App() {
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [screen, setScreen] = useState<"queue" | "sources" | "settings">("queue");
+  const [screen, setScreen] = useState<"queue" | "sources" | "workspaces">("queue");
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  /** Workspace picked for an unbound item; "" is the item folder. */
+  const [pick, setPick] = useState("");
   const item = items.find((i) => i.slug === slug) ?? null;
+  const [showFiles, setShowFiles] = useState(() => localStorage.getItem("docket.files") === "1");
+  const toggleFiles = () =>
+    setShowFiles((on) => {
+      localStorage.setItem("docket.files", on ? "0" : "1");
+      return !on;
+    });
 
   const loadItems = useCallback(() => {
     api.listItems().then(setItems);
@@ -47,6 +75,17 @@ export default function App() {
   useEffect(loadItem, [loadItem]);
   useEvent("items-changed", loadItems);
   useEvent("items-changed", loadItem);
+
+  const loadWorkspaces = useCallback(() => {
+    api.listWorkspaces().then(setWorkspaces);
+  }, []);
+  useEffect(loadWorkspaces, [loadWorkspaces]);
+  useEvent("workspaces-changed", loadWorkspaces);
+
+  // Preselect a matching workspace when switching items or when workspaces change.
+  useEffect(() => {
+    if (item && !item.workspace) setPick(defaultWorkspace(item, workspaces));
+  }, [slug, workspaces]);
 
   // Attach to an existing session when switching items; never start one unasked.
   useEffect(() => {
@@ -63,7 +102,7 @@ export default function App() {
     if (!slug) return;
     setChat({ state: "opening" });
     api
-      .openItem(slug)
+      .openItem(slug, item?.workspace ? undefined : pick || undefined)
       .then(() => setChat({ state: "live", n: Date.now() }))
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
@@ -78,7 +117,7 @@ export default function App() {
       <header>
         <strong>Docket</strong>
         <nav>
-          {(["queue", "sources", "settings"] as const).map((s) => (
+          {(["queue", "sources", "workspaces"] as const).map((s) => (
             <button key={s} className={screen === s ? "on" : ""} onClick={() => setScreen(s)}>
               {s[0].toUpperCase() + s.slice(1)}
             </button>
@@ -86,12 +125,20 @@ export default function App() {
         </nav>
       </header>
       {screen === "sources" && <Sources />}
-      {screen === "settings" && <Settings />}
-      <main className="work" hidden={screen !== "queue"}>
+      {screen === "workspaces" && <Workspaces />}
+      <main className={`work${showFiles && item ? " with-files" : ""}`} hidden={screen !== "queue"}>
         <Queue items={items} selected={slug} onSelect={setSlug} />
         {item ? (
           <>
-            <Viewer key={item.slug} tabs={tabs} onSelect={onSelect} />
+            <Viewer
+              key={item.slug}
+              slug={item.slug}
+              tabs={tabs}
+              bindingKey={JSON.stringify(item.workspace)}
+              showFiles={showFiles}
+              onToggleFiles={toggleFiles}
+              onSelect={onSelect}
+            />
             <section className="chat">
               <div className="chat-head">
                 <span className="chat-title">Claude</span>
@@ -100,7 +147,8 @@ export default function App() {
               {selection && (
                 <div className="chip" title={selection.text}>
                   <span>
-                    Highlight{selection.heading ? ` · ${selection.heading}` : ""}: “{selection.text.slice(0, 80)}
+                    Highlight
+                    {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
                     {selection.text.length > 80 ? "…" : ""}” — goes with your next message
                   </span>
                   <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
@@ -116,11 +164,48 @@ export default function App() {
                   {chat.state === "error" && <p className="error">{chat.msg}</p>}
                   {chat.state === "ended" && <p>The chat detached or the session ended.</p>}
                   {chat.state !== "opening" && (
-                    <button className="primary" onClick={openSession}>
-                      {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
-                    </button>
+                    <div className="start-row">
+                      {!item.workspace && (
+                        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Workspace">
+                          <option value="">Item folder only</option>
+                          {workspaces
+                            .filter(workspaceReady)
+                            .map((w) => (
+                              <option key={w.name} value={w.name}>
+                                {w.name}
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                      <button className="primary" onClick={openSession}>
+                        {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
+                      </button>
+                    </div>
                   )}
-                  {item.tags.repo && <p className="hint">Runs in a git worktree of {item.tags.repo}{item.tags.pr ? ` at PR #${item.tags.pr}` : ""}.</p>}
+                  {item.workspace ? (
+                    <p className="hint">
+                      Runs in workspace <strong>{item.workspace.name}</strong> · <code>{item.workspace.cwd}</code>
+                      {item.workspace.dirs.length > 0 && (
+                        <>
+                          {" "}
+                          with access to{" "}
+                          {item.workspace.dirs.map((d, i) => (
+                            <span key={d}>
+                              {i ? ", " : ""}
+                              <code>{d}</code>
+                            </span>
+                          ))}
+                        </>
+                      )}
+                    </p>
+                  ) : (
+                    <p className="hint">
+                      {pick
+                        ? "The item gets a folder in this workspace, and its plugins prepare what it needs (e.g. a worktree). The item stays in this workspace."
+                        : "Runs in the item's own folder."}
+                      {!workspaces.some(workspaceReady) && " Create a workspace under Workspaces to work in a repo."}
+                    </p>
+                  )}
                 </div>
               )}
             </section>

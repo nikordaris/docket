@@ -114,7 +114,7 @@ export function Queue({
             )}
           </li>
         ))}
-        {visible.length === 0 && <li className="empty">Nothing in the queue. Enable a source under Sources.</li>}
+        {visible.length === 0 && <li className="empty">Nothing in the queue. Make a source under Sources.</li>}
       </ul>
     </aside>
   );

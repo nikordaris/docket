@@ -1,6 +1,7 @@
 //! Per-item Claude Code `settings.json`: hooks that add context and the saved highlight, and
 //! permission rules that make anything that posts or pushes ask first.
-use crate::store::{Store, write_atomic};
+use crate::store::{Store, WorkspaceBinding, write_atomic};
+use crate::workspace::Prepared;
 use crate::tools::Tools;
 use serde_json::json;
 use std::io;
@@ -40,7 +41,9 @@ pub fn hook_command(tools: &Tools, script: &Path, item: &Path) -> String {
     )
 }
 
-pub fn settings_json(tools: &Tools, bin: &Path, item: &Path) -> serde_json::Value {
+/// `dirs` become `permissions.additionalDirectories`: file access only. Unlike `--add-dir`, no
+/// skills or agents load from them.
+pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf]) -> serde_json::Value {
     let hook = |script: &str| {
         json!([{ "hooks": [{ "type": "command", "command": hook_command(tools, &bin.join(script), item) }] }])
     };
@@ -52,19 +55,31 @@ pub fn settings_json(tools: &Tools, bin: &Path, item: &Path) -> serde_json::Valu
         "permissions": {
             "defaultMode": "acceptEdits",
             "ask": ASK,
+            "additionalDirectories": dirs,
         }
     })
 }
 
 /// Write `items/<slug>/settings.json` and return its path.
-pub fn write_settings(store: &Store, tools: &Tools, slug: &str) -> io::Result<PathBuf> {
+pub fn write_settings(store: &Store, tools: &Tools, slug: &str, dirs: &[PathBuf]) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
     let path = item.join("settings.json");
-    let v = settings_json(tools, &bin, &item);
+    let v = settings_json(tools, &bin, &item, dirs);
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
     Ok(path)
+}
+
+/// Write `items/<slug>/context.json`, which the SessionStart hook reads: where the item's data
+/// folder is and what each workspace plugin prepared for it.
+pub fn write_context(store: &Store, slug: &str, binding: Option<&WorkspaceBinding>, prepared: &[Prepared]) -> io::Result<()> {
+    let v = json!({
+        "workspace": binding.map(|b| &b.name),
+        "dataDir": binding.map(|b| b.cwd.clone()).unwrap_or_else(|| store.item_dir(slug)),
+        "plugins": prepared,
+    });
+    write_atomic(&store.item_dir(slug).join("context.json"), &serde_json::to_vec_pretty(&v).unwrap())
 }
 
 #[cfg(test)]
@@ -84,7 +99,7 @@ mod tests {
         let store = Store::new(t.path().join("dk"));
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc").unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &[]).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         let cmd = v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
 
@@ -102,11 +117,12 @@ mod tests {
 
     #[test]
     fn settings_ask_before_posting() {
-        let v = settings_json(&Tools::current(), Path::new("/b"), Path::new("/i"));
+        let v = settings_json(&Tools::current(), Path::new("/b"), Path::new("/i"), &["/w/code/wt".into()]);
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         let ask: Vec<&str> = v["permissions"]["ask"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         assert!(ask.contains(&"Bash(gh pr comment:*)"));
         assert!(ask.contains(&"Bash(git push:*)"));
+        assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
     }
 
     #[test]
@@ -115,7 +131,7 @@ mod tests {
         let store = Store::new(t.path());
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc").unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &[]).unwrap();
         std::fs::write(
             store.item_dir("s-abc").join("item.json"),
             r#"{"title":"Fix retry loop","source":"github-prs","id":"o/n#1","tags":{"repo":"o/n"},"userTags":{"jira":"X-1"}}"#,
@@ -127,5 +143,15 @@ mod tests {
         assert!(out.contains("jira=X-1"));
         assert!(out.contains("doc.md"));
         assert!(out.contains("notes"));
+
+        // In a workspace: the data folder and each plugin's directories and context.
+        let data = t.path().join("ws/items/s-abc");
+        let b = WorkspaceBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()] };
+        let p = Prepared { plugin: "code".into(), dirs: b.dirs.clone(), context: Some("Read its CLAUDE.md.".into()) };
+        write_context(&store, "s-abc", Some(&b), &[p]).unwrap();
+        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
+        assert!(out.contains("workspace docket"), "{out}");
+        assert!(out.contains(&format!("{}/notes", data.display())), "{out}");
+        assert!(out.contains("/ws/code/wt") && out.contains("Read its CLAUDE.md."), "{out}");
     }
 }

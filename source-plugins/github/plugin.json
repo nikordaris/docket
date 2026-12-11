@@ -1,0 +1,25 @@
+{
+  "apiVersion": 1,
+  "id": "github",
+  "name": "GitHub",
+  "exec": "./plugin.py",
+  "intervalSeconds": 300,
+  "env": [],
+  "config": [
+    { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
+    {
+      "key": "events",
+      "label": "What becomes a work item",
+      "type": "choices",
+      "multiple": true,
+      "default": "pr-review,pr-mine",
+      "options": [
+        { "value": "pr-review", "label": "Pull requests waiting for my review" },
+        { "value": "pr-mine", "label": "My open pull requests" },
+        { "value": "pr-all", "label": "All open pull requests" },
+        { "value": "issue-assigned", "label": "Issues assigned to me" },
+        { "value": "issue-all", "label": "All open issues" }
+      ]
+    }
+  ]
+}

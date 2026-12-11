@@ -1,4 +1,22 @@
 import MarkdownIt from "markdown-it";
+import hljs from "highlight.js/lib/common";
+import cmake from "highlight.js/lib/languages/cmake";
+import dart from "highlight.js/lib/languages/dart";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
+import elixir from "highlight.js/lib/languages/elixir";
+import gradle from "highlight.js/lib/languages/gradle";
+import groovy from "highlight.js/lib/languages/groovy";
+import haskell from "highlight.js/lib/languages/haskell";
+import nginx from "highlight.js/lib/languages/nginx";
+import powershell from "highlight.js/lib/languages/powershell";
+import protobuf from "highlight.js/lib/languages/protobuf";
+import scala from "highlight.js/lib/languages/scala";
+
+// The common set covers most code; add a few more that show up in diffs.
+for (const [name, lang] of Object.entries({ cmake, dart, dockerfile, elixir, gradle, groovy, haskell, nginx, powershell, protobuf, scala })) {
+  hljs.registerLanguage(name, lang);
+}
+hljs.registerAliases(["tf", "hcl"], { languageName: "ini" });
 
 /** Read-only Markdown: raw HTML off, images never loaded, only http(s)/mailto links. */
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -9,6 +27,70 @@ md.renderer.rules.image = (tokens, idx) => {
   const t = tokens[idx];
   const alt = md.utils.escapeHtml(t.content || "image");
   return `<span class="img-blocked" title="Images are not loaded">[image blocked: ${alt}]</span>`;
+};
+
+/** Files known by name rather than extension. */
+const BY_NAME: Record<string, string> = { dockerfile: "dockerfile", makefile: "makefile", "cmakelists.txt": "cmake" };
+
+/** The highlight.js language for a file path, if there is one. */
+export function languageFor(path: string): string | null {
+  const name = path.split("/").pop()?.toLowerCase() ?? "";
+  if (BY_NAME[name] && hljs.getLanguage(BY_NAME[name])) return BY_NAME[name];
+  const ext = name.includes(".") ? name.split(".").pop()! : "";
+  return ext && hljs.getLanguage(ext) ? ext : null;
+}
+
+/** Highlighted HTML for one piece of code; escaped plain text when the language is unknown. */
+function highlight(code: string, lang: string | null): string {
+  if (!lang) return md.utils.escapeHtml(code);
+  try {
+    return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+  } catch {
+    return md.utils.escapeHtml(code);
+  }
+}
+
+/**
+ * A unified diff with a coloured row per line, and the code in each line highlighted for the
+ * file's language (found from the `diff --git a/… b/…` or `+++ b/…` header). Lines are highlighted
+ * one at a time, so a construct spanning lines (a block comment, say) may be coloured only in part.
+ * Each line's text, plus a newline, stays as it was, so selecting and copying gives the raw diff.
+ */
+/** Diff blocks bigger than this keep their line colours but skip token highlighting, to stay fast. */
+export const HIGHLIGHT_MAX_CHARS = 400_000;
+
+export function renderDiff(diff: string): string {
+  const tokens = diff.length <= HIGHLIGHT_MAX_CHARS;
+  let lang: string | null = null;
+  const rows = diff.replace(/\n$/, "").split("\n").map((line) => {
+    const header = line.match(/^diff --git a\/.* b\/(.*)$/) ?? line.match(/^\+\+\+ b\/(.*)$/);
+    if (header && tokens) lang = languageFor(header[1]);
+    let kind: string;
+    if (/^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary files)/.test(line)) kind = "meta";
+    else if (line.startsWith("@@")) kind = "hunk";
+    else if (line.startsWith("+")) kind = "add";
+    else if (line.startsWith("-")) kind = "del";
+    else if (line.startsWith("\\")) kind = "meta";
+    else kind = "ctx";
+    const body =
+      kind === "add" || kind === "del" || kind === "ctx"
+        ? md.utils.escapeHtml(line.slice(0, 1)) + highlight(line.slice(1), lang)
+        : md.utils.escapeHtml(line);
+    return `<span class="dl ${kind}">${body}</span>\n`;
+  });
+  return `<pre class="diff"><code class="language-diff">${rows.join("")}</code></pre>\n`;
+}
+
+const defaultFence = md.renderer.rules.fence!;
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const t = tokens[idx];
+  const lang = t.info.trim().split(/\s+/)[0].toLowerCase();
+  if (lang === "diff" || lang === "patch") return renderDiff(t.content);
+  if (lang && hljs.getLanguage(lang)) {
+    const cls = md.utils.escapeHtml(lang);
+    return `<pre><code class="hljs language-${cls}">${highlight(t.content, lang)}</code></pre>\n`;
+  }
+  return defaultFence(tokens, idx, options, env, self);
 };
 
 export function renderMarkdown(src: string): string {
