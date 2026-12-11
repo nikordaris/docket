@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, effectiveTags, workspaceReady, type DocTab, type Item, type Workspace } from "./lib/api";
+import { api, effectiveTags, workspaceReady, type DocTab, type Item, type Page, type Workspace } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { Queue } from "./Queue";
 import { Viewer } from "./Viewer";
 import { Term } from "./Term";
-import { Sources } from "./Sources";
-import { Workspaces } from "./Workspaces";
+import { SourcePage } from "./Sources";
+import { WorkspacePage } from "./Workspaces";
+import { Settings } from "./Settings";
+import { Sidebar } from "./Sidebar";
 import { ask } from "./lib/ask";
 import "./App.css";
 
@@ -51,7 +53,9 @@ export default function App() {
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [screen, setScreen] = useState<"queue" | "sources" | "workspaces">("queue");
+  const [screen, setScreen] = useState<"queue" | "settings">("queue");
+  const [page, setPage] = useState<Page>({ kind: "item" });
+  const backToItem = () => setPage({ kind: "item" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   /** Workspace picked for an unbound item; "" is the item folder. */
   const [pick, setPick] = useState("");
@@ -139,18 +143,36 @@ export default function App() {
       <header>
         <strong>Docket</strong>
         <nav>
-          {(["queue", "sources", "workspaces"] as const).map((s) => (
+          {(["queue", "settings"] as const).map((s) => (
             <button key={s} className={screen === s ? "on" : ""} onClick={() => setScreen(s)}>
               {s[0].toUpperCase() + s.slice(1)}
             </button>
           ))}
         </nav>
       </header>
-      {screen === "sources" && <Sources />}
-      {screen === "workspaces" && <Workspaces />}
-      <main className={`work${showFiles && item ? " with-files" : ""}`} hidden={screen !== "queue"}>
-        <Queue items={items} selected={slug} onSelect={setSlug} />
-        {item ? (
+      <div className="settings-host" hidden={screen !== "settings"}>
+        <Settings active={screen === "settings"} />
+      </div>
+      <main className={`work${showFiles && item && page.kind === "item" ? " with-files" : ""}`} hidden={screen !== "queue"}>
+        <Queue
+          items={items}
+          selected={page.kind === "item" ? slug : null}
+          onSelect={(s) => {
+            setSlug(s);
+            backToItem();
+          }}
+        >
+          <Sidebar current={page} onOpen={setPage} />
+        </Queue>
+        {page.kind === "source" ? (
+          <div className="page-area">
+            <SourcePage name={page.name} onOpen={setPage} onGone={backToItem} />
+          </div>
+        ) : page.kind === "workspace" ? (
+          <div className="page-area">
+            <WorkspacePage name={page.name} onOpen={setPage} onGone={backToItem} />
+          </div>
+        ) : item ? (
           <>
             <Viewer
               key={item.slug}
@@ -230,7 +252,7 @@ export default function App() {
                       {pick
                         ? "The item gets a folder in this workspace, and its plugins prepare what it needs (e.g. a worktree). The item stays in this workspace."
                         : "Runs in the item's own folder."}
-                      {!workspaces.some(workspaceReady) && " Create a workspace under Workspaces to work in a repo."}
+                      {!workspaces.some(workspaceReady) && " Add a workspace with + under Workspaces to work in a repo."}
                     </p>
                   )}
                 </div>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { api, effectiveTags, type Item, type Tags } from "./lib/api";
 
 function parseTags(s: string): Tags {
@@ -28,10 +28,14 @@ export function Queue({
   items,
   selected,
   onSelect,
+  children,
 }: {
   items: Item[];
   selected: string | null;
+  /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
+  /** Shown under the list (the sources and workspaces sidebar). */
+  children?: ReactNode;
 }) {
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
@@ -114,8 +118,9 @@ export function Queue({
             )}
           </li>
         ))}
-        {visible.length === 0 && <li className="empty">Nothing in the queue. Make a source under Sources.</li>}
+        {visible.length === 0 && <li className="empty">Nothing in the queue. Add a source with + under Sources.</li>}
       </ul>
+      {children}
     </aside>
   );
 }
