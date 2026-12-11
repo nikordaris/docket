@@ -92,18 +92,31 @@ Queue screen                                      Settings screen
 - On a source page, "New source" stays disabled when no source plugin is enabled, with a hint pointing to
   Settings. Same for workspaces' "Add plugin".
 - The queue's state (selected item, chat) is kept when you switch screens, as it is today.
+- *(Builder's call.)* A source or workspace page replaces the whole main area: viewer, chat and shell. The
+  item's terminals detach and reattach when you go back, the way they do when you switch items. Clicking the
+  already-selected queue item also goes back.
 
 ### Settings session
 
-- Folder: `DOCKET_HOME/sessions/settings/`, owned by Docket and written on each start. It holds:
-  - `CLAUDE.md`: what the session is for, where the plugin contracts are (`source-plugins/README.md`,
-    `workspace-plugins/README.md`), how to test a plugin by hand, and that a new or changed plugin needs your
-    review in Settings before it runs.
-  - `settings.json`:
-    - `permissions.additionalDirectories`: the two plugin folders
-    - `defaultMode: acceptEdits`
-    - the existing `hooks::ASK` rules
-    - deny `Edit`/`Write` outside the two plugin folders and this folder
+- Working folder: `DOCKET_HOME/sessions/settings/`. It holds only `CLAUDE.md`, which says:
+  - what the session is for
+  - where the plugin contracts are (`source-plugins/README.md`, `workspace-plugins/README.md`)
+  - how to test a plugin by hand
+  - that a new or changed plugin needs your review in Settings before it runs
+- The Claude settings file lives outside the working folder, at `DOCKET_HOME/sessions/settings.json`, and is
+  passed with `--settings`. That way the session can't rewrite its own rules. *(Builder's call.)* It holds:
+  - `permissions.additionalDirectories`: the two plugin folders
+  - `defaultMode: acceptEdits`
+  - the existing `hooks::ASK` rules
+  - **deny** `Read`, `Edit` and `Write` on `items/`, `sources/`, `workspaces/`, `bin/`, `enabled-*.json`, and
+    `sessions/` except its own `CLAUDE.md`
+  - **deny** `Edit` and `Write` on `sessions/settings/.claude/`
+- *(Builder's call.)* How strong is the isolation? The deny rules are a backstop. The real guarantee that a
+  plugin can't run unreviewed is still the hash check. Bash is not sandboxed, because the session has to run
+  plugins to test them. Sandboxing sessions is part of the later session-isolation work, not this PR.
+- Docket rewrites `CLAUDE.md` and the settings file each time it starts the session. It records a hash of what it
+  wrote. *(Builder's call.)* When you open Settings and the live session's hash differs from what this build
+  would write (after an upgrade, say), Docket quietly ends it and starts a new one. Otherwise it reattaches.
 - Herdr agent `dk-settings`, in a Herdr workspace labelled `settings`. Remote control title: `Docket: settings`.
 - It starts when the Settings tab is first shown. If one is already alive (in Herdr, from an earlier run), Docket
   attaches to it. If the session exits, the panel shows a one-line note and starts a new one the next time you
