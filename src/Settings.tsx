@@ -55,7 +55,11 @@ export function SettingsPage() {
 
 /** The plugin-writing Claude session. It starts when Settings is shown; after it ends, a new one
  * starts the next time Settings is shown. Lives in App so it survives leaving Settings. */
-export function useSettingsSession(active: boolean) {
+export const useSettingsSession = (active: boolean) => useAgentSession(active, api.openSettingsSession);
+
+/** A Docket-owned Claude session (Settings, Docket home) that starts when its context is shown and,
+ * after it ends, starts again the next time it's shown. */
+export function useAgentSession(active: boolean, start: () => Promise<string>) {
   const [session, setSession] = useState<SettingsSession>({ state: "idle" });
   const opening = useRef(false);
 
@@ -63,14 +67,13 @@ export function useSettingsSession(active: boolean) {
     if (opening.current) return;
     opening.current = true;
     setSession({ state: "opening" });
-    api
-      .openSettingsSession()
+    start()
       .then((agent) => setSession({ state: "live", agent }))
       .catch((e) => setSession({ state: "error", msg: String(e) }))
       .finally(() => {
         opening.current = false;
       });
-  }, []);
+  }, [start]);
 
   useEffect(() => {
     if (active && session.state === "idle") open();
@@ -81,13 +84,24 @@ export function useSettingsSession(active: boolean) {
   return { session, open, ended };
 }
 
-/** The settings session's body in the Claude panel. */
-export function SettingsChat({ session, onRetry, onExit }: { session: SettingsSession; onRetry: () => void; onExit: () => void }) {
+/** A Docket-owned session's body in the Claude panel. */
+export function SettingsChat({
+  session,
+  onRetry,
+  onExit,
+  where = "Settings",
+}: {
+  session: SettingsSession;
+  onRetry: () => void;
+  onExit: () => void;
+  /** Where the user goes to get a new session after this one ends. */
+  where?: string;
+}) {
   if (session.state === "live") return <Term spec={{ kind: "agent", agent: session.agent }} onExit={onExit} />;
   return (
     <div className="chat-empty">
       {(session.state === "opening" || session.state === "idle") && <p>Starting Claude…</p>}
-      {session.state === "ended" && <p>The session ended. A new one starts the next time you open Settings.</p>}
+      {session.state === "ended" && <p>The session ended. A new one starts the next time you open {where}.</p>}
       {session.state === "error" && (
         <>
           <p className="error">{session.msg}</p>

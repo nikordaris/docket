@@ -386,7 +386,7 @@ pub enum TermKind {
     Shell { slug: String },
     /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
-    /// A plain login shell in the home folder, for when nothing with a folder is selected.
+    /// A plain login shell in the Docket folder: the home context, when no item is selected.
     Home,
     /// A plain login shell in the Docket folder, which holds the plugin folders (the Settings page).
     #[serde(rename = "settings-shell")]
@@ -449,7 +449,7 @@ pub fn pty_spawn(
             c.cwd(&st.store.root);
             c
         }
-        TermKind::Home => login_shell(&dirs::home_dir().unwrap_or_else(|| st.store.root.clone())),
+        TermKind::Home => login_shell(&st.store.root),
         TermKind::SettingsShell => login_shell(&st.store.root),
         TermKind::WorkspaceShell { name } => login_shell(&st.store.workspace_dir(name)),
         TermKind::SourceShell { name } => login_shell(&st.store.source_dir(name)),
@@ -752,6 +752,15 @@ pub fn remove_workspace_plugin(state: State<AppState>, workspace: String, name: 
 pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String, String> {
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || crate::settings_session::open_locked(&s.store, &s.herdr()))
+        .await
+        .map_err(err)?
+}
+
+/// The Docket Claude session (the home context). Starts it, or reuses the live one.
+#[tauri::command]
+pub async fn open_docket_session(state: State<'_, AppState>) -> Result<String, String> {
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::docket_session::open_locked(&s.store, &s.herdr()))
         .await
         .map_err(err)?
 }

@@ -12,8 +12,20 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
 vi.mock("./Viewer", () => ({ Viewer: () => <div className="viewer">viewer</div> }));
 vi.mock("./Queue", () => ({
-  Queue: ({ items, onSelect }: { items: { slug: string; title: string }[]; onSelect: (s: string) => void }) => (
+  Queue: ({
+    items,
+    onSelect,
+    onHome,
+    children,
+  }: {
+    items: { slug: string; title: string }[];
+    onSelect: (s: string) => void;
+    onHome: () => void;
+    children?: React.ReactNode;
+  }) => (
     <ul>
+      {children}
+      <li onClick={onHome}>Docket home</li>
       {items.map((i) => (
         <li key={i.slug} onClick={() => onSelect(i.slug)}>
           {i.title}
@@ -22,7 +34,18 @@ vi.mock("./Queue", () => ({
     </ul>
   ),
 }));
-vi.mock("./Sidebar", () => ({ Sidebar: () => null }));
+vi.mock("./Sidebar", () => ({
+  Sidebar: ({ onOpen }: { onOpen: (p: { kind: string; name: string }) => void }) => (
+    <>
+      <button onClick={() => onOpen({ kind: "source", name: "gh" })}>Open source gh</button>
+      <button onClick={() => onOpen({ kind: "workspace", name: "web" })}>Open workspace web</button>
+    </>
+  ),
+  sourceDot: () => "ok",
+  workspaceDot: () => "ok",
+}));
+vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div> }));
+vi.mock("./Workspaces", () => ({ WorkspacePage: () => <div>workspace page</div> }));
 
 import App from "./App";
 
@@ -88,5 +111,35 @@ describe("terminal toggle", () => {
     fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
     await waitFor(() => expect(shell().hidden).toBe(false));
     expect(settings.closest("section")?.hidden).toBe(true);
+  });
+});
+
+describe("docket home", () => {
+  it("is the default context and can be reached again from a selected item", async () => {
+    render(<App />);
+    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Docket" })).toBeTruthy();
+    const home = () => screen.getByText("term:home").closest("section") as HTMLElement;
+    expect(home().hidden).toBe(false);
+
+    fireEvent.click(await screen.findByText("Item A"));
+    await screen.findByText("term:shell");
+    expect(screen.queryByText("Claude · Docket")).toBeNull();
+    expect(home().hidden).toBe(true);
+
+    fireEvent.click(screen.getByText("Docket home"));
+    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
+    await waitFor(() => expect(home().hidden).toBe(false));
+    expect(shell().hidden).toBe(true);
+  });
+
+  it("keeps the Docket session on source and workspace pages", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByText("Item A"));
+    await screen.findByText("term:shell");
+    fireEvent.click(screen.getByText("Open source gh"));
+    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
+    fireEvent.click(screen.getByText("Open workspace web"));
+    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
   });
 });

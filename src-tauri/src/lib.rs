@@ -1,4 +1,5 @@
 pub mod app;
+pub mod docket_session;
 pub mod plugin;
 pub mod hooks;
 pub mod pty;
@@ -90,6 +91,7 @@ pub fn run() {
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,
             app::open_settings_session,
+            app::open_docket_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

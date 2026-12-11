@@ -28,10 +28,16 @@ export function Queue({
   items,
   selected,
   onSelect,
+  home,
+  onHome,
   children,
 }: {
   items: Item[];
   selected: string | null;
+  /** Whether the docket home is what's shown. */
+  home: boolean;
+  /** Show the docket home: its overview, the Docket Claude session and a shell in the Docket folder. */
+  onHome: () => void;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
   /** Shown under the list (the sources and workspaces sidebar). */
@@ -55,6 +61,10 @@ export function Queue({
 
   return (
     <aside className="queue">
+      <button className={`queue-home ${home ? "sel" : ""}`} onClick={onHome} aria-current={home ? "page" : undefined}>
+        <span className="title">Docket</span>
+        <span className="muted">Manage items, sources and workspaces with Claude</span>
+      </button>
       <div className="queue-filters">
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
           <option value="">All sources</option>

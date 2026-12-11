@@ -7,7 +7,8 @@ import { Viewer } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
-import { SettingsChat, SettingsPage, useSettingsSession } from "./Settings";
+import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
+import { HomePage } from "./Home";
 import { Sidebar } from "./Sidebar";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
@@ -80,8 +81,12 @@ export default function App() {
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [page, setPage] = useState<Page>({ kind: "item" });
+  const [page, setPage] = useState<Page>({ kind: "home" });
   const settings = useSettingsSession(page.kind === "settings");
+  const onHome = page.kind === "home";
+  /** Home and the source and workspace pages all talk to the Docket session, which manages them. */
+  const docketCtx = onHome || page.kind === "source" || page.kind === "workspace";
+  const docket = useAgentSession(docketCtx, api.openDocketSession);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -90,6 +95,8 @@ export default function App() {
   const resize = (k: keyof Sizes) => (px: number) => setSizes((s) => ({ ...s, [k]: px }));
   const saveSizes = () => setSizes((s) => (localStorage.setItem("docket.layout", JSON.stringify(s)), s));
   const backToItem = () => setPage({ kind: "item" });
+  /** Leave a page: back to the selected item, or home if there is none. */
+  const back = () => setPage(slug ? { kind: "item" } : { kind: "home" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   /** Workspace picked for an unbound item; "" is the item folder. */
   const [pick, setPick] = useState("");
@@ -299,7 +306,7 @@ export default function App() {
       <header>
         <strong>Docket</strong>
         <div className="header-actions">
-          <button className={onSettings ? "on" : ""} onClick={() => setPage(onSettings ? { kind: "item" } : { kind: "settings" })}>
+          <button className={onSettings ? "on" : ""} onClick={() => (onSettings ? back() : setPage({ kind: "settings" }))}>
             ⚙ Settings
           </button>
         </div>
@@ -307,6 +314,8 @@ export default function App() {
       <main className="work" style={grid}>
         <Queue
           items={items}
+          home={onHome}
+          onHome={() => setPage({ kind: "home" })}
           selected={page.kind === "item" ? slug : null}
           onSelect={(s) => {
             setSlug(s);
@@ -315,17 +324,21 @@ export default function App() {
         >
           <Sidebar current={page} onOpen={setPage} />
         </Queue>
-        {page.kind === "settings" ? (
+        {onHome ? (
+          <div className="page-area">
+            <HomePage items={items} onOpen={setPage} />
+          </div>
+        ) : page.kind === "settings" ? (
           <div className="page-area">
             <SettingsPage />
           </div>
         ) : page.kind === "source" ? (
           <div className="page-area">
-            <SourcePage name={page.name} onOpen={setPage} onGone={backToItem} />
+            <SourcePage name={page.name} onOpen={setPage} onGone={back} />
           </div>
         ) : page.kind === "workspace" ? (
           <div className="page-area">
-            <WorkspacePage name={page.name} onOpen={setPage} onGone={backToItem} />
+            <WorkspacePage name={page.name} onOpen={setPage} onGone={back} />
           </div>
         ) : item ? (
           <>
@@ -373,6 +386,11 @@ export default function App() {
               <>
                 {chatHead("Claude · writes and edits plugins")}
                 <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
+              </>
+            ) : docketCtx ? (
+              <>
+                {chatHead("Claude · Docket")}
+                <SettingsChat session={docket.session} onRetry={docket.open} onExit={docket.ended} where="Docket" />
               </>
             ) : (
               itemChat || (

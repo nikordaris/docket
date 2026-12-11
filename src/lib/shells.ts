@@ -7,7 +7,7 @@ export type Shell = { key: string; spec: TermSpec };
 export const MAX_SHELLS = 8;
 
 /** The shell for what's selected: the item's, the workspace's or source's folder, the Docket folder
- * for Settings, else home. */
+ * for Settings, else home (also the Docket folder). */
 export function shellFor(page: Page, item: Item | null): Shell {
   if (page.kind === "settings") return { key: "settings", spec: { kind: "settings-shell" } };
   if (page.kind === "workspace" && page.name) return { key: `workspace:${page.name}`, spec: { kind: "workspace-shell", name: page.name } };

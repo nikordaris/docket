@@ -96,8 +96,8 @@ export interface Root {
   path: string;
 }
 
-/** What the queue screen's main area shows: the selected item, or a source or workspace page (`name: null` is "new"). */
-export type Page = { kind: "item" } | { kind: "settings" } | { kind: "source" | "workspace"; name: string | null };
+/** What the queue screen's main area shows: the docket home, the selected item, or a source or workspace page (`name: null` is "new"). */
+export type Page = { kind: "home" } | { kind: "item" } | { kind: "settings" } | { kind: "source" | "workspace"; name: string | null };
 
 export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
   | { kind: "home" }
@@ -149,4 +149,6 @@ export const api = {
   removeWorkspacePlugin: (workspace: string, name: string) => invoke<void>("remove_workspace_plugin", { workspace, name }),
   /** Start the Settings Claude session (plugin writing), or reuse the live one. Resolves to its agent name. */
   openSettingsSession: () => invoke<string>("open_settings_session"),
+  /** Start the Docket Claude session (the home context), or reuse the live one. Resolves to its agent name. */
+  openDocketSession: () => invoke<string>("open_docket_session"),
 };
