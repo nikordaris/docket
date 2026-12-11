@@ -310,6 +310,17 @@ pub async fn open_item(state: State<'_, AppState>, slug: String, workspace: Opti
         .map_err(err)?
 }
 
+/// End the item's Claude session, release its workspace directories and unbind it. Returns the
+/// plugins' release failures (the session is ended regardless).
+#[tauri::command]
+pub async fn close_item(state: State<'_, AppState>, slug: String) -> Result<Vec<String>, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || session::close_item(&s.store, &s.herdr(), &slug).map_err(err))
+        .await
+        .map_err(err)?
+}
+
 /// Whether the item's Claude agent is alive in Herdr.
 #[tauri::command]
 pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<bool, String> {

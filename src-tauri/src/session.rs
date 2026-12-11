@@ -56,6 +56,39 @@ pub fn open_item(
     slug: &str,
     workspace: Option<&str>,
 ) -> Result<Session, OpenError> {
+    open(store, tools, herdr, slug, workspace)
+}
+
+/// End the item's session and take it out of its workspace, so it can start fresh in any
+/// workspace. Each workspace plugin then releases what it made for the item (the git plugin
+/// removes the worktree; commits stay on their branch). The item's folder with its notes stays.
+/// Returns the plugins' release failures, if any; the session is ended either way.
+pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str) -> Result<Vec<String>, OpenError> {
+    let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
+    herdr.ensure_server().map_err(OpenError::Herdr)?;
+    // Closing the item's Herdr workspace ends its agent (and frees the worktree).
+    herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
+    let errors = match &item.workspace {
+        Some(b) => workspace::release(store, &b.name, &item),
+        None => vec![],
+    };
+    store.update_item(slug, |now| {
+        let mut r = now?;
+        r.session = None;
+        r.workspace = None;
+        Some(r)
+    })?;
+    let _ = std::fs::remove_file(store.item_dir(slug).join("context.json"));
+    Ok(errors)
+}
+
+fn open(
+    store: &Store,
+    tools: &Tools,
+    herdr: &dyn Herdr,
+    slug: &str,
+    workspace: Option<&str>,
+) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let name = agent_name(slug);
@@ -260,6 +293,7 @@ mod tests {
         }
         fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("close {label}"));
+            self.agents.lock().unwrap().clear();
             Ok(())
         }
         fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String> {
@@ -341,6 +375,29 @@ mod tests {
         let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("other")).unwrap();
         assert_eq!(s.cwd, want);
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap().workspace.unwrap().name, "docket");
+    }
+
+    #[test]
+    fn closing_ends_the_session_and_unbinds_the_item() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        workspace::tests::ready_workspace(&store, "docket");
+        workspace::tests::ready_workspace(&store, "other");
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        std::fs::write(store.workspace_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
+
+        assert!(close_item(&store, &herdr, slug).unwrap().is_empty());
+        let it = store.read_item(slug).unwrap().unwrap();
+        assert_eq!((it.session, it.workspace), (None, None));
+        assert!(herdr.agents.lock().unwrap().is_empty());
+        // The plugin's directory for the item is gone; notes stay. It can start fresh elsewhere.
+        assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
+        assert!(store.workspace_item_dir("docket", slug).join("notes/a.md").exists());
+        open_item(&store, &Tools::current(), &herdr, slug, Some("other")).unwrap();
+        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace.unwrap().name, "other");
     }
 
     #[test]

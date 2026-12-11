@@ -7,6 +7,7 @@ import { Viewer } from "./Viewer";
 import { Term } from "./Term";
 import { Sources } from "./Sources";
 import { Workspaces } from "./Workspaces";
+import { ask } from "./lib/ask";
 import "./App.css";
 
 /** `owner/name` (lowercase) from `owner/name` or a clone URL, for matching items to git workspaces. */
@@ -107,6 +108,27 @@ export default function App() {
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
+  // End the session and unbind the workspace, so the item can start fresh anywhere.
+  const endSession = async () => {
+    if (!item) return;
+    const b = item.workspace;
+    const msg = b
+      ? `End this Claude session and take this item out of workspace ${b.name}?\n\n` +
+        (b.dirs.length
+          ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
+          : "") +
+        "The item's notes are kept. You can then start fresh in any workspace."
+      : "End this Claude session? You can then start fresh in any workspace.";
+    if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
+    api
+      .closeItem(item.slug)
+      .then((problems) => {
+        setChat(problems.length ? { state: "error", msg: `Session ended, but cleanup failed: ${problems.join("; ")}` } : { state: "none" });
+        loadItems();
+      })
+      .catch((e) => setChat({ state: "error", msg: String(e) }));
+  };
+
   const onSelect = (s: Selection) => {
     if (!slug) return;
     api.saveSelection(slug, s).then(() => setSelection(s));
@@ -143,6 +165,11 @@ export default function App() {
               <div className="chat-head">
                 <span className="chat-title">Claude</span>
                 {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
+                {(item.session || item.workspace) && chat.state !== "opening" && (
+                  <button className="end-session" onClick={endSession} title="End the session and unbind its workspace">
+                    End session
+                  </button>
+                )}
               </div>
               {selection && (
                 <div className="chip" title={selection.text}>

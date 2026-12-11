@@ -43,6 +43,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init())
         // Reopen the window where it was last (monitor, position, size).
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(state.clone())
@@ -61,6 +62,7 @@ pub fn run() {
             app::read_selection,
             app::clear_selection,
             app::open_item,
+            app::close_item,
             app::session_alive,
             app::pty_spawn,
             app::pty_write,

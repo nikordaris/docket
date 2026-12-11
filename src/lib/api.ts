@@ -112,6 +112,9 @@ export const api = {
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
   /** `workspace` binds an unbound item; it is ignored once the item has one. Omit for the item folder. */
   openItem: (slug: string, workspace?: string) => invoke<Session>("open_item", { slug, workspace: workspace ?? null }),
+  /** End the item's Claude session, release its workspace folders (e.g. delete the worktree) and
+   * unbind it. Resolves to cleanup failures, if any. */
+  closeItem: (slug: string) => invoke<string[]>("close_item", { slug }),
   sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
   ptySpawn: (term: TermSpec, cols: number, rows: number, onData: (s: string) => void) => {
     const ch = new Channel<string>();

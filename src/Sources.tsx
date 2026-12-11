@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { ask } from "./lib/ask";
 import { api, type PluginInfo, type SourceInfo } from "./lib/api";
 import { Term } from "./Term";
 import { ConfigSummary, NewFromPlugin, PluginsTable } from "./Plugins";
@@ -109,8 +110,8 @@ export function Sources() {
                   {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(s.name).then(load)}>Sync now</button>}
                   <button onClick={() => api.setSourcePaused(s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Remove source ${s.name}? Its items stay in the queue.`)) api.deleteSource(s.name).then(load).catch(fail);
+                    onClick={async () => {
+                      if (await ask(`Remove source ${s.name}? Its items stay in the queue.`, "Remove")) api.deleteSource(s.name).then(load).catch(fail);
                     }}
                   >
                     Remove

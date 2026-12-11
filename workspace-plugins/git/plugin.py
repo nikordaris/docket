@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Docket workspace plugin: a git clone, with one worktree per item.
 
-Workspace plugin API v1: `plugin.py add|prepare`, run inside this plugin's folder in the workspace.
+Workspace plugin API v1: `plugin.py add|prepare|release`, run inside this plugin's folder in the workspace.
 Layout: `repo/` is the clone, `worktrees/<item slug>/` is each item's worktree.
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -91,6 +92,28 @@ def cmd_prepare(req):
     print(json.dumps(result(wt, repo)))
 
 
+def cmd_release(req):
+    """Remove the item's worktree once its session has ended. Uncommitted changes there are lost;
+    commits stay on their branch in the clone. Freeing the worktree also frees the branch for
+    another worktree."""
+    slug = (req.get("item") or {}).get("slug", "")
+    if not SLUG.match(slug):
+        fail(f"bad item slug {slug!r}")
+    wt = os.path.join(os.getcwd(), "worktrees", slug)
+    if not os.path.exists(wt):
+        print("no worktree")
+        return
+    if os.path.isdir(os.path.join("repo", ".git")):
+        code, _, err = run("git", "-C", "repo", "worktree", "remove", "--force", wt)
+        if code != 0 and os.path.exists(wt):
+            sys.stderr.write(f"warning: git worktree remove failed, deleting the folder: {err}\n")
+    if os.path.exists(wt):
+        shutil.rmtree(wt)
+    if os.path.isdir(os.path.join("repo", ".git")):
+        run("git", "-C", "repo", "worktree", "prune")
+    print("removed")
+
+
 def result(wt, repo):
     """The worktree, and a note for Claude about what is checked out there."""
     branch = run("git", "-C", wt, "branch", "--show-current")[1].strip()
@@ -109,8 +132,10 @@ def main():
         cmd_add(json.load(sys.stdin))
     elif cmd == "prepare":
         cmd_prepare(json.load(sys.stdin))
+    elif cmd == "release":
+        cmd_release(json.load(sys.stdin))
     else:
-        sys.exit(f"usage: plugin.py add|prepare (got {cmd!r})")
+        sys.exit(f"usage: plugin.py add|prepare|release (got {cmd!r})")
 
 
 if __name__ == "__main__":

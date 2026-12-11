@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type PluginInfo, type Workspace } from "./lib/api";
+import { ask } from "./lib/ask";
 import { ConfigSummary, NAME_RE, NewFromPlugin, PluginsTable } from "./Plugins";
 
 /** Workspaces (project folders that items are worked in), the plugins added to each, and the workspace plugins. */
@@ -145,8 +146,8 @@ export function Workspaces() {
                       {p.status === "error" && <button onClick={() => run(api.retryWorkspacePlugin(w.name, p.name))}>Retry</button>}
                       {p.status !== "creating" && (
                         <button
-                          onClick={() => {
-                            if (confirm(`Remove ${p.name} from ${w.name}? This deletes its folder, including any clones and worktrees.`))
+                          onClick={async () => {
+                            if (await ask(`Remove ${p.name} from ${w.name}? This deletes its folder, including any clones and worktrees.`, "Remove"))
                               run(api.removeWorkspacePlugin(w.name, p.name));
                           }}
                         >

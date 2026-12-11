@@ -6,6 +6,7 @@ import { api, type DocTab, type Root } from "./lib/api";
 import { isDirty, isReadOnly, labelFor, tabsReducer } from "./lib/files";
 import { loadTab, readText, saveText } from "./lib/fsio";
 import { Explorer } from "./Explorer";
+import { ask } from "./lib/ask";
 import { FileEditor } from "./FileEditor";
 
 const storeKey = (slug: string) => `docket.tabs.${slug}`;
@@ -27,6 +28,7 @@ export function Viewer(props: {
   const [active, setActive] = useState("doc.md");
   const [files, dispatch] = useReducer(tabsReducer, []);
   const [roots, setRoots] = useState<Root[]>([]);
+  const [rootsError, setRootsError] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -39,7 +41,14 @@ export function Viewer(props: {
   const html = useMemo(() => renderMarkdown(doc?.content ?? ""), [doc?.content]);
 
   useEffect(() => {
-    api.itemRoots(slug).then(setRoots).catch(() => setRoots([]));
+    setRootsError(null);
+    api
+      .itemRoots(slug)
+      .then(setRoots)
+      .catch((e) => {
+        setRoots([]);
+        setRootsError(String(e));
+      });
   }, [slug, props.bindingKey]);
 
   // Reopen this item's files from last time, once the roots (and file access) are in place.
@@ -71,9 +80,9 @@ export function Viewer(props: {
     });
   };
 
-  const close = (path: string) => {
+  const close = async (path: string) => {
     const t = files.find((f) => f.path === path);
-    if (t && isDirty(t) && !confirm(`Close ${t.label} without saving?`)) return;
+    if (t && isDirty(t) && !(await ask(`Close ${t.label} without saving?`, "Close without saving"))) return;
     dispatch({ type: "close", path });
     if (active === path) setActive("doc.md");
   };
@@ -99,7 +108,7 @@ export function Viewer(props: {
 
   return (
     <>
-      {props.showFiles && <Explorer roots={roots} onOpen={open} onChanged={onChanged} />}
+      {props.showFiles && <Explorer roots={roots} rootsError={rootsError} bound={props.bindingKey !== "null"} onOpen={open} onChanged={onChanged} />}
       <section className="viewer">
         <nav className="tabs">
           <button className={`files-toggle${props.showFiles ? " on" : ""}`} onClick={props.onToggleFiles} title="Show or hide the file explorer">

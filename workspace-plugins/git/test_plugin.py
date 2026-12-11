@@ -125,6 +125,28 @@ class GitPluginTest(unittest.TestCase):
         self.assertIn("already checked out", p.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.ws, "worktrees", "manual-0123456789ab")))
 
+    def release(self, slug="manual-0123456789ab", ok=True):
+        req = {"workspace": "w", "name": "code", "config": {"repo": "o/n"}, "itemDir": "/tmp/item",
+               "item": {"slug": slug, "source": "manual", "id": "x", "title": "t", "tags": {}, "payload": None}}
+        return self.run_plugin("release", req, ok=ok)
+
+    def test_release_removes_the_worktree_and_frees_the_branch(self):
+        self.add()
+        cwd = self.dir(self.prepare(tags={"repo": "o/n", "pr": "7"}))
+        self.assertEqual(self.branch(cwd), "feature")
+        with open(os.path.join(cwd, "scratch.txt"), "w") as f:
+            f.write("uncommitted")
+        self.assertEqual(self.release().stdout.strip(), "removed")
+        self.assertFalse(os.path.exists(cwd))
+        listed = subprocess.run(["git", "-C", os.path.join(self.ws, "repo"), "worktree", "list"],
+                                capture_output=True, text=True).stdout
+        self.assertNotIn("manual-0123456789ab", listed)
+        # The branch is free: another item can check the same PR out.
+        other = self.dir(self.prepare(slug="manual-abcdefabcdef", tags={"repo": "o/n", "pr": "7"}))
+        self.assertEqual(self.branch(other), "feature")
+        # Releasing again is fine.
+        self.assertEqual(self.release().stdout.strip(), "no worktree")
+
     def test_bad_slug_is_refused(self):
         self.add()
         p = self.prepare(slug="../escape", ok=False)

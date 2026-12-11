@@ -61,6 +61,7 @@ Plugins write only inside their own folder.
 | --- | --- | --- | --- |
 | `<exec> add` | `{"workspace", "name", "config"}` | anything | 15 minutes |
 | `<exec> prepare` | `{"workspace", "name", "config", "itemDir", "item": Item}` | `{"dirs": [...], "context": "..."}` | 5 minutes |
+| `<exec> release` | same as `prepare` | anything | 5 minutes |
 
 - `add` runs once, when the plugin is added to the workspace (and again on Retry): clone, download, set up.
 - `prepare` runs each time a session is opened for an item in this workspace. Make it idempotent: reuse what it made
@@ -68,6 +69,10 @@ Plugins write only inside their own folder.
   - `dirs` (optional) are absolute directories for this item, inside the instance folder. Claude gets access to them.
   - `context` (optional) is a sentence or two for Claude about them, e.g. which branch is checked out.
   - Printing nothing is fine for a plugin with nothing per item.
+- `release` runs when the user ends the item's session (after Claude has stopped). Remove what `prepare` made
+  for the item so nothing lingers; the git plugin removes the worktree, which keeps commits on their branch and
+  frees the branch. Docket warns the user first. Make it idempotent. A failure is shown but doesn't stop the
+  session from ending.
 - `Item` is `{"slug", "source", "id", "title", "tags", "payload"}`. `tags` includes the tags the user edited.
   `itemDir` is the item's data folder; read it, but leave writing there to Docket and Claude.
 - Exit 0 means success. Any other exit shows stderr in Docket.

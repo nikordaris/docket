@@ -249,7 +249,8 @@ pub fn attach(store: &Store, ws: &str, item: &ItemRecord) -> Result<Attached, Wo
     Ok(Attached { cwd, prepared })
 }
 
-fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Path) -> Result<Prepared, WorkspaceError> {
+/// The stdin `prepare` and `release` get.
+fn item_input(ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Path) -> Vec<u8> {
     let input = serde_json::json!({
         "workspace": ws,
         "name": inst.name,
@@ -264,7 +265,31 @@ fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, it
             "payload": item.payload,
         },
     });
-    let input = serde_json::to_vec(&input).expect("serializable");
+    serde_json::to_vec(&input).expect("serializable")
+}
+
+/// Undo `prepare` for an item whose session has ended: each plugin removes what it made for the
+/// item (the git plugin removes its worktree). Docket's item folder, with its notes, stays.
+/// Returns one message per plugin that failed; the rest still run.
+pub fn release(store: &Store, ws: &str, item: &ItemRecord) -> Vec<String> {
+    let Ok(Some(rec)) = store.read_workspace(ws) else {
+        return vec![];
+    };
+    let item_dir = store.workspace_item_dir(ws, &item.slug);
+    let mut errors = Vec::new();
+    for inst in rec.plugins.iter().filter(|p| p.status == WorkspaceStatus::Ready) {
+        let input = item_input(ws, inst, item, &item_dir);
+        let res = program(store, ws, inst)
+            .and_then(|p| source::run_program(&p, "release", Some(&input), limits(PREPARE_TIMEOUT)).map_err(Into::into));
+        if let Err(e) = res {
+            errors.push(format!("{}: {e}", inst.name));
+        }
+    }
+    errors
+}
+
+fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Path) -> Result<Prepared, WorkspaceError> {
+    let input = item_input(ws, inst, item, item_dir);
     let out = source::run_program(&program(store, ws, inst)?, "prepare", Some(&input), limits(PREPARE_TIMEOUT))?;
     let bad = |msg: String| WorkspaceError::BadDir(inst.name.clone(), msg);
     let out: PrepareOutput = if out.trim().is_empty() {
@@ -314,6 +339,10 @@ case "$1" in
   prepare)
     cat > prepare.in
     if [ -f $CTL/prepare.out ]; then cat $CTL/prepare.out; else mkdir -p wt/one; printf '{{"dirs":["%s/wt/one"],"context":"repo at wt/one"}}' "$PWD"; fi ;;
+  release)
+    cat > release.in
+    [ -f $CTL/release.fail ] && {{ echo "worktree busy" >&2; exit 4; }}
+    rm -rf wt/one ;;
 esac
 "#,
             ctl = ctl.display()
@@ -479,6 +508,26 @@ esac
         // No output at all is fine: the plugin has nothing per item.
         fs::write(store.root.join("ctl/prepare.out"), "").unwrap();
         assert!(attach(&store, "docket", &sample_item(SLUG)).unwrap().dirs().is_empty());
+    }
+
+    #[test]
+    fn release_undoes_prepare_and_keeps_notes() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        ready_workspace(&store, "docket");
+        let item = sample_item(SLUG);
+        let a = attach(&store, "docket", &item).unwrap();
+        fs::write(a.cwd.join("notes/n.md"), "kept").unwrap();
+        assert!(a.dirs()[0].is_dir());
+        assert!(release(&store, "docket", &item).is_empty());
+        assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
+        assert!(a.cwd.join("notes/n.md").exists());
+        let input = fs::read_to_string(store.workspace_dir("docket").join("code/release.in")).unwrap();
+        assert!(input.contains(SLUG), "{input}");
+        // A failure is reported, not fatal.
+        fs::write(store.root.join("ctl/release.fail"), "").unwrap();
+        let errs = release(&store, "docket", &item);
+        assert!(errs.len() == 1 && errs[0].contains("worktree busy"), "{errs:?}");
     }
 
     #[test]

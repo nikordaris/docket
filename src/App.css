@@ -95,10 +95,11 @@ header nav button.on { background: var(--sel); }
 .tag.mine { outline: 1px solid var(--accent); }
 
 .viewer { grid-area: viewer; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); border-right: 1px solid var(--line); }
-.tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+/* flex: none keeps the tab bar from being squeezed away by a long document. */
+.tabs { flex: none; display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs button { border: none; border-radius: 6px 6px 0 0; background: none; color: var(--muted); }
 .tabs button.on { color: var(--text); background: var(--bg); }
-.doc { overflow: auto; padding: 12px 24px 40px; user-select: text; }
+.doc { flex: 1; min-height: 0; overflow: auto; padding: 12px 24px 40px; user-select: text; }
 .doc pre { background: var(--bg); padding: 10px; border-radius: 6px; overflow-x: auto; }
 /* Diffs: a coloured row per line, as wide as the longest line so rows fill when scrolled. */
 .doc pre.diff { padding: 6px 0; }
@@ -175,9 +176,10 @@ td input { width: 100%; }
 .fnode.sel { background: var(--sel); }
 .fnode.root { font-weight: 600; }
 .fnode .caret { width: 12px; flex: none; color: var(--muted); font-size: 10px; text-align: center; }
-.tabs .files-toggle { margin-right: 6px; border: 1px solid var(--line); border-radius: 6px; }
-.tabs .files-toggle.on { color: var(--accent); border-color: var(--accent); background: none; }
-.ftab { display: inline-flex; align-items: center; border-radius: 6px 6px 0 0; white-space: nowrap; }
+/* Stays in view when many tabs scroll the bar sideways. */
+.tabs .files-toggle { position: sticky; left: 0; z-index: 1; flex: none; margin-right: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.tabs .files-toggle.on { color: var(--accent); border-color: var(--accent); background: var(--panel); }
+.ftab { flex: none; display: inline-flex; align-items: center; border-radius: 6px 6px 0 0; white-space: nowrap; }
 .ftab.on { background: var(--bg); }
 .ftab.on button { color: var(--text); }
 .ftab .x { padding: 0 6px 0 0; font-size: 14px; line-height: 1; }
@@ -187,3 +189,7 @@ td input { width: 100%; }
 .disk-banner { display: flex; gap: 8px; align-items: center; padding: 4px 10px; font-size: 12px; background: var(--sel); border-bottom: 1px solid var(--line); }
 .file-problem { padding: 24px; color: var(--muted); }
 .file-error { margin: 4px 10px; }
+.explorer { display: flex; flex-direction: column; }
+.explorer-note { margin: 4px 8px; font-size: 11px; color: var(--muted); }
+.tree-box { flex: 1; min-height: 0; }
+.end-session { margin-left: auto; font-size: 12px; }
