@@ -273,15 +273,15 @@ impl Herdr for HerdrCli {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::store::{ItemRecord, ItemState};
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct FakeHerdr {
-        agents: Mutex<Vec<String>>,
-        calls: Mutex<Vec<String>>,
+    pub(crate) struct FakeHerdr {
+        pub(crate) agents: Mutex<Vec<String>>,
+        pub(crate) calls: Mutex<Vec<String>>,
     }
 
     impl Herdr for FakeHerdr {

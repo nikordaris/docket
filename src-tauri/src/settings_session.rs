@@ -1,0 +1,238 @@
+//! The Settings Claude session: writes and edits source and workspace plugins.
+//!
+//! It runs in `sessions/settings/` (only a `CLAUDE.md` there), with the two plugin folders as its
+//! working directories. Its Claude settings live outside that folder, in `sessions/settings.json`, so
+//! the session can't loosen its own rules. The deny rules are a backstop: what keeps an unreviewed
+//! plugin from running is the enabled record's hash check.
+use crate::hooks;
+use crate::session::Herdr;
+use crate::store::{Store, write_atomic};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const AGENT: &str = "dk-settings";
+const LABEL: &str = "settings";
+const TITLE: &str = "Docket: settings";
+
+pub fn sessions_dir(store: &Store) -> PathBuf {
+    store.root.join("sessions")
+}
+pub fn work_dir(store: &Store) -> PathBuf {
+    sessions_dir(store).join("settings")
+}
+fn settings_path(store: &Store) -> PathBuf {
+    sessions_dir(store).join("settings.json")
+}
+fn hash_path(store: &Store) -> PathBuf {
+    sessions_dir(store).join("settings.hash")
+}
+
+/// Claude Code's form for an absolute path in a permission rule: `//abs/path`.
+fn rule_path(p: &Path) -> String {
+    format!("/{}", p.display())
+}
+
+/// The session's `CLAUDE.md` and Claude settings. Pure.
+pub fn files(store: &Store) -> (String, serde_json::Value) {
+    let src = store.source_plugins_dir();
+    let ws = store.workspace_plugins_dir();
+    let md = format!(
+        "# Docket settings session\n\n\
+         You help write and edit Docket plugins. Work only in these two folders:\n\n\
+         - `{src}`: source plugins (what puts work items in the queue). Contract: `{src}/README.md`; example: `{src}/github/`.\n\
+         - `{ws}`: workspace plugins (where items are worked on, e.g. git worktrees). Contract: `{ws}/README.md`; example: `{ws}/git/`.\n\n\
+         Each plugin is a folder `<id>/` with `plugin.json` and one program. Test commands by hand from the plugin's folder, \
+         with its settings in `DOCKET_CONFIG`, as the README describes.\n\n\
+         Docket only runs a plugin after the user reviews and enables it, and any change to a plugin's files turns it off \
+         until it is reviewed again. When you've made or changed a plugin, tell the user to review and enable it under \
+         Settings in Docket. Don't try to enable it yourself.\n\n\
+         Sources, workspaces, work items, clones and worktrees are not yours to read or change.\n",
+        src = src.display(),
+        ws = ws.display(),
+    );
+    let root = &store.root;
+    let mut deny = Vec::new();
+    for rel in ["items", "sources", "workspaces", "bin"] {
+        let p = rule_path(&root.join(rel));
+        for tool in ["Read", "Edit", "Write"] {
+            deny.push(format!("{tool}({p}/**)"));
+        }
+    }
+    for f in [
+        root.join("enabled-plugins.json"),
+        root.join("enabled-source-plugins.json"),
+        settings_path(store),
+        hash_path(store),
+    ] {
+        let p = rule_path(&f);
+        for tool in ["Read", "Edit", "Write"] {
+            deny.push(format!("{tool}({p})"));
+        }
+    }
+    let own = rule_path(&work_dir(store).join(".claude"));
+    for tool in ["Edit", "Write"] {
+        deny.push(format!("{tool}({own}/**)"));
+    }
+    let v = json!({
+        "permissions": {
+            "defaultMode": "acceptEdits",
+            "ask": hooks::ASK,
+            "deny": deny,
+            "additionalDirectories": [src, ws],
+        }
+    });
+    (md, v)
+}
+
+fn hash_of(md: &str, v: &serde_json::Value) -> String {
+    let mut h = Sha256::new();
+    h.update(md.as_bytes());
+    h.update(serde_json::to_vec_pretty(v).expect("serializable"));
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Start the session, or reuse the live one if it runs with what this build would write.
+pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
+    crate::app::install_bundled(store).map_err(|e| e.to_string())?;
+    let (md, v) = files(store);
+    let hash = hash_of(&md, &v);
+    herdr.ensure_server()?;
+    let current = std::fs::read_to_string(hash_path(store)).unwrap_or_default();
+    if herdr.agent_exists(AGENT) && current.trim() == hash {
+        return Ok(AGENT.into());
+    }
+    let io = |e: std::io::Error| e.to_string();
+    write_atomic(&work_dir(store).join("CLAUDE.md"), md.as_bytes()).map_err(io)?;
+    write_atomic(&settings_path(store), &serde_json::to_vec_pretty(&v).expect("serializable")).map_err(io)?;
+    herdr.close_workspaces_labeled(LABEL)?;
+    let pane = herdr.create_workspace(&work_dir(store), LABEL, &[("DOCKET_SESSION".into(), LABEL.into())])?;
+    herdr.start_agent(
+        AGENT,
+        &pane,
+        &[
+            "--settings".into(),
+            settings_path(store).display().to_string(),
+            "--remote-control".into(),
+            TITLE.into(),
+        ],
+    )?;
+    // Record the hash only once the session runs with it, so a failed start is retried.
+    write_atomic(&hash_path(store), hash.as_bytes()).map_err(io)?;
+    Ok(AGENT.into())
+}
+
+static OPEN: Mutex<()> = Mutex::new(());
+
+/// [`open`], one at a time, so a double mount or quick tab flipping starts one session.
+pub fn open_locked(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
+    let _g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    open(store, herdr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::tests::FakeHerdr;
+
+    fn setup() -> (tempfile::TempDir, Store, FakeHerdr) {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        (t, store, FakeHerdr::default())
+    }
+
+    fn starts(h: &FakeHerdr) -> usize {
+        h.calls.lock().unwrap().iter().filter(|c| c.starts_with("start ")).count()
+    }
+
+    #[test]
+    fn settings_scope_the_session_to_plugin_folders() {
+        let (_t, store, _) = setup();
+        let (md, v) = files(&store);
+        let root = store.root.display().to_string();
+        let p = &v["permissions"];
+        assert_eq!(p["defaultMode"], "acceptEdits");
+        assert_eq!(p["ask"], json!(hooks::ASK));
+        assert_eq!(
+            p["additionalDirectories"],
+            json!([store.source_plugins_dir(), store.workspace_plugins_dir()])
+        );
+        let deny: Vec<String> = serde_json::from_value(p["deny"].clone()).unwrap();
+        for want in [
+            format!("Read(/{root}/items/**)"),
+            format!("Write(/{root}/workspaces/**)"),
+            format!("Edit(/{root}/enabled-plugins.json)"),
+            format!("Edit(/{root}/enabled-source-plugins.json)"),
+            format!("Write(/{root}/sessions/settings.json)"),
+            format!("Edit(/{root}/sessions/settings/.claude/**)"),
+        ] {
+            assert!(deny.contains(&want), "missing {want}");
+        }
+        assert!(md.contains("source-plugins/README.md") && md.contains("workspace-plugins/README.md"));
+        assert!(md.contains("review"));
+    }
+
+    #[test]
+    fn first_open_writes_files_and_starts_agent() {
+        let (_t, store, h) = setup();
+        assert_eq!(open(&store, &h).unwrap(), AGENT);
+        assert!(work_dir(&store).join("CLAUDE.md").exists());
+        assert!(settings_path(&store).exists() && hash_path(&store).exists());
+        let calls = h.calls.lock().unwrap().clone();
+        assert!(calls.contains(&"close settings".to_string()));
+        assert!(calls.iter().any(|c| c.starts_with(&format!("create settings {}", work_dir(&store).display()))));
+        let start = calls.iter().find(|c| c.starts_with("start ")).unwrap();
+        assert!(start.contains("dk-settings"));
+        assert!(start.contains(&format!("--settings {}", settings_path(&store).display())));
+        assert!(start.ends_with("--remote-control Docket: settings"), "no opening prompt: {start}");
+    }
+
+    #[test]
+    fn unchanged_settings_reattach() {
+        let (_t, store, h) = setup();
+        open(&store, &h).unwrap();
+        let n = h.calls.lock().unwrap().len();
+        open(&store, &h).unwrap();
+        assert_eq!(h.calls.lock().unwrap().len(), n);
+    }
+
+    #[test]
+    fn changed_settings_restart_the_session() {
+        let (_t, store, h) = setup();
+        open(&store, &h).unwrap();
+        std::fs::write(hash_path(&store), "stale").unwrap();
+        open(&store, &h).unwrap();
+        assert_eq!(starts(&h), 2);
+        assert_eq!(h.calls.lock().unwrap().iter().filter(|c| *c == "close settings").count(), 2);
+    }
+
+    #[test]
+    fn dead_agent_is_started_again() {
+        let (_t, store, h) = setup();
+        open(&store, &h).unwrap();
+        h.agents.lock().unwrap().clear();
+        open(&store, &h).unwrap();
+        assert_eq!(starts(&h), 2);
+    }
+
+    #[test]
+    fn concurrent_opens_start_once() {
+        let (_t, store, h) = setup();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| open_locked(&store, &h).unwrap());
+            }
+        });
+        assert_eq!(starts(&h), 1);
+    }
+
+    #[test]
+    fn add_source_agent_is_left_alone() {
+        let (_t, store, h) = setup();
+        h.agents.lock().unwrap().push("dk-add-source".into());
+        open(&store, &h).unwrap();
+        assert!(!h.calls.lock().unwrap().iter().any(|c| c == "close add-source"));
+    }
+}

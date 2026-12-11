@@ -1,5 +1,4 @@
 //! Tauri glue: shared state, commands, the sync timer and the file watcher.
-use crate::hooks;
 use crate::pty::Ptys;
 use crate::session::{self, HerdrCli, Session};
 use crate::source;
@@ -384,7 +383,7 @@ pub enum TermKind {
     Chat { slug: String },
     /// A plain login shell in the item's workspace directory or folder.
     Shell { slug: String },
-    /// Attach to any named Herdr agent (the Add source session).
+    /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
 }
 
@@ -421,7 +420,7 @@ pub fn pty_spawn(
         TermKind::Agent { agent } => {
             let mut c = herdr_cmd();
             c.args(["agent", "attach", agent, "--takeover"]);
-            c.cwd(st.store.sources_dir());
+            c.cwd(&st.store.root);
             c
         }
         TermKind::Shell { slug } => {
@@ -721,47 +720,13 @@ pub fn remove_workspace_plugin(state: State<AppState>, workspace: String, name: 
     workspace::remove_plugin(&state.0.store, &workspace, &name).map_err(err)
 }
 
-pub const ADD_SOURCE_AGENT: &str = "dk-add-source";
-
-/// A Claude session in `source-plugins/` for writing a new source plugin. Reuses a live one.
+/// The Settings Claude session (plugin writing). Starts it, or reuses the live one.
 #[tauri::command]
-pub async fn open_add_source(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String, String> {
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        use crate::session::Herdr;
-        let herdr = s.herdr();
-        herdr.ensure_server()?;
-        if herdr.agent_exists(ADD_SOURCE_AGENT) {
-            return Ok(ADD_SOURCE_AGENT.into());
-        }
-        install_bundled(&s.store).map_err(err)?;
-        let dir = s.store.source_plugins_dir();
-        let settings = s.store.root.join("add-source-settings.json");
-        let v = serde_json::json!({
-            "permissions": { "defaultMode": "acceptEdits", "ask": hooks::ASK }
-        });
-        write_atomic(&settings, &serde_json::to_vec_pretty(&v).unwrap()).map_err(err)?;
-        herdr.close_workspaces_labeled("add-source")?;
-        let pane = herdr.create_workspace(&dir, "add-source", &[])?;
-        let prompt = "Help me add a new Docket source plugin. Read README.md here for the source plugin contract \
-                      and github/ as the example. Ask me what service it should read and which settings a source \
-                      made from it needs, then create <id>/plugin.json and its program, and test the list, render \
-                      and check commands with DOCKET_CONFIG set.";
-        herdr.start_agent(
-            ADD_SOURCE_AGENT,
-            &pane,
-            &[
-                "--settings".into(),
-                settings.display().to_string(),
-                "--remote-control".into(),
-                "Docket: add a source".into(),
-                prompt.into(),
-            ],
-        )?;
-        Ok(ADD_SOURCE_AGENT.into())
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || crate::settings_session::open_locked(&s.store, &s.herdr()))
+        .await
+        .map_err(err)?
 }
 
 #[cfg(test)]
