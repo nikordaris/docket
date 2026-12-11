@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub enum SourceError {
     #[error("source manifest: {0}")]
     Manifest(String),
-    #[error("source plugin `{0}` is not enabled (new or changed since it was enabled); review it under Sources")]
+    #[error("source plugin `{0}` is not enabled (new or changed since it was enabled); review it in Settings")]
     Disabled(String),
     #[error("source `{0}` is paused")]
     Paused(String),

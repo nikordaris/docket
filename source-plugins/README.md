@@ -2,7 +2,7 @@
 
 A **source plugin** knows how to read a service: GitHub, Jira, a calendar. A **source** is one use of it with
 settings, for example the GitHub plugin with `repo=owner/docket` and "issues assigned to me". You make sources
-under Sources in Docket; each source's items land in the queue.
+with + under Sources in Docket's queue sidebar; each source's items land in the queue.
 
 A plugin is a folder in `~/.docket/source-plugins/<id>/` with a manifest and one program, in any language. The
 program answers three questions: what needs me (`list`), what does this item say (`render`), and is it still
@@ -78,7 +78,7 @@ Where an item is worked on is not a source's business: that is a workspace, pick
 
 ## Enabling
 
-A new or changed plugin stays off until the user clicks Enable in Docket's Sources screen, after reviewing its
+A new or changed plugin stays off until the user clicks Enable in Docket's Settings, after reviewing its
 files and requested variables. Editing any file in the folder turns it off again, and its sources stop syncing
 until it is enabled again. Sources of enabled plugins run on the plugin's interval with no rebuild of the app.
 

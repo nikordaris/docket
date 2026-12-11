@@ -39,8 +39,10 @@ the Herdr session (default: Herdr's default session). `npm run tauri dev` runs w
 - `src-tauri/src/` — `store` (files under `~/.docket`), `plugin` (manifests and settings shared by both plugin
   kinds), `source` + `sync` (source plugin API v1), `workspace` (workspace plugin API v1), `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH),
   `app` (Tauri commands).
-- `src/` — `Queue`, `Viewer`, `Term` (xterm.js, used for chat and shell), `Sources`, `Workspaces`, `Plugins` +
-  `PluginReview` (shared plugin list, review and settings form).
+- `src-tauri/src/settings_session.rs` — the Settings Claude session (see below).
+- `src/` — `Queue` + `Sidebar` (sources and workspaces under the queue), `Viewer`, `Term` (xterm.js, used for chat
+  and shell), `Sources` / `Workspaces` (their pages in the main area), `Settings`, `Plugins` + `PluginReview`
+  (shared plugin list, review and settings form).
 - `source-plugins/` — the bundled GitHub plugin and the source plugin contract (`README.md`); copied to
   `~/.docket/source-plugins/` on start.
 - `workspace-plugins/` — the bundled git plugin and the workspace plugin contract (`README.md`); copied to
@@ -59,12 +61,22 @@ The **Files** button in the viewer shows the same folders Claude can see as a tr
 tabs in a CodeMirror editor (Cmd+S saves; selecting lines sends them to Claude as a highlight). File access goes
 through Tauri's fs plugin, which only reaches folders of items you've opened.
 
+## Settings
+
+Settings holds global things: the source and workspace plugins (review and enable them here) and a Claude
+session that writes and edits plugins. The session starts when you open Settings and stays attached; it runs in
+`~/.docket/sessions/settings/` with the two plugin folders as its working directories, and its Claude settings
+(`sessions/settings.json`, outside its folder) keep it away from items, sources, workspaces and the enabled
+records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
+session's instructions or settings, Docket restarts it the next time you open Settings.
+
 ## First run
 
-1. Sources → Review & enable the GitHub plugin → New source: a name, `owner/name`, and what becomes a work item
-   (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear within a minute.
-2. Workspaces → Review & enable Git repository → New workspace (e.g. `docket`) → Add plugin: Git repository, named
+1. Settings → Review & enable the GitHub plugin and Git repository.
+2. Queue → `+` under Sources: a name, `owner/name`, and what becomes a work item (PRs waiting for your review,
+   your PRs, all PRs, issues assigned to you, all issues). Items appear within a minute.
+3. Queue → `+` under Workspaces → a name (e.g. `docket`) → Add plugin: Git repository, named
    e.g. `code`, repository `owner/docket`. Docket clones it into `~/.docket/workspaces/docket/code/repo`. A workspace
    with no plugins is fine for items that aren't code: each item still gets its own folder of local files.
-3. Pick an item, choose its workspace (one matching the item's repo is preselected) → Start Claude session. PR items
+4. Pick an item, choose its workspace (one matching the item's repo is preselected) → Start Claude session. PR items
    get a worktree on the PR branch, and Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the chat panel.

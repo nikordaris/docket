@@ -3,6 +3,7 @@ pub mod plugin;
 pub mod hooks;
 pub mod pty;
 pub mod session;
+pub mod settings_session;
 pub mod shellenv;
 pub mod source;
 pub mod store;
@@ -31,8 +32,14 @@ fn save_window_state_on_change(app: &AppHandle) {
         while rx.recv().is_ok() {
             // Wait until events stop for half a second, then save once.
             while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
-            // Leave out VISIBLE: a save while hidden would keep it hidden next launch.
-            let _ = app.save_window_state(StateFlags::all() - StateFlags::VISIBLE);
+            // Save on the main thread. From here, the save holds the plugin's lock while it asks
+            // the main thread for the window's state, and the main thread's own window-event
+            // handler waits for that lock: the app freezes.
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                // Leave out VISIBLE: a save while hidden would keep it hidden next launch.
+                let _ = a.save_window_state(StateFlags::all() - StateFlags::VISIBLE);
+            });
         }
     });
 }
@@ -82,7 +89,7 @@ pub fn run() {
             app::add_workspace_plugin,
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,
-            app::open_add_source,
+            app::open_settings_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

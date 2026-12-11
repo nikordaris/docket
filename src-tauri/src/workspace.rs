@@ -35,7 +35,7 @@ pub enum WorkspaceError {
     NoInstance(String, String),
     #[error("plugin `{0}` in this workspace is not ready (still being added, or adding it failed)")]
     NotReady(String),
-    #[error("workspace plugin `{0}` is not enabled (new or changed since it was enabled); review it under Workspaces")]
+    #[error("workspace plugin `{0}` is not enabled (new or changed since it was enabled); review it in Settings")]
     Disabled(String),
     #[error("{0}")]
     Config(String),
@@ -548,7 +548,7 @@ esac
         store.disable(PluginKind::Workspace, "fake").unwrap();
         let err = attach(&store, "docket", &sample_item(SLUG)).unwrap_err();
         assert!(matches!(err, WorkspaceError::Disabled(_)), "{err:?}");
-        assert!(err.to_string().contains("Workspaces"));
+        assert!(err.to_string().contains("Settings"));
     }
 
     #[test]

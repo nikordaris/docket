@@ -96,7 +96,14 @@ export interface Root {
   path: string;
 }
 
-export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string };
+/** What the queue screen's main area shows: the selected item, or a source or workspace page (`name: null` is "new"). */
+export type Page = { kind: "item" } | { kind: "settings" } | { kind: "source" | "workspace"; name: string | null };
+
+export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
+  | { kind: "home" }
+  | { kind: "settings-shell" }
+  | { kind: "workspace-shell"; name: string }
+  | { kind: "source-shell"; name: string };
 
 export const effectiveTags = (i: Item): Tags => ({ ...i.tags, ...i.userTags });
 
@@ -140,5 +147,6 @@ export const api = {
     invoke<void>("add_workspace_plugin", { workspace, name, plugin, config }),
   retryWorkspacePlugin: (workspace: string, name: string) => invoke<void>("retry_workspace_plugin", { workspace, name }),
   removeWorkspacePlugin: (workspace: string, name: string) => invoke<void>("remove_workspace_plugin", { workspace, name }),
-  openAddSource: () => invoke<string>("open_add_source"),
+  /** Start the Settings Claude session (plugin writing), or reuse the live one. Resolves to its agent name. */
+  openSettingsSession: () => invoke<string>("open_settings_session"),
 };
