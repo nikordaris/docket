@@ -1,8 +1,8 @@
 //! One sync pass of a source: list, render what changed, check what went missing.
 use crate::source::{self, CheckState, Limits, SourceError, SourceItem};
-use crate::store::{ItemRecord, ItemState, Store, write_atomic};
+use crate::store::{ItemRecord, ItemState, Store, WorkspaceBinding, write_atomic};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default, Clone, Serialize, PartialEq)]
 pub struct SyncReport {
@@ -13,23 +13,33 @@ pub struct SyncReport {
     pub errors: Vec<String>,
 }
 
-pub fn sync(store: &Store, source_id: &str) -> Result<SyncReport, SourceError> {
-    sync_with(store, source_id, Limits::default())
+pub fn sync(store: &Store, ws: &str, source: &str) -> Result<SyncReport, SourceError> {
+    sync_with(store, ws, source, Limits::default())
 }
 
-pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncReport, SourceError> {
-    let (prog, _) = source::program(store, source_id)?;
+/// Sync workspace `ws`'s source `source` into that workspace's docket. New items are bound to the
+/// workspace right away (and get their data folder there); no workspace plugin runs.
+pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Result<SyncReport, SourceError> {
+    let (prog, _) = source::program(store, ws, source)?;
     let run = |cmd: &str, stdin: Option<&[u8]>| source::run_program(&prog, cmd, stdin, limits);
     // A failed or malformed list returns before anything is written.
     let listed = source::parse_list(&run("list", None)?)?;
 
+    // This source's items already in this docket, by item id.
+    let mine: HashMap<String, ItemRecord> = store
+        .list_items()?
+        .into_iter()
+        .filter(|r| r.source == source && r.workspace.as_ref().is_some_and(|b| b.name == ws))
+        .map(|r| (r.id.clone(), r))
+        .collect();
+
     let mut report = SyncReport::default();
     let mut seen = HashSet::new();
     for item in &listed {
-        let slug = source::item_slug(source_id, &item.id);
+        let existing = mine.get(&item.id);
+        let slug = existing.map(|e| e.slug.clone()).unwrap_or_else(|| source::item_slug(ws, source, &item.id));
         seen.insert(slug.clone());
-        let existing = store.read_item(&slug)?;
-        let needs_render = match &existing {
+        let needs_render = match existing {
             None => true,
             Some(e) => e.updated_at != item.updated_at || e.state != ItemState::Open,
         };
@@ -46,7 +56,7 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
         };
         // Merge against the record as it is now, not as it was before the render.
         store.update_item(&slug, |now| {
-            let rec = merge(now.as_ref(), source_id, &slug, item);
+            let rec = merge(store, now.as_ref(), ws, source, &slug, item);
             write_atomic(&store.item_dir(&slug).join("doc.md"), doc.as_bytes()).ok()?;
             Some(rec)
         })?;
@@ -57,11 +67,11 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
         }
     }
 
-    for rec in store.list_items()? {
-        if rec.source != source_id || rec.state != ItemState::Open || seen.contains(&rec.slug) {
+    for rec in mine.values() {
+        if rec.state != ItemState::Open || seen.contains(&rec.slug) {
             continue;
         }
-        let input = serde_json::to_vec(&as_source_item(&rec)).expect("serializable");
+        let input = serde_json::to_vec(&as_source_item(rec)).expect("serializable");
         let state = run("check", Some(&input)).and_then(|o| source::parse_check(&o));
         match state {
             Ok(CheckState::Open) => {}
@@ -84,10 +94,16 @@ pub fn sync_with(store: &Store, source_id: &str, limits: Limits) -> Result<SyncR
     Ok(report)
 }
 
-fn merge(existing: Option<&ItemRecord>, source_id: &str, slug: &str, item: &SourceItem) -> ItemRecord {
+fn merge(store: &Store, existing: Option<&ItemRecord>, ws: &str, source: &str, slug: &str, item: &SourceItem) -> ItemRecord {
+    // An item belongs to its source's workspace from the start. Opening it later prepares dirs.
+    let workspace = existing.and_then(|e| e.workspace.clone()).unwrap_or_else(|| WorkspaceBinding {
+        name: ws.into(),
+        cwd: store.workspace_item_dir(ws, slug),
+        dirs: vec![],
+    });
     ItemRecord {
         slug: slug.into(),
-        source: source_id.into(),
+        source: source.into(),
         id: item.id.clone(),
         title: item.title.clone(),
         updated_at: item.updated_at.clone(),
@@ -96,7 +112,7 @@ fn merge(existing: Option<&ItemRecord>, source_id: &str, slug: &str, item: &Sour
         payload: item.payload.clone(),
         state: ItemState::Open,
         session: existing.and_then(|e| e.session.clone()),
-        workspace: existing.and_then(|e| e.workspace.clone()),
+        workspace: Some(workspace),
     }
 }
 
@@ -118,9 +134,16 @@ pub mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    /// Source `name` using a fake plugin `fake`, whose behavior is driven by files in `<root>/ctl/`
-    /// (outside its folder, so changing behavior does not change the folder hash).
+    /// Workspace the test sources belong to.
+    pub const WS: &str = "w";
+
+    /// Source `name` in workspace [`WS`] using a fake plugin `fake`, whose behavior is driven by files
+    /// in `<root>/ctl/` (outside its folder, so changing behavior does not change the folder hash).
     pub fn fake_source(store: &Store, name: &str) {
+        fake_source_in(store, WS, name);
+    }
+
+    pub fn fake_source_in(store: &Store, ws: &str, name: &str) {
         store.init().unwrap();
         let dir = store.source_plugin_dir("fake");
         fs::create_dir_all(&dir).unwrap();
@@ -130,14 +153,17 @@ pub mod tests {
             r#"{"apiVersion":1,"id":"fake","name":"Fake","exec":"./run.sh","intervalSeconds":60,"env":[]}"#,
         )
         .unwrap();
-        store
-            .write_source(&crate::store::SourceRecord {
-                name: name.into(),
-                plugin: "fake".into(),
-                config: [("repo".to_string(), "o/n".to_string())].into(),
-                paused: false,
-            })
-            .unwrap();
+        if store.read_workspace(ws).unwrap().is_none() {
+            crate::workspace::create(store, ws).unwrap();
+        }
+        let mut f = store.read_sources(ws).unwrap();
+        f.sources.push(crate::store::SourceRecord {
+            name: name.into(),
+            plugin: "fake".into(),
+            config: [("repo".to_string(), "o/n".to_string())].into(),
+            paused: false,
+        });
+        store.write_sources(ws, &f).unwrap();
         let script = r##"#!/bin/sh
 CTL=../../ctl
 case "$1" in
@@ -211,81 +237,80 @@ esac
     #[test]
     fn failed_list_changes_nothing() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         let items = s.root.join("items");
         let before = snapshot(&items);
         assert_eq!(before.len(), 4);
 
         ctl(&s, "list.out", &list_json(&[("c", "2026-02-01")]));
         ctl(&s, "list.exit", "1");
-        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Exit { .. })));
+        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Exit { .. })));
         assert_eq!(snapshot(&items), before);
 
         fs::remove_file(s.root.join("ctl/list.exit")).unwrap();
         ctl(&s, "list.out", "{not json");
-        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::BadOutput { .. })));
+        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::BadOutput { .. })));
         assert_eq!(snapshot(&items), before);
 
         ctl(&s, "list.out", &list_json(&[("c", "2026-02-01")]));
         ctl(&s, "list.sleep", "");
-        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Timeout(_))));
+        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Timeout(_))));
         assert_eq!(snapshot(&items), before);
     }
 
     #[test]
     fn missing_item_is_checked() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
-        let r = sync_with(&s, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(r.closed, 0);
-        let b = s.read_item(&source::item_slug("fake", "b")).unwrap().unwrap();
+        let b = s.read_item(&source::item_slug(WS, "fake", "b")).unwrap().unwrap();
         assert_eq!(b.state, ItemState::Open);
     }
 
     #[test]
     fn closed_with_session() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
-        let slug = source::item_slug("fake", "b");
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let slug = source::item_slug(WS, "fake", "b");
         let mut b = s.read_item(&slug).unwrap().unwrap();
         b.session = Some("dk-x".into());
         s.write_item(&b).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(s.read_item(&slug).unwrap().unwrap().state, ItemState::ClosedAtSource);
     }
 
     #[test]
     fn closed_without_session() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
-        let r = sync_with(&s, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(r.closed, 1);
-        let b = s.read_item(&source::item_slug("fake", "b")).unwrap().unwrap();
+        let b = s.read_item(&source::item_slug(WS, "fake", "b")).unwrap().unwrap();
         assert_eq!(b.state, ItemState::Done);
     }
 
     #[test]
     fn user_tags_and_workspace_survive_sync() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
-        let slug = source::item_slug("fake", "a");
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let slug = source::item_slug(WS, "fake", "a");
         let mut a = s.read_item(&slug).unwrap().unwrap();
         a.user_tags.insert("k".into(), "mine".into());
         a.user_tags.insert("jira".into(), "ABC-1".into());
-        crate::workspace::create(&s, "docket").unwrap();
-        let data = s.workspace_item_dir("docket", &slug);
-        let binding = crate::store::WorkspaceBinding { name: "docket".into(), cwd: data.clone(), dirs: vec![] };
+        let data = s.workspace_item_dir(WS, &slug);
+        // As if it had been opened: plugins prepared a folder for it.
+        let binding = crate::store::WorkspaceBinding { name: WS.into(), cwd: data.clone(), dirs: vec!["/prepared".into()] };
         a.workspace = Some(binding.clone());
         s.write_item(&a).unwrap();
-        std::fs::create_dir_all(data.join("notes")).unwrap();
         std::fs::write(data.join("notes/mine.md"), "mine").unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-03-01"), ("b", "2026-01-02")]));
-        let r = sync_with(&s, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(r.updated, 1);
         let a = s.read_item(&slug).unwrap().unwrap();
         assert_eq!(a.updated_at, "2026-03-01");
@@ -300,40 +325,102 @@ esac
     }
 
     #[test]
+    fn new_items_join_the_workspace_docket_without_preparing() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        // A workspace with a real (fake) plugin instance whose `prepare` would make a worktree.
+        crate::workspace::tests::ready_workspace(&s, WS);
+        fake_source(&s, "fake");
+        ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        assert_eq!(r.added, 1);
+        let slug = source::item_slug(WS, "fake", "a");
+        let a = s.read_item(&slug).unwrap().unwrap();
+        let b = a.workspace.unwrap();
+        assert_eq!((b.name.as_str(), &b.cwd, b.dirs.len()), (WS, &s.workspace_item_dir(WS, &slug), 0));
+        // It is in the workspace's docket folder already...
+        let data = s.workspace_item_dir(WS, &slug);
+        assert!(data.join("item.json").is_file() && data.join("doc.md").is_file());
+        // ...but no plugin prepared anything, and no session was started.
+        assert!(!s.workspace_dir(WS).join("code/prepare.in").exists());
+        assert!(!s.workspace_dir(WS).join("code/wt").exists());
+        assert_eq!(a.session, None);
+    }
+
+    #[test]
+    fn two_workspaces_keep_their_own_copy_of_an_item() {
+        let (_t, s) = setup();
+        fake_source_in(&s, "other", "fake"); // same source name, other workspace
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, "other", "fake", quick()).unwrap();
+        let mine = source::item_slug(WS, "fake", "a");
+        let theirs = source::item_slug("other", "fake", "a");
+        assert_ne!(mine, theirs);
+        assert_ne!(crate::session::agent_name(&mine), crate::session::agent_name(&theirs));
+        assert_eq!(s.read_item(&mine).unwrap().unwrap().workspace.unwrap().name, WS);
+        assert_eq!(s.read_item(&theirs).unwrap().unwrap().workspace.unwrap().name, "other");
+        assert_eq!(s.list_items().unwrap().len(), 4);
+        // Closing in one docket leaves the other alone.
+        ctl(&s, "list.out", &list_json(&[("b", "2026-01-02")]));
+        ctl(&s, "check.out", r#"{"state":"closed"}"#);
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        assert_eq!(s.read_item(&mine).unwrap().unwrap().state, ItemState::Done);
+        assert_eq!(s.read_item(&theirs).unwrap().unwrap().state, ItemState::Open);
+    }
+
+    #[test]
+    fn items_synced_before_workspaces_owned_sources_keep_their_slug() {
+        let (_t, s) = setup();
+        // An old-style slug (hash of the item id only), already in this workspace's docket.
+        let old = "fake-0123456789ab";
+        let mut rec = crate::workspace::tests::sample_item(old);
+        rec.source = "fake".into();
+        rec.id = "a".into();
+        rec.updated_at = "2025-01-01".into();
+        rec.session = Some("dk-0123456789ab".into());
+        rec.workspace = Some(crate::store::WorkspaceBinding { name: WS.into(), cwd: s.workspace_item_dir(WS, old), dirs: vec![] });
+        s.write_item(&rec).unwrap();
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        assert_eq!((r.added, r.updated), (1, 1), "only b is new");
+        assert!(s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().is_none());
+        let a = s.read_item(old).unwrap().unwrap();
+        assert_eq!((a.updated_at.as_str(), a.session.as_deref()), ("2026-01-01", Some("dk-0123456789ab")));
+    }
+
+    #[test]
     fn user_tags_written_during_render_survive() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         ctl(&s, "render.edits_tags", "");
         ctl(&s, "list.out", &list_json(&[("a", "2026-04-01"), ("b", "2026-01-02")]));
-        sync_with(&s, "fake", quick()).unwrap();
-        let a = s.read_item(&source::item_slug("fake", "a")).unwrap().unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let a = s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().unwrap();
         assert_eq!(a.user_tags.get("race").map(String::as_str), Some("kept"));
     }
 
     #[test]
     fn changed_plugin_is_disabled() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         fs::write(s.source_plugin_dir("fake").join("notes.txt"), "edited").unwrap();
-        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Disabled(_))));
+        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Disabled(_))));
         s.enable(crate::store::PluginKind::Source, "fake").unwrap();
-        assert!(sync_with(&s, "fake", quick()).is_ok());
+        assert!(sync_with(&s, WS, "fake", quick()).is_ok());
     }
 
     #[test]
     fn program_gets_the_source_name_and_settings() {
         let (_t, s) = setup();
-        sync_with(&s, "fake", quick()).unwrap();
+        sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(fs::read_to_string(s.root.join("ctl/env.out")).unwrap(), r#"fake {"repo":"o/n"}"#);
     }
 
     #[test]
     fn paused_source_does_not_run() {
         let (_t, s) = setup();
-        let mut r = s.read_source("fake").unwrap().unwrap();
-        r.paused = true;
-        s.write_source(&r).unwrap();
-        assert!(matches!(sync_with(&s, "fake", quick()), Err(SourceError::Paused(_))));
+        crate::workspace::set_source_paused(&s, WS, "fake", true).unwrap();
+        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Paused(_))));
+        assert!(matches!(sync_with(&s, WS, "nope", quick()), Err(SourceError::NoSource(..))));
         assert!(s.list_items().unwrap().is_empty());
     }
 
@@ -341,21 +428,80 @@ esac
     fn legacy_source_folders_are_moved_aside() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path());
-        let old = s.source_dir("github-prs");
+        let old = s.root.join("sources/github-prs");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("source.json"), r#"{"apiVersion":1,"id":"github-prs","exec":"./source.py"}"#).unwrap();
-        fs::write(s.sources_dir().join("README.md"), "old").unwrap();
+        fs::write(s.root.join("sources/README.md"), "old").unwrap();
         fake_source(&s, "mine"); // runs init
         assert!(!old.exists());
         assert!(t.path().join("legacy/sources/github-prs/source.json").exists());
-        assert!(!s.sources_dir().join("README.md").exists());
+        assert!(!s.root.join("sources").exists());
         s.init().unwrap();
         assert_eq!(s.list_sources().unwrap().len(), 1, "records stay");
     }
 
+    fn global_source(s: &Store, name: &str) {
+        let dir = s.root.join("sources").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("source.json"), format!(r#"{{"name":"{name}","plugin":"fake","config":{{"repo":"o/n"}},"paused":true}}"#)).unwrap();
+    }
+
+    fn old_item(s: &Store, slug: &str, source: &str, id: &str, ws: Option<&str>) {
+        let mut r = crate::workspace::tests::sample_item(slug);
+        r.source = source.into();
+        r.id = id.into();
+        r.workspace = ws.map(|w| crate::store::WorkspaceBinding { name: w.into(), cwd: s.workspace_item_dir(w, slug), dirs: vec![] });
+        s.write_item(&r).unwrap();
+    }
+
+    #[test]
+    fn global_sources_move_into_the_workspace_their_items_are_in() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        s.init().unwrap();
+        crate::workspace::create(&s, "web").unwrap();
+        crate::workspace::create(&s, "ops").unwrap();
+        // prs: two items in web, one in ops, one unbound. issues: nothing bound anywhere.
+        global_source(&s, "prs");
+        global_source(&s, "issues");
+        old_item(&s, "prs-000000000001", "prs", "1", Some("web"));
+        old_item(&s, "prs-000000000002", "prs", "2", Some("web"));
+        old_item(&s, "prs-000000000003", "prs", "3", Some("ops"));
+        old_item(&s, "prs-000000000004", "prs", "4", None);
+        old_item(&s, "issues-000000000005", "issues", "5", None);
+        old_item(&s, "manual-000000000006", "gone", "6", None);
+        s.init().unwrap();
+
+        assert!(!s.root.join("sources").exists());
+        assert!(s.root.join("legacy/sources/prs/source.json").exists());
+        let names = |ws: &str| s.read_sources(ws).unwrap().sources.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        // Mostly in web, so it moves there; ops keeps a copy for its item. Settings come along.
+        assert_eq!(names("web"), vec!["prs"]);
+        assert_eq!(names("ops"), vec!["prs"]);
+        let r = s.read_source("web", "prs").unwrap().unwrap();
+        assert!(r.paused && r.config["repo"] == "o/n");
+        // Nothing bound: the default workspace, made for it.
+        assert_eq!(names(Store::DEFAULT_WORKSPACE), vec!["issues"]);
+        assert!(s.read_workspace(Store::DEFAULT_WORKSPACE).unwrap().is_some());
+        // Sources stay out of workspace.json, which the app rewrites with plugin status.
+        let raw = fs::read_to_string(s.workspace_dir("web").join("workspace.json")).unwrap();
+        assert!(!raw.contains("prs"), "{raw}");
+        let ws_of = |slug: &str| s.read_item(slug).unwrap().unwrap().workspace.map(|b| b.name);
+        assert_eq!(ws_of("prs-000000000003").as_deref(), Some("ops"));
+        assert_eq!(ws_of("prs-000000000004").as_deref(), Some("web"), "unbound items join the source's docket");
+        assert!(s.workspace_item_dir("web", "prs-000000000004").join("item.json").exists());
+        assert_eq!(ws_of("issues-000000000005").as_deref(), Some(Store::DEFAULT_WORKSPACE));
+        assert_eq!(ws_of("manual-000000000006"), None, "no source to follow");
+        // Running again changes nothing.
+        s.init().unwrap();
+        assert_eq!(names("web"), vec!["prs"]);
+    }
+
     #[test]
     fn slug_is_stable() {
-        assert_eq!(source::item_slug("github-prs", "o/n#1"), source::item_slug("github-prs", "o/n#1"));
-        assert_eq!(source::item_slug("x", "y").len(), "x-".len() + 12);
+        assert_eq!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("w", "github-prs", "o/n#1"));
+        assert_ne!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("v", "github-prs", "o/n#1"));
+        assert_ne!(source::item_slug("a", "b-c", "x"), source::item_slug("a-b", "c", "x"));
+        assert_eq!(source::item_slug("w", "x", "y").len(), "x-".len() + 12);
     }
 }

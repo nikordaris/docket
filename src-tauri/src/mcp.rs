@@ -127,6 +127,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
         ],
         Caller::Docket => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
+            let ws = json!({ "type": "string", "description": "The workspace whose docket the source fills, from list_workspaces." });
             let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
             vec![
                 tool(
@@ -135,6 +136,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     obj(
                         json!({
                             "state": { "type": "string", "enum": ["open", "done", "closed_at_source", "all"], "description": "Default open." },
+                            "workspace": { "type": "string", "description": "Only this workspace's docket." },
                             "source": { "type": "string", "description": "Only items from this source." },
                             "tag": { "type": "string", "description": "Only items with this tag: `name` or `name=value`." },
                         }),
@@ -152,7 +154,11 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     "Mark an item done, or open again.",
                     obj(json!({ "slug": slug, "state": state }), &["slug", "state"]),
                 ),
-                tool("list_sources", "Sources, with whether their plugin is ready and their last sync error.", obj(json!({}), &[])),
+                tool(
+                    "list_sources",
+                    "Sources, each with the workspace whose docket it fills, whether its plugin is ready, and its last sync error.",
+                    obj(json!({}), &[]),
+                ),
                 tool(
                     "list_plugins",
                     "Installed plugins of one kind: whether each is enabled and the config keys it takes.",
@@ -160,29 +166,36 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "create_source",
-                    "Make a source from an enabled source plugin; it syncs right away. Config keys come from list_plugins.",
+                    "Add a source to a workspace from an enabled source plugin; its items go in that workspace's docket, \
+                     and it syncs right away. Names are unique within a workspace. Config keys come from list_plugins.",
                     obj(
-                        json!({ "name": name, "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
-                        &["name", "plugin"],
+                        json!({ "workspace": ws, "name": name, "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
+                        &["workspace", "name", "plugin"],
                     ),
                 ),
                 tool(
                     "update_source",
                     "Change some of a source's settings. Keys not named keep their values; the result is checked against the plugin.",
-                    obj(json!({ "name": { "type": "string" }, "config": string_map("Settings to change.") }), &["name", "config"]),
+                    obj(
+                        json!({ "workspace": ws, "name": { "type": "string" }, "config": string_map("Settings to change.") }),
+                        &["workspace", "name", "config"],
+                    ),
                 ),
                 tool(
                     "set_source_paused",
                     "Pause a source (it stops syncing; its items stay) or resume it.",
-                    obj(json!({ "name": { "type": "string" }, "paused": { "type": "boolean" } }), &["name", "paused"]),
+                    obj(
+                        json!({ "workspace": ws, "name": { "type": "string" }, "paused": { "type": "boolean" } }),
+                        &["workspace", "name", "paused"],
+                    ),
                 ),
                 tool(
                     "delete_source",
-                    "Delete a source. Its items stay in the queue.",
-                    obj(json!({ "name": { "type": "string" } }), &["name"]),
+                    "Delete a source from its workspace. Its items stay in that workspace's docket.",
+                    obj(json!({ "workspace": ws, "name": { "type": "string" } }), &["workspace", "name"]),
                 ),
-                tool("list_workspaces", "Workspaces and their plugin instances, with status and errors.", obj(json!({}), &[])),
-                tool("create_workspace", "Make an empty workspace.", obj(json!({ "name": name }), &["name"])),
+                tool("list_workspaces", "Workspaces and their plugin instances, with status and errors. Each has its own docket.", obj(json!({}), &[])),
+                tool("create_workspace", "Make an empty workspace, with an empty docket.", obj(json!({ "name": name }), &["name"])),
                 tool(
                     "add_workspace_plugin",
                     "Add an enabled workspace plugin to a workspace (a git clone, for example). Returns once it is recorded; \
@@ -283,6 +296,7 @@ fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
         s => Some(serde_json::from_value(json!(s)).map_err(|_| format!("unknown state `{s}`"))?),
     };
     let source = opt_str(args, "source");
+    let workspace = opt_str(args, "workspace");
     let tag = opt_str(args, "tag").map(|t| match t.split_once('=') {
         Some((k, v)) => (k.to_string(), Some(v.to_string())),
         None => (t, None),
@@ -294,6 +308,7 @@ fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
         .iter()
         .filter(|r| want.is_none_or(|s| r.state == s))
         .filter(|r| source.as_ref().is_none_or(|s| &r.source == s))
+        .filter(|r| workspace.as_ref().is_none_or(|w| r.workspace.as_ref().is_some_and(|b| &b.name == w)))
         .filter(|r| {
             tag.as_ref().is_none_or(|(k, v)| {
                 let t = r.effective_tags();
@@ -332,16 +347,23 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let kind: PluginKind = serde_json::from_value(json!(str_arg(args, "kind")?)).map_err(|_| "kind must be `source` or `workspace`")?;
             to_value(inner.plugin_infos(kind)?)
         }
-        "create_source" => to_value(inner.create_source(&str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?),
-        "update_source" => to_value(inner.update_source_config(&str_arg(args, "name")?, &map_arg(args, "config")?)?),
+        "create_source" => to_value(inner.create_source(
+            &str_arg(args, "workspace")?,
+            &str_arg(args, "name")?,
+            &str_arg(args, "plugin")?,
+            &map_arg(args, "config")?,
+        )?),
+        "update_source" => {
+            to_value(inner.update_source_config(&str_arg(args, "workspace")?, &str_arg(args, "name")?, &map_arg(args, "config")?)?)
+        }
         "set_source_paused" => {
             let paused = args.get("paused").and_then(Value::as_bool).ok_or("`paused` is required")?;
-            to_value(inner.set_source_paused(&str_arg(args, "name")?, paused)?)
+            to_value(inner.set_source_paused(&str_arg(args, "workspace")?, &str_arg(args, "name")?, paused)?)
         }
         "delete_source" => {
-            let n = str_arg(args, "name")?;
-            inner.delete_source(&n)?;
-            Ok(json!({ "deleted": n }))
+            let (w, n) = (str_arg(args, "workspace")?, str_arg(args, "name")?);
+            inner.delete_source(&w, &n)?;
+            Ok(json!({ "workspace": w, "deleted": n }))
         }
         "list_workspaces" => to_value(inner.store.list_workspaces().map_err(|e| e.to_string())?),
         "create_workspace" => to_value(crate::workspace::create(&inner.store, &str_arg(args, "name")?).map_err(|e| e.to_string())?),
@@ -581,8 +603,11 @@ mod tests {
                           {"key":"kind","label":"Kind","type":"choices","default":"pr","options":[{"value":"pr","label":"PR"},{"value":"issue","label":"Issue"}]}]}"#,
         )
         .unwrap();
-        for slug in ["manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb"] {
-            store.write_item(&sample_item(slug)).unwrap();
+        crate::workspace::create(&store, "web").unwrap();
+        for (slug, ws) in [("manual-aaaaaaaaaaaa", Some("web")), ("manual-bbbbbbbbbbbb", None)] {
+            let mut i = sample_item(slug);
+            i.workspace = ws.map(|w| crate::store::WorkspaceBinding { name: w.into(), cwd: store.workspace_item_dir(w, slug), dirs: vec![] });
+            store.write_item(&i).unwrap();
         }
         (t, Arc::new(Inner::new(store, Tools::current())))
     }
@@ -663,30 +688,38 @@ mod tests {
         assert_eq!(all.as_array().unwrap().len(), 2);
         let none = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "tag": "pr=8" })).unwrap();
         assert!(none.as_array().unwrap().is_empty());
+        let web = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "workspace": "web" })).unwrap();
+        assert_eq!(web.as_array().unwrap().len(), 1);
+        assert_eq!((web[0]["slug"].as_str(), web[0]["workspace"].as_str()), (Some("manual-aaaaaaaaaaaa"), Some("web")));
     }
 
     #[test]
     fn sources_are_checked_against_their_plugin() {
         let (_t, inner) = setup();
         let d = Caller::Docket;
-        let make = json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
+        let make = json!({ "workspace": "web", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("not enabled"));
         inner.store.enable(PluginKind::Source, "fake").unwrap();
         let r = call(&inner, &d, "create_source", &make).unwrap();
         assert_eq!(r["config"]["kind"], "pr", "defaults filled in");
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("already exists"));
+        let elsewhere = json!({ "workspace": "nope", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
+        assert!(call(&inner, &d, "create_source", &elsewhere).unwrap_err().contains("no workspace"));
+        let listed = call(&inner, &d, "list_sources", &json!({})).unwrap();
+        assert_eq!((listed[0]["workspace"].as_str(), listed[0]["name"].as_str()), (Some("web"), Some("prs")));
 
-        let bad = call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "nope" } }));
+        let bad = call(&inner, &d, "update_source", &json!({ "workspace": "web", "name": "prs", "config": { "kind": "nope" } }));
         assert!(bad.unwrap_err().contains("nope"));
-        assert_eq!(inner.store.read_source("prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
-        call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "issue" } })).unwrap();
-        let s = inner.store.read_source("prs").unwrap().unwrap();
+        assert_eq!(inner.store.read_source("web", "prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
+        call(&inner, &d, "update_source", &json!({ "workspace": "web", "name": "prs", "config": { "kind": "issue" } })).unwrap();
+        let s = inner.store.read_source("web", "prs").unwrap().unwrap();
         assert_eq!((s.config["repo"].as_str(), s.config["kind"].as_str()), ("o/n", "issue"));
 
-        call(&inner, &d, "set_source_paused", &json!({ "name": "prs", "paused": true })).unwrap();
-        assert!(inner.store.read_source("prs").unwrap().unwrap().paused);
-        call(&inner, &d, "delete_source", &json!({ "name": "prs" })).unwrap();
-        assert!(inner.store.read_source("prs").unwrap().is_none());
+        call(&inner, &d, "set_source_paused", &json!({ "workspace": "web", "name": "prs", "paused": true })).unwrap();
+        assert!(inner.store.read_source("web", "prs").unwrap().unwrap().paused);
+        assert!(call(&inner, &d, "delete_source", &json!({ "name": "prs" })).unwrap_err().contains("`workspace` is required"));
+        call(&inner, &d, "delete_source", &json!({ "workspace": "web", "name": "prs" })).unwrap();
+        assert!(inner.store.read_source("web", "prs").unwrap().is_none());
     }
 
     #[test]

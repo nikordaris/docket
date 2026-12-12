@@ -53,7 +53,8 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     );
     let root = &store.root;
     let mut deny = Vec::new();
-    for rel in ["items", "sources", "workspaces", "bin"] {
+    // Sources live in `workspaces/<ws>/workspace.json`, so the workspaces rule covers them.
+    for rel in ["items", "workspaces", "bin"] {
         let p = rule_path(&root.join(rel));
         // Claude Code's Edit rules cover Write too; a Write rule only draws a "never matches" warning.
         for tool in ["Read", "Edit"] {

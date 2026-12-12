@@ -1,6 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { api, effectiveTags, type Item, type Tags } from "./lib/api";
 
+/** Docket filter values: every workspace's docket merged, or items in no workspace. Else a workspace name. */
+const ALL = "";
+const NONE = "\u0000none";
+const DOCKET_KEY = "docket.docket";
+
 function parseTags(s: string): Tags {
   const out: Tags = {};
   for (const part of s.split(",")) {
@@ -26,6 +31,7 @@ function ago(iso: string): string {
 
 export function Queue({
   items,
+  workspaces,
   selected,
   onSelect,
   home,
@@ -33,6 +39,8 @@ export function Queue({
   children,
 }: {
   items: Item[];
+  /** Workspace names; each has a docket. */
+  workspaces: string[];
   selected: string | null;
   /** Whether the docket home is what's shown. */
   home: boolean;
@@ -43,21 +51,34 @@ export function Queue({
   /** Shown under the list (the sources and workspaces sidebar). */
   children?: ReactNode;
 }) {
+  const [docketPick, setDocketPick] = useState(() => localStorage.getItem(DOCKET_KEY) ?? ALL);
+  const pickDocket = (d: string) => {
+    localStorage.setItem(DOCKET_KEY, d);
+    setDocketPick(d);
+    setSource("");
+  };
+  const hasNone = items.some((i) => !i.workspace);
+  // A deleted workspace's docket falls back to all.
+  const docket = docketPick === NONE ? (hasNone ? NONE : ALL) : workspaces.includes(docketPick) ? docketPick : ALL;
+  const inDocket = useMemo(
+    () => items.filter((i) => docket === ALL || (docket === NONE ? !i.workspace : i.workspace?.name === docket)),
+    [items, docket],
+  );
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
-  const sources = useMemo(() => [...new Set(items.map((i) => i.source))].sort(), [items]);
+  const sources = useMemo(() => [...new Set(inDocket.map((i) => i.source))].sort(), [inDocket]);
   const visible = useMemo(() => {
     const q = tag.trim().toLowerCase();
-    return items
+    return inDocket
       .filter((i) => showDone || i.state !== "done")
       .filter((i) => !source || i.source === source)
       .filter((i) => !q || Object.entries(effectiveTags(i)).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [items, source, tag, showDone]);
+  }, [inDocket, source, tag, showDone]);
 
   return (
     <aside className="queue">
@@ -66,6 +87,15 @@ export function Queue({
         <span className="muted">Manage items, sources and workspaces with Claude</span>
       </button>
       <div className="queue-filters">
+        <select value={docket} onChange={(e) => pickDocket(e.target.value)} aria-label="Docket">
+          <option value={ALL}>All dockets</option>
+          {workspaces.map((w) => (
+            <option key={w} value={w}>
+              {w}
+            </option>
+          ))}
+          {hasNone && <option value={NONE}>No workspace</option>}
+        </select>
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
           <option value="">All sources</option>
           {sources.map((s) => (
@@ -85,6 +115,7 @@ export function Queue({
               <span className="when">{ago(i.updatedAt)}</span>
             </div>
             <div className="row2">
+              {docket === ALL && <span className="ws">{i.workspace?.name ?? "no workspace"} ·</span>}
               <span className="src">{i.source}</span>
               {i.state === "closed_at_source" && <span className="badge">closed at source</span>}
               {i.state === "done" && <span className="badge">done</span>}
@@ -128,7 +159,11 @@ export function Queue({
             )}
           </li>
         ))}
-        {visible.length === 0 && <li className="empty">Nothing in the queue. Add a source with + under Sources.</li>}
+        {visible.length === 0 && (
+          <li className="empty">
+            {docket === ALL ? "Nothing in any docket." : "Nothing in this docket."} Add a source to a workspace with + under Workspaces.
+          </li>
+        )}
       </ul>
       {children}
     </aside>

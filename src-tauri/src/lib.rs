@@ -88,6 +88,7 @@ pub fn run() {
             app::sync_now,
             app::list_workspaces,
             app::create_workspace,
+            app::delete_workspace,
             app::add_workspace_plugin,
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,

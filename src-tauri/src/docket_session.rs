@@ -46,12 +46,15 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          ## Layout\n\n\
          - `items/<slug>/item.json`: one queue item. Fields: `slug`, `source`, `id`, `title`, `updatedAt`, \
          `tags` (from the source), `userTags` (the user's; they win over `tags`), `payload`, `state` \
-         (`open`, `closed_at_source` or `done`), `session`, `workspace`. Next to it: `doc.md`, the item's document.\n\
-         - `sources/<name>/source.json`: a source that fills the queue. Fields: `name`, `plugin` (a folder in \
-         `source-plugins/`), `config` (string to string, keys from the plugin's `plugin.json`), `paused`.\n\
-         - `workspaces/<name>/workspace.json`: a workspace items are worked in. Fields: `name`, `plugins` \
-         (instances, each with `name`, `plugin`, `config`, `status`, `error`). Item data folders are under \
-         `workspaces/<name>/items/<slug>/` (with `notes/*.md`).\n\
+         (`open`, `closed_at_source` or `done`), `session`, `workspace` (the workspace whose docket the item \
+         is in: `name`, `cwd`, `dirs`). Next to it: `doc.md`, the item's document.\n\
+         - `workspaces/<name>/workspace.json`: a workspace, with its own docket. Fields: `name`, `plugins` \
+         (instances, each with `name`, `plugin`, `config`, `status`, `error`). Docket rewrites it while plugins \
+         are set up.\n\
+         - `workspaces/<name>/sources.json`: what fills that workspace's docket, `{{\"sources\": [...]}}`, each \
+         with `name`, `plugin` (a folder in `source-plugins/`), `config` (string to string, keys from the \
+         plugin's `plugin.json`), `paused`. A source's items go in its workspace's docket. Item data folders are \
+         under `workspaces/<name>/items/<slug>/` (with `notes/*.md`).\n\
          - `source-plugins/` and `workspace-plugins/`: plugin code. Each has a `README.md` describing its contract.\n\n\
          ## Changing the docket\n\n\
          Read the files freely, but make every change to items, sources and workspaces with the `docket` MCP tools \
@@ -61,7 +64,10 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          read-only to you. If a tool says Docket isn't running, tell the user; don't edit the files instead.\n\n\
          - Items: you can change user tags and mark items done or open; sync and sessions own the rest. \
          Edit `doc.md` as a file.\n\
-         - Sources: a source only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys.\n\
+         - Sources: each belongs to a workspace and fills its docket, so the source tools take `workspace` and \
+         `name`; names are unique within a workspace. Two workspaces may have sources that list the same item; \
+         each docket keeps its own copy. A source only syncs if its plugin is enabled; `list_plugins` shows each \
+         plugin's config keys.\n\
          - Workspaces: `add_workspace_plugin` runs the plugin's setup (a clone, for example) in the background; \
          check `list_workspaces` for `ready` or `error`.\n\n\
          Plugin code, enabling plugins, Docket's session settings and the item folders' Claude settings are not \
@@ -82,9 +88,8 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     for f in ["item.json", "settings.json", "context.json", "mcp.json", ".claude/**"] {
         edit(&mut deny, format!("{items}/*/{f}"));
     }
-    // Sources and workspaces change through the MCP tools. That covers workspace.json, plugin
-    // instance folders (clones, worktrees) and item data folders in workspaces.
-    edit(&mut deny, format!("{}/**", rule_path(&store.sources_dir())));
+    // Sources and workspaces change through the MCP tools. That covers workspace.json, sources.json,
+    // plugin instance folders (clones, worktrees) and item data folders in workspaces.
     edit(&mut deny, format!("{}/**", rule_path(&store.workspaces_dir())));
     let mut ask: Vec<String> = hooks::ASK.iter().map(|s| s.to_string()).collect();
     ask.extend(mcp::ask_rules());
@@ -161,7 +166,6 @@ mod tests {
             format!("Edit(/{root}/enabled-source-plugins.json)"),
             format!("Edit(/{root}/items/*/settings.json)"),
             format!("Edit(/{root}/items/*/item.json)"),
-            format!("Edit(/{root}/sources/**)"),
             format!("Edit(/{root}/workspaces/**)"),
         ] {
             assert!(deny.contains(&want), "missing {want}");
@@ -170,7 +174,7 @@ mod tests {
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
         assert!(v["permissions"]["ask"].as_array().unwrap().contains(&json!("mcp__docket__delete_source")));
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read the whole docket: {deny:?}");
-        assert!(prompt.contains("items/<slug>/item.json") && prompt.contains("sources/<name>/source.json"));
+        assert!(prompt.contains("items/<slug>/item.json") && prompt.contains("workspaces/<name>/sources.json"));
         assert!(prompt.contains("`tag_item`") && prompt.contains("read-only to you"));
     }
 

@@ -8,14 +8,13 @@ describe("shellFor", () => {
   it("follows the selection", () => {
     expect(shellFor({ kind: "settings" }, null).spec).toEqual({ kind: "settings-shell" });
     expect(shellFor({ kind: "workspace", name: "web" }, null).spec).toEqual({ kind: "workspace-shell", name: "web" });
-    expect(shellFor({ kind: "source", name: "gh" }, null).spec).toEqual({ kind: "source-shell", name: "gh" });
+    expect(shellFor({ kind: "source", workspace: "web", name: "gh" }, null).spec).toEqual({ kind: "workspace-shell", name: "web" });
     expect(shellFor({ kind: "item" }, item()).spec).toEqual({ kind: "shell", slug: "a" });
   });
 
   it("uses home when nothing with a folder is selected", () => {
     expect(shellFor({ kind: "item" }, null).spec).toEqual({ kind: "home" });
     expect(shellFor({ kind: "workspace", name: null }, null).spec).toEqual({ kind: "home" });
-    expect(shellFor({ kind: "source", name: null }, null).spec).toEqual({ kind: "home" });
   });
 
   it("gives an item a new shell when it moves into a workspace folder", () => {

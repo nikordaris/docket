@@ -1,12 +1,14 @@
 //! Workspaces: project folders that you add workspace plugins to.
 //!
-//! A workspace is `workspaces/<ws>/`. Docket keeps `workspace.json` there and each item's data folder,
-//! `items/<slug>/` (a copy of the item kept in step with its source, plus notes). Each plugin instance
+//! A workspace is `workspaces/<ws>/`. Docket keeps `workspace.json` there (its plugin instances),
+//! `sources.json` (the sources that fill its docket) and each docket item's data folder, `items/<slug>/` (a copy of the
+//! item kept in step with its source, plus notes), made when the item is synced. Each plugin instance
 //! added to the workspace owns `workspaces/<ws>/<instance>/`: `add` sets it up once (e.g. clones a
-//! repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
+//! repo) and `prepare` gives one item directories to work in (e.g. a git worktree). `prepare` only runs
+//! when an item is opened, never on sync.
 use crate::plugin;
 use crate::source::{self, Limits, Program, SourceError};
-use crate::store::{ItemRecord, PluginInstance, PluginKind, Store, WorkspaceRecord, WorkspaceStatus, write_atomic};
+use crate::store::{ItemRecord, PluginInstance, PluginKind, SourceRecord, Store, WorkspaceRecord, WorkspaceStatus, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,6 +22,7 @@ pub const PREPARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const RESERVED: &[&str] = &["items"];
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
@@ -31,6 +34,10 @@ pub enum WorkspaceError {
     Exists(String),
     #[error("no workspace `{0}`")]
     NoWorkspace(String),
+    #[error("workspace `{0}` has no source `{1}`")]
+    NoSource(String, String),
+    #[error("{0}")]
+    Busy(String),
     #[error("workspace `{0}` has no plugin `{1}`")]
     NoInstance(String, String),
     #[error("plugin `{0}` in this workspace is not ready (still being added, or adding it failed)")]
@@ -178,6 +185,111 @@ pub fn remove_plugin(store: &Store, ws: &str, name: &str) -> Result<(), Workspac
     let dir = store.workspace_dir(ws).join(name);
     if dir.exists() {
         fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+/// Read-modify-write a workspace's `sources.json` under a lock. The workspace must exist. The file
+/// is only written if `f` changed it, so a failed change writes nothing.
+fn update_sources<T>(store: &Store, ws: &str, f: impl FnOnce(&mut Vec<SourceRecord>) -> T) -> Result<T, WorkspaceError> {
+    let _g = SOURCES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+    let mut file = store.read_sources(ws)?;
+    let before = file.clone();
+    let out = f(&mut file.sources);
+    if file != before {
+        store.write_sources(ws, &file)?;
+    }
+    Ok(out)
+}
+
+/// Add a source to a workspace. Checks the name, that the plugin is enabled, and the settings.
+pub fn add_source(
+    store: &Store,
+    ws: &str,
+    name: &str,
+    plugin: &str,
+    config: BTreeMap<String, String>,
+) -> Result<SourceRecord, WorkspaceError> {
+    if !valid_name(name) {
+        return Err(WorkspaceError::BadName(name.into()));
+    }
+    let m = source::load_manifest(&store.source_plugin_dir(plugin)).map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+    if !store.is_enabled_of(PluginKind::Source, plugin)? {
+        return Err(WorkspaceError::Disabled(plugin.into()));
+    }
+    let config = plugin::normalize_config(&m, &config).map_err(WorkspaceError::Config)?;
+    let rec = SourceRecord { name: name.into(), plugin: plugin.into(), config, paused: false };
+    let taken = update_sources(store, ws, |list| {
+        let taken = list.iter().any(|s| s.name == name);
+        if !taken {
+            list.push(rec.clone());
+        }
+        taken
+    })?;
+    if taken {
+        return Err(WorkspaceError::Exists(format!("source {name} in workspace {ws}")));
+    }
+    Ok(rec)
+}
+
+/// Pause or resume a workspace's source.
+pub fn set_source_paused(store: &Store, ws: &str, name: &str, paused: bool) -> Result<SourceRecord, WorkspaceError> {
+    let found = update_sources(store, ws, |list| {
+        list.iter_mut().find(|s| s.name == name).map(|s| {
+            s.paused = paused;
+            s.clone()
+        })
+    })?;
+    found.ok_or_else(|| WorkspaceError::NoSource(ws.into(), name.into()))
+}
+
+/// Change some of a source's settings; keys not named keep their values. The whole result is
+/// checked against the plugin, and a bad change writes nothing.
+pub fn update_source_config(
+    store: &Store,
+    ws: &str,
+    name: &str,
+    set: &BTreeMap<String, String>,
+) -> Result<SourceRecord, WorkspaceError> {
+    let res = update_sources(store, ws, |list| {
+        let s = list.iter_mut().find(|s| s.name == name).ok_or_else(|| WorkspaceError::NoSource(ws.into(), name.into()))?;
+        let mut config = s.config.clone();
+        config.extend(set.clone());
+        let m = source::load_manifest(&store.source_plugin_dir(&s.plugin)).map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        s.config = plugin::normalize_config(&m, &config).map_err(WorkspaceError::Config)?;
+        Ok(s.clone())
+    })?;
+    res
+}
+
+/// Take a source out of a workspace. Its items stay in the workspace's docket; nothing syncs them.
+pub fn remove_source(store: &Store, ws: &str, name: &str) -> Result<(), WorkspaceError> {
+    let found = update_sources(store, ws, |list| {
+        let n = list.len();
+        list.retain(|s| s.name != name);
+        list.len() != n
+    })?;
+    if found { Ok(()) } else { Err(WorkspaceError::NoSource(ws.into(), name.into())) }
+}
+
+/// Delete a workspace: its docket (the items in it), its sources, and its folder with every clone
+/// and worktree. Refused while any of its items has a Claude session; end those first.
+pub fn delete(store: &Store, ws: &str) -> Result<(), WorkspaceError> {
+    store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+    let items: Vec<ItemRecord> =
+        store.list_items()?.into_iter().filter(|i| i.workspace.as_ref().is_some_and(|b| b.name == ws)).collect();
+    let live: Vec<&str> = items.iter().filter(|i| i.session.is_some()).map(|i| i.title.as_str()).collect();
+    if !live.is_empty() {
+        return Err(WorkspaceError::Busy(format!(
+            "end the Claude sessions of these items first: {}",
+            live.join(", ")
+        )));
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fs::remove_dir_all(store.workspace_dir(ws))?;
+    for i in items {
+        let _ = fs::remove_dir_all(store.item_dir(&i.slug));
     }
     Ok(())
 }
@@ -549,6 +661,55 @@ esac
         let err = attach(&store, "docket", &sample_item(SLUG)).unwrap_err();
         assert!(matches!(err, WorkspaceError::Disabled(_)), "{err:?}");
         assert!(err.to_string().contains("Settings"));
+    }
+
+    #[test]
+    fn sources_are_added_paused_and_removed_per_workspace() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        crate::sync::tests::fake_source_in(&store, "a", "prs");
+        create(&store, "b").unwrap();
+        let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
+        // Same name in another workspace is fine; twice in one is not.
+        add_source(&store, "b", "prs", "fake", cfg.clone()).unwrap();
+        assert!(matches!(add_source(&store, "b", "prs", "fake", cfg.clone()), Err(WorkspaceError::Exists(_))));
+        assert!(matches!(add_source(&store, "nope", "prs", "fake", cfg.clone()), Err(WorkspaceError::NoWorkspace(_))));
+        assert!(matches!(add_source(&store, "b", "Bad", "fake", cfg.clone()), Err(WorkspaceError::BadName(_))));
+        assert_eq!(store.list_sources().unwrap().iter().map(|(w, s)| format!("{w}/{}", s.name)).collect::<Vec<_>>(), ["a/prs", "b/prs"]);
+        set_source_paused(&store, "b", "prs", true).unwrap();
+        assert!(store.read_source("b", "prs").unwrap().unwrap().paused);
+        assert!(!store.read_source("a", "prs").unwrap().unwrap().paused);
+        remove_source(&store, "b", "prs").unwrap();
+        assert!(matches!(remove_source(&store, "b", "prs"), Err(WorkspaceError::NoSource(..))));
+        assert_eq!(store.list_sources().unwrap().len(), 1);
+        store.disable(PluginKind::Source, "fake").unwrap();
+        assert!(matches!(add_source(&store, "b", "x", "fake", cfg), Err(WorkspaceError::Disabled(_))));
+    }
+
+    #[test]
+    fn deleting_a_workspace_takes_its_docket_but_not_live_sessions() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        ready_workspace(&store, "docket");
+        create(&store, "other").unwrap();
+        let bind = |slug: &str, ws: &str, session: Option<&str>| {
+            let mut i = sample_item(slug);
+            i.session = session.map(str::to_string);
+            i.workspace = Some(crate::store::WorkspaceBinding { name: ws.into(), cwd: store.workspace_item_dir(ws, slug), dirs: vec![] });
+            store.write_item(&i).unwrap();
+        };
+        bind("a-000000000001", "docket", Some("dk-000000000001"));
+        bind("a-000000000002", "docket", None);
+        bind("a-000000000003", "other", None);
+        let err = delete(&store, "docket").unwrap_err();
+        assert!(matches!(err, WorkspaceError::Busy(_)) && err.to_string().contains("Look at this"), "{err}");
+        assert!(store.workspace_dir("docket").exists());
+        bind("a-000000000001", "docket", None);
+        delete(&store, "docket").unwrap();
+        assert!(!store.workspace_dir("docket").exists());
+        let left: Vec<String> = store.list_items().unwrap().into_iter().map(|i| i.slug).collect();
+        assert_eq!(left, vec!["a-000000000003"]);
+        assert!(matches!(delete(&store, "docket"), Err(WorkspaceError::NoWorkspace(_))));
     }
 
     #[test]

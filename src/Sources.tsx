@@ -4,8 +4,19 @@ import { ask } from "./lib/ask";
 import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { ConfigSummary, NewFromPlugin } from "./Plugins";
 
-/** One source (`name`), or the form to make one (`name: null`). Shown in the queue screen's main area. */
-export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOpen: (p: Page) => void; onGone: () => void }) {
+/** One of a workspace's sources (`name`), or the form to add one to it (`name: null`). Shown in the queue
+ * screen's main area. */
+export function SourcePage({
+  workspace,
+  name,
+  onOpen,
+  onGone,
+}: {
+  workspace: string;
+  name: string | null;
+  onOpen: (p: Page) => void;
+  onGone: () => void;
+}) {
   const [sources, setSources] = useState<SourceInfo[] | null>(null);
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +32,7 @@ export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOp
       un.then((u) => u());
     };
   }, [load]);
-  useEffect(() => setError(null), [name]);
+  useEffect(() => setError(null), [workspace, name]);
 
   const fail = (e: unknown) => setError(String(e));
   const hasEnabled = plugins.some((p) => p.enabled);
@@ -29,21 +40,22 @@ export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOp
   if (name === null) {
     return (
       <div className="page">
-        <h2>New source</h2>
+        <h2>New source in {workspace}</h2>
         <p className="muted">
-          A source puts work items in the queue: for example, the GitHub plugin pointed at one repo, turning pull requests waiting for your
-          review and issues assigned to you into items.
+          A source fills workspace {workspace}'s docket with work items: for example, the GitHub plugin pointed at one repo, turning pull
+          requests waiting for your review and issues assigned to you into items. They are in this workspace from the start, so opening one
+          needs no choice. Nothing is prepared (no worktree, no session) until you open an item.
         </p>
         {error && <p className="error">{error}</p>}
         {hasEnabled ? (
           <NewFromPlugin
-            title="New source"
+            title={`New source in ${workspace}`}
             plugins={plugins}
             namePlaceholder="e.g. docket-github"
             onCreate={(n, plugin, config) =>
               api
-                .createSource(n, plugin, config)
-                .then(() => onOpen({ kind: "source", name: n }))
+                .createSource(workspace, n, plugin, config)
+                .then(() => onOpen({ kind: "source", workspace, name: n }))
                 .catch(fail)
             }
             onCancel={onGone}
@@ -56,7 +68,7 @@ export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOp
   }
 
   if (sources === null) return <div className="page" />;
-  const s = sources.find((x) => x.name === name);
+  const s = sources.find((x) => x.workspace === workspace && x.name === name);
   if (!s) {
     return (
       <div className="page">
@@ -72,12 +84,12 @@ export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOp
       <div className="sources-head">
         <h2>{s.name}</h2>
         <div className="actions">
-          {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(s.name).then(load).catch(fail)}>Sync now</button>}
-          <button onClick={() => api.setSourcePaused(s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
+          {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(workspace, s.name).then(load).catch(fail)}>Sync now</button>}
+          <button onClick={() => api.setSourcePaused(workspace, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
           <button
             onClick={async () => {
-              if (await ask(`Remove source ${s.name}? Its items stay in the queue.`, "Remove"))
-                api.deleteSource(s.name).then(onGone).catch(fail);
+              if (await ask(`Remove source ${s.name} from ${workspace}? Its items stay in ${workspace}'s docket.`, "Remove"))
+                api.deleteSource(workspace, s.name).then(onGone).catch(fail);
             }}
           >
             Remove
@@ -86,6 +98,12 @@ export function SourcePage({ name, onOpen, onGone }: { name: string | null; onOp
       </div>
       {error && <p className="error">{error}</p>}
       <dl className="facts">
+        <dt>Workspace</dt>
+        <dd>
+          <button className="link" onClick={() => onOpen({ kind: "workspace", name: workspace })}>
+            {workspace}
+          </button>
+        </dd>
         <dt>Plugin</dt>
         <dd>
           {plugin?.name ?? s.plugin}

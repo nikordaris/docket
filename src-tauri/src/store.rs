@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 pub type Tags = BTreeMap<String, String>;
 
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static SOURCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,7 +39,8 @@ pub struct ItemRecord {
     /// Herdr agent name once a session has been opened for this item.
     #[serde(default)]
     pub session: Option<String>,
-    /// The workspace this item is worked in, chosen the first time it is opened.
+    /// The workspace whose docket the item is in: set when its source (which belongs to that
+    /// workspace) first syncs it. `dirs` stay empty until the item is opened.
     #[serde(default)]
     pub workspace: Option<WorkspaceBinding>,
 }
@@ -74,12 +74,20 @@ pub enum WorkspaceStatus {
 }
 
 /// A workspace: a project folder, `workspaces/<name>/`, with plugin instances added to it.
-/// Stored as `workspaces/<name>/workspace.json`.
+/// Stored as `workspaces/<name>/workspace.json`. The sources that fill its docket are in
+/// `sources.json` next to it ([`SourcesFile`]), so editing sources never races with plugin status.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceRecord {
     pub name: String,
     #[serde(default)]
     pub plugins: Vec<PluginInstance>,
+}
+
+/// `workspaces/<ws>/sources.json`: what fills the workspace's docket. Names are unique within it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourcesFile {
+    #[serde(default)]
+    pub sources: Vec<SourceRecord>,
 }
 
 /// One use of a workspace plugin inside a workspace. It owns `workspaces/<ws>/<name>/`.
@@ -94,7 +102,8 @@ pub struct PluginInstance {
     pub error: Option<String>,
 }
 
-/// A queue source: one use of a source plugin, with settings. `sources/<name>/source.json`.
+/// A queue source: one use of a source plugin, with settings. It belongs to one workspace and is
+/// kept in that workspace's `sources.json`; its items go in that workspace's docket.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRecord {
     pub name: String,
@@ -204,11 +213,85 @@ impl Store {
     }
 
     pub fn init(&self) -> io::Result<()> {
-        for d in ["source-plugins", "sources", "items", "workspace-plugins", "workspaces"] {
+        for d in ["source-plugins", "items", "workspace-plugins", "workspaces"] {
             fs::create_dir_all(self.root.join(d))?;
         }
         self.move_legacy_sources()?;
-        self.move_legacy_workspaces()
+        self.move_legacy_workspaces()?;
+        self.move_global_sources()
+    }
+
+    /// Workspace a source moves to when none of its items are in a workspace yet.
+    pub const DEFAULT_WORKSPACE: &'static str = "default";
+
+    /// Before workspaces owned sources, a source was `sources/<name>/source.json` and an item only
+    /// got a workspace when it was opened. Move each source into the workspace most of its items are
+    /// bound to (else [`Self::DEFAULT_WORKSPACE`]) and put its unbound items in that workspace's
+    /// docket. Items bound to other workspaces stay there, and each of those workspaces gets its own
+    /// copy of the source, so every item keeps being synced. The old folder goes to `legacy/sources/`.
+    fn move_global_sources(&self) -> io::Result<()> {
+        let dir = self.root.join("sources");
+        let Ok(rd) = fs::read_dir(&dir) else { return Ok(()) };
+        let mut records: Vec<(PathBuf, SourceRecord)> = Vec::new();
+        for e in rd.flatten() {
+            if let Ok(Some(r)) = read_opt::<SourceRecord>(&e.path().join("source.json")) {
+                records.push((e.path(), r));
+            }
+        }
+        records.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        let items = self.list_items()?;
+        for (path, rec) in records {
+            let mine: Vec<&ItemRecord> = items.iter().filter(|i| i.source == rec.name).collect();
+            let bound_to = |i: &ItemRecord| {
+                i.workspace.as_ref().map(|b| b.name.clone()).filter(|w| self.read_workspace(w).ok().flatten().is_some())
+            };
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for i in &mine {
+                if let Some(w) = bound_to(i) {
+                    *counts.entry(w).or_default() += 1;
+                }
+            }
+            // Most bound items wins; ties go to the first name.
+            let primary = counts
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(w, _)| w.clone())
+                .unwrap_or_else(|| Self::DEFAULT_WORKSPACE.to_string());
+            let mut targets: Vec<String> = counts.keys().cloned().collect();
+            if !targets.contains(&primary) {
+                targets.push(primary.clone());
+            }
+            for ws in &targets {
+                if self.read_workspace(ws)?.is_none() {
+                    self.write_workspace(&WorkspaceRecord { name: ws.clone(), plugins: vec![] })?;
+                }
+                let mut f = self.read_sources(ws)?;
+                if !f.sources.iter().any(|s| s.name == rec.name) {
+                    f.sources.push(rec.clone());
+                    self.write_sources(ws, &f)?;
+                }
+            }
+            for i in mine.iter().filter(|i| bound_to(i).is_none()) {
+                self.update_item(&i.slug, |now| {
+                    let mut r = now?;
+                    r.workspace = Some(WorkspaceBinding {
+                        name: primary.clone(),
+                        cwd: self.workspace_item_dir(&primary, &r.slug),
+                        dirs: vec![],
+                    });
+                    Some(r)
+                })?;
+            }
+            let to = self.root.join("legacy").join("sources").join(path.file_name().unwrap());
+            fs::create_dir_all(to.parent().unwrap())?;
+            if to.exists() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::rename(&path, &to)?;
+            }
+        }
+        let _ = fs::remove_dir(&dir); // only if empty
+        Ok(())
     }
 
     /// Before workspaces held plugin instances, a workspace was one plugin (`workspace.json` had a
@@ -248,8 +331,10 @@ impl Store {
     /// Before source plugins, `sources/<id>/` held a source's program. Move such folders to
     /// `legacy/sources/` so `sources/` only holds source records.
     fn move_legacy_sources(&self) -> io::Result<()> {
-        let _ = fs::remove_file(self.sources_dir().join("README.md"));
-        for e in fs::read_dir(self.sources_dir())?.flatten() {
+        let dir = self.root.join("sources");
+        let _ = fs::remove_file(dir.join("README.md"));
+        let Ok(rd) = fs::read_dir(&dir) else { return Ok(()) };
+        for e in rd.flatten() {
             let p = e.path();
             let is_record = fs::read(p.join("source.json"))
                 .ok()
@@ -266,12 +351,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn sources_dir(&self) -> PathBuf {
-        self.root.join("sources")
-    }
-    pub fn source_dir(&self, name: &str) -> PathBuf {
-        self.sources_dir().join(name)
-    }
     pub fn source_plugins_dir(&self) -> PathBuf {
         self.root.join("source-plugins")
     }
@@ -336,54 +415,29 @@ impl Store {
         Ok(hash_dir(&self.plugin_dir(kind, id))? == want)
     }
 
-    pub fn read_source(&self, name: &str) -> io::Result<Option<SourceRecord>> {
-        read_opt(&self.source_dir(name).join("source.json"))
+    /// Workspace `ws`'s `sources.json` (empty if missing).
+    pub fn read_sources(&self, ws: &str) -> io::Result<SourcesFile> {
+        read_json(&self.workspace_dir(ws).join("sources.json"))
     }
 
-    pub fn write_source(&self, r: &SourceRecord) -> io::Result<()> {
-        write_json(&self.source_dir(&r.name).join("source.json"), r)
+    pub fn write_sources(&self, ws: &str, f: &SourcesFile) -> io::Result<()> {
+        write_json(&self.workspace_dir(ws).join("sources.json"), f)
     }
 
-    /// Read-modify-write one source under a process-wide lock, so the UI and Claude sessions never
-    /// lose each other's changes. `f` gets the current record (if any) and returns what to store
-    /// (`None` leaves the file alone). Returns what was stored.
-    pub fn update_source(
-        &self,
-        name: &str,
-        f: impl FnOnce(Option<SourceRecord>) -> Option<SourceRecord>,
-    ) -> io::Result<Option<SourceRecord>> {
-        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let next = f(self.read_source(name)?);
-        if let Some(n) = &next {
-            self.write_source(n)?;
-        }
-        Ok(next)
+    /// Source `name` in workspace `ws`.
+    pub fn read_source(&self, ws: &str, name: &str) -> io::Result<Option<SourceRecord>> {
+        Ok(self.read_sources(ws)?.sources.into_iter().find(|s| s.name == name))
     }
 
-    /// Remove a source's folder under the source lock, so an update can't bring it back.
-    /// `false` if there was no such source.
-    pub fn delete_source(&self, name: &str) -> io::Result<bool> {
-        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = self.source_dir(name);
-        if !dir.join("source.json").exists() {
-            return Ok(false);
-        }
-        fs::remove_dir_all(dir)?;
-        Ok(true)
-    }
-
-    /// Every readable source, by name.
-    pub fn list_sources(&self) -> io::Result<Vec<SourceRecord>> {
+    /// Every source of every readable workspace, as (workspace, source), by workspace then name.
+    /// An unreadable `sources.json` counts as no sources.
+    pub fn list_sources(&self) -> io::Result<Vec<(String, SourceRecord)>> {
         let mut out = Vec::new();
-        let Ok(rd) = fs::read_dir(self.sources_dir()) else {
-            return Ok(out);
-        };
-        for e in rd.flatten() {
-            if let Ok(Some(r)) = self.read_source(&e.file_name().to_string_lossy()) {
-                out.push(r);
-            }
+        for w in self.list_workspaces()? {
+            let mut s = self.read_sources(&w.name).map(|f| f.sources).unwrap_or_default();
+            s.sort_by(|a, b| a.name.cmp(&b.name));
+            out.extend(s.into_iter().map(|s| (w.name.clone(), s)));
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 

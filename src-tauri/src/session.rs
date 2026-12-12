@@ -46,24 +46,18 @@ pub fn agent_name(slug: &str) -> String {
     format!("dk-{}", slug.rsplit('-').next().unwrap_or(slug))
 }
 
-/// Open (or attach to) the item's Claude session. An item is bound to a workspace the first time
-/// it is opened with one; after that `workspace` is ignored. `None` on an unbound item runs in the
-/// item folder.
-pub fn open_item(
-    store: &Store,
-    tools: &Tools,
-    herdr: &dyn Herdr,
-    slug: &str,
-    workspace: Option<&str>,
-) -> Result<Session, OpenError> {
-    open(store, tools, herdr, slug, workspace)
+/// Open (or attach to) the item's Claude session, in the workspace whose docket it is in. Its
+/// plugins prepare the item's directories now (e.g. a git worktree). An item in no workspace (from
+/// before sources belonged to workspaces, with its source gone) runs in its own folder.
+pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
+    open(store, tools, herdr, slug)
 }
 
-/// End the item's session and take it out of its workspace, so it can start fresh in any
-/// workspace. Each workspace plugin then releases what it made for the item (the git plugin
-/// removes the worktree; commits stay on their branch). The item's folder with its notes stays.
-/// The session is always ended. If a plugin fails to release its directories, the item stays bound
-/// (so ending again retries the cleanup) unless `force`; the failures are returned either way.
+/// End the item's session. Each workspace plugin then releases what it made for the item (the git
+/// plugin removes the worktree; commits stay on their branch). The item stays in its workspace's
+/// docket, with its folder and notes, and the next open prepares it again.
+/// The session is always ended. If a plugin fails to release its directories, the item keeps them
+/// on record (so ending again retries the cleanup) unless `force`; the failures are returned either way.
 pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     herdr.ensure_server().map_err(OpenError::Herdr)?;
@@ -73,34 +67,29 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
         Some(b) => workspace::release(store, &b.name, &item),
         None => vec![],
     };
-    let unbind = errors.is_empty() || force;
+    let released = errors.is_empty() || force;
     store.update_item(slug, |now| {
         let mut r = now?;
         r.session = None;
-        if unbind {
-            r.workspace = None;
+        if released {
+            if let Some(b) = &mut r.workspace {
+                b.dirs.clear();
+            }
         }
         Some(r)
     })?;
-    if unbind {
+    if released {
         let _ = std::fs::remove_file(store.item_dir(slug).join("context.json"));
     }
     Ok(errors)
 }
 
-fn open(
-    store: &Store,
-    tools: &Tools,
-    herdr: &dyn Herdr,
-    slug: &str,
-    workspace: Option<&str>,
-) -> Result<Session, OpenError> {
+fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let name = agent_name(slug);
 
-    // A bound item keeps its workspace; otherwise the caller's pick binds it.
-    let ws_name = item.workspace.as_ref().map(|b| b.name.clone()).or(workspace.map(str::to_string));
+    let ws_name = item.workspace.as_ref().map(|b| b.name.clone());
     let (cwd, prepared) = match &ws_name {
         Some(w) => {
             let a = workspace::attach(store, w, &item)?;
@@ -342,7 +331,7 @@ pub(crate) mod tests {
         store.init().unwrap();
         item(&store, "manual-0123456789ab", Some("dk-0123456789ab"));
         let herdr = FakeHerdr::default();
-        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", None).unwrap();
+        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
         assert_eq!(s.agent, "dk-0123456789ab");
         assert_eq!(s.cwd, store.item_dir("manual-0123456789ab"));
         let calls = herdr.calls.lock().unwrap().clone();
@@ -356,91 +345,99 @@ pub(crate) mod tests {
         assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:manual-0123456789ab");
 
         // Second open finds the live agent and starts nothing.
-        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", None).unwrap();
+        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
         assert_eq!(herdr.calls.lock().unwrap().len(), 3);
     }
 
-    #[test]
-    fn first_open_binds_the_workspace_and_later_opens_keep_it() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
-        workspace::tests::ready_workspace(&store, "docket");
-        workspace::tests::ready_workspace(&store, "other");
-        item(&store, "manual-0123456789ab", None);
-        let herdr = FakeHerdr::default();
-        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("docket")).unwrap();
-        // Claude starts in the item's data folder in the workspace; the plugin's worktree is an
-        // additional directory in the settings, not --add-dir.
-        let want = store.workspace_item_dir("docket", "manual-0123456789ab").canonicalize().unwrap();
-        assert_eq!(s.cwd, want);
-        let wt = store.workspace_dir("docket").join("code/wt/one").canonicalize().unwrap();
-        let b = store.read_item("manual-0123456789ab").unwrap().unwrap().workspace.unwrap();
-        assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
-        let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls[1].starts_with(&format!("create manual-0123456789ab {}", want.display())), "{calls:?}");
-        assert!(!calls[2].contains("--add-dir"), "{calls:?}");
-        let settings: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(store.item_dir("manual-0123456789ab").join("settings.json")).unwrap()).unwrap();
-        assert_eq!(settings["permissions"]["additionalDirectories"][0], wt.display().to_string());
-        let ctx = std::fs::read_to_string(store.item_dir("manual-0123456789ab").join("context.json")).unwrap();
-        assert!(ctx.contains("repo at wt/one"), "{ctx}");
-
-        // Bound: a different choice is ignored.
-        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("other")).unwrap();
-        assert_eq!(s.cwd, want);
-        assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap().workspace.unwrap().name, "docket");
+    /// Put the item in workspace `ws`'s docket, as sync does: bound, nothing prepared.
+    fn in_docket(store: &Store, slug: &str, ws: &str) {
+        let mut it = store.read_item(slug).unwrap().unwrap();
+        it.workspace = Some(WorkspaceBinding { name: ws.into(), cwd: store.workspace_item_dir(ws, slug), dirs: vec![] });
+        store.write_item(&it).unwrap();
     }
 
     #[test]
-    fn closing_ends_the_session_and_unbinds_the_item() {
+    fn opening_prepares_the_item_in_its_own_workspace() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         workspace::tests::ready_workspace(&store, "docket");
-        workspace::tests::ready_workspace(&store, "other");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
+        in_docket(&store, slug, "docket");
+        assert!(!store.workspace_dir("docket").join("code/wt/one").exists(), "nothing prepared before opening");
         let herdr = FakeHerdr::default();
-        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        // Claude starts in the item's data folder in the workspace; the plugin's worktree is an
+        // additional directory in the settings, not --add-dir.
+        let want = store.workspace_item_dir("docket", slug).canonicalize().unwrap();
+        assert_eq!(s.cwd, want);
+        let wt = store.workspace_dir("docket").join("code/wt/one").canonicalize().unwrap();
+        let b = store.read_item(slug).unwrap().unwrap().workspace.unwrap();
+        assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
+        let calls = herdr.calls.lock().unwrap().clone();
+        assert!(calls[1].starts_with(&format!("create {slug} {}", want.display())), "{calls:?}");
+        assert!(!calls[2].contains("--add-dir"), "{calls:?}");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["permissions"]["additionalDirectories"][0], wt.display().to_string());
+        let ctx = std::fs::read_to_string(store.item_dir(slug).join("context.json")).unwrap();
+        assert!(ctx.contains("repo at wt/one"), "{ctx}");
+    }
+
+    #[test]
+    fn ending_the_session_releases_dirs_and_keeps_the_item_in_its_docket() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        workspace::tests::ready_workspace(&store, "docket");
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        in_docket(&store, slug, "docket");
+        let herdr = FakeHerdr::default();
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.workspace_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
 
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
         let it = store.read_item(slug).unwrap().unwrap();
-        assert_eq!((it.session, it.workspace), (None, None));
+        assert_eq!(it.session, None);
+        let b = it.workspace.unwrap();
+        assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0));
         assert!(herdr.agents.lock().unwrap().is_empty());
-        // The plugin's directory for the item is gone; notes stay. It can start fresh elsewhere.
+        // The plugin's directory for the item is gone; notes stay. Opening again prepares it again.
         assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
         assert!(store.workspace_item_dir("docket", slug).join("notes/a.md").exists());
-        open_item(&store, &Tools::current(), &herdr, slug, Some("other")).unwrap();
-        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace.unwrap().name, "other");
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        assert!(store.workspace_dir("docket").join("code/wt/one").exists());
     }
 
     #[test]
-    fn failed_cleanup_keeps_the_item_bound_unless_forced() {
+    fn failed_cleanup_keeps_the_dirs_on_record_unless_forced() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         workspace::tests::ready_workspace(&store, "docket");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
+        in_docket(&store, slug, "docket");
         let herdr = FakeHerdr::default();
-        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
 
         let errors = close_item(&store, &herdr, slug, false).unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
-        assert_eq!(it.workspace.unwrap().name, "docket", "still bound so ending again retries");
+        assert_eq!(it.workspace.unwrap().dirs.len(), 1, "still on record so ending again retries");
         assert!(store.workspace_dir("docket").join("code/wt/one").exists());
 
         std::fs::remove_file(store.root.join("ctl/release.fail")).unwrap();
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
         assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
-        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace, None);
+        assert!(store.read_item(slug).unwrap().unwrap().workspace.unwrap().dirs.is_empty());
 
-        open_item(&store, &Tools::current(), &herdr, slug, Some("docket")).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
         assert_eq!(close_item(&store, &herdr, slug, true).unwrap().len(), 1);
-        assert_eq!(store.read_item(slug).unwrap().unwrap().workspace, None, "forced");
+        let b = store.read_item(slug).unwrap().unwrap().workspace.unwrap();
+        assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0), "forced");
     }
 
     #[test]
@@ -449,9 +446,10 @@ pub(crate) mod tests {
         let store = Store::new(t.path());
         store.init().unwrap();
         item(&store, "manual-0123456789ab", None);
+        in_docket(&store, "manual-0123456789ab", "missing");
         let it = store.read_item("manual-0123456789ab").unwrap().unwrap();
         let herdr = FakeHerdr::default();
-        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Some("missing")).unwrap_err();
+        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap_err();
         assert!(matches!(err, OpenError::Workspace(WorkspaceError::NoWorkspace(_))), "{err:?}");
         assert!(herdr.calls.lock().unwrap().is_empty());
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap(), it);

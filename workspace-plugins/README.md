@@ -4,14 +4,16 @@ A **workspace** is a project folder, `~/.docket/workspaces/<workspace>/`. You cr
 plugins to it. Each plugin you add is a named **instance** with its own settings and its own folder. For example,
 a `shop` workspace might have two `git` instances, `web` and `api`, one per repo.
 
-Queue sources say *what* needs you; the workspace is *where* you work on it. The first time you open a queue item,
-you pick a workspace and the item stays bound to it.
+Each workspace has a **docket**, filled by the sources that belong to it: sources say *what* needs you, and the
+workspace that owns them is *where* you work on it. When a source syncs, a new item is in its workspace at once and
+gets its data folder, but no plugin runs. `prepare` runs only when the item is opened.
 
 ```
 workspaces/<workspace>/
   workspace.json        Docket's: {"name", "plugins": [{"name", "plugin", "config", "status", "error"}]}
+  sources.json          Docket's: {"sources": [{"name", "plugin", "config", "paused"}]}
   <instance>/           owned by that plugin instance (git: repo/, worktrees/<item slug>/)
-  items/<item slug>/    the item's data folder; Claude's session starts here
+  items/<item slug>/    the item's data folder, made on sync; Claude's session starts here
     item.json, doc.md   a copy of the item, kept up to date by Docket on every sync
     notes/              write-ups by Claude and you; Docket never overwrites them
 ```
@@ -71,9 +73,10 @@ Plugins write only inside their own folder.
   - Printing nothing is fine for a plugin with nothing per item.
 - `release` runs when the user ends the item's session (after Claude has stopped). Remove what `prepare` made
   for the item so nothing lingers; the git plugin removes the worktree, which keeps commits on their branch and
-  frees the branch. Docket warns the user first. Make it idempotent. If it fails (exit non-zero), Claude still
-  stops, but the item stays in the workspace so ending again retries `release`; the user can also end anyway and
-  leave the folders.
+  frees the branch. Docket warns the user first. Make it idempotent: it may run for an item that was never
+  prepared. The item stays in the workspace's docket either way. If it fails (exit non-zero), Claude still stops,
+  but Docket keeps the item's directories on record so ending again retries `release`; the user can also end
+  anyway and leave the folders.
 - `Item` is `{"slug", "source", "id", "title", "tags", "payload"}`. `tags` includes the tags the user edited.
   `itemDir` is the item's data folder; read it, but leave writing there to Docket and Claude.
 - Exit 0 means success. Any other exit shows stderr in Docket.

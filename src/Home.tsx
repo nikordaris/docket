@@ -30,7 +30,8 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
     <div className="page home">
       <h2>Docket</h2>
       <p className="muted">
-        Ask Claude to sort, tag or close out items, or to set up sources and workspaces. Pick an item in the queue to work on it.
+        Each workspace has a docket, filled by its sources; the queue shows all dockets or one. Ask Claude to sort, tag or close out items,
+        or to set up workspaces and their sources. Pick an item in the queue to work on it.
       </p>
       <div className="stats">
         {stats.map(([label, n]) => (
@@ -44,9 +45,9 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
       {sources.length ? (
         <ul className="home-list">
           {sources.map((s) => (
-            <li key={s.name} onClick={() => onOpen({ kind: "source", name: s.name })}>
+            <li key={`${s.workspace}/${s.name}`} onClick={() => onOpen({ kind: "source", workspace: s.workspace, name: s.name })}>
               <span className={`dot ${sourceDot(s)}`} />
-              {s.name}
+              {s.workspace} / {s.name}
               <span className="muted">
                 {" "}
                 · {s.plugin}
@@ -57,7 +58,7 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
           ))}
         </ul>
       ) : (
-        <p className="muted">No sources yet. Add one with + under Sources, or ask Claude.</p>
+        <p className="muted">No sources yet. Add one to a workspace with + next to it under Workspaces, or ask Claude.</p>
       )}
       <h3>Workspaces</h3>
       {workspaces.length ? (
@@ -66,7 +67,10 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
             <li key={w.name} onClick={() => onOpen({ kind: "workspace", name: w.name })}>
               <span className={`dot ${workspaceDot(w)}`} />
               {w.name}
-              <span className="muted"> · {w.plugins.map((p) => p.name).join(", ") || "no plugins"}</span>
+              <span className="muted">
+                {" "}
+                · {count((i) => i.workspace?.name === w.name && i.state === "open")} open · {w.plugins.map((p) => p.name).join(", ") || "no plugins"}
+              </span>
             </li>
           ))}
         </ul>

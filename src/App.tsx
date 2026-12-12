@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, effectiveTags, workspaceReady, type DocTab, type Item, type Page, type Workspace } from "./lib/api";
+import { api, type DocTab, type Item, type Page, type Workspace } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { Queue } from "./Queue";
 import { Viewer } from "./Viewer";
@@ -14,25 +14,6 @@ import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import "./App.css";
-
-/** `owner/name` (lowercase) from `owner/name` or a clone URL, for matching items to git workspaces. */
-const repoKey = (r: string) =>
-  r
-    .trim()
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "")
-    .split(/[/:]/)
-    .slice(-2)
-    .join("/")
-    .toLowerCase();
-
-/** The ready workspace with a plugin whose repo matches the item's `repo` tag, else "" (item folder). */
-function defaultWorkspace(item: Item, workspaces: Workspace[]): string {
-  const repo = effectiveTags(item).repo;
-  if (!repo) return "";
-  const matches = (w: Workspace) => w.plugins.some((p) => p.config.repo && repoKey(p.config.repo) === repoKey(repo));
-  return workspaces.find((w) => workspaceReady(w) && matches(w))?.name ?? "";
-}
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
 
@@ -98,8 +79,6 @@ export default function App() {
   /** Leave a page: back to the selected item, or home if there is none. */
   const back = () => setPage(slug ? { kind: "item" } : { kind: "home" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  /** Workspace picked for an unbound item; "" is the item folder. */
-  const [pick, setPick] = useState("");
   const item = items.find((i) => i.slug === slug) ?? null;
   const [showFiles, toggleFiles] = useStoredFlag("docket.files", false);
 
@@ -123,11 +102,6 @@ export default function App() {
   useEffect(loadWorkspaces, [loadWorkspaces]);
   useEvent("workspaces-changed", loadWorkspaces);
 
-  // Preselect a matching workspace when switching items or when workspaces change.
-  useEffect(() => {
-    if (item && !item.workspace) setPick(defaultWorkspace(item, workspaces));
-  }, [slug, workspaces]);
-
   // Attach to an existing session when switching items; never start one unasked.
   useEffect(() => {
     setChat({ state: "none" });
@@ -143,31 +117,30 @@ export default function App() {
     if (!slug) return;
     setChat({ state: "opening" });
     api
-      .openItem(slug, item?.workspace ? undefined : pick || undefined)
+      .openItem(slug)
       .then(() => setChat({ state: "live", n: Date.now() }))
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
-  // End the session and unbind the workspace, so the item can start fresh anywhere.
+  // End the session and release what the workspace's plugins prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
     const b = item.workspace;
-    const msg = b
-      ? `End this Claude session and take this item out of workspace ${b.name}?\n\n` +
-        (b.dirs.length
-          ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
-          : "") +
-        "The item's notes are kept. You can then start fresh in any workspace."
-      : "End this Claude session? You can then start fresh in any workspace.";
+    const msg =
+      "End this Claude session?\n\n" +
+      (b?.dirs.length
+        ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
+        : "") +
+      (b ? `The item stays in workspace ${b.name}'s docket with its notes. Starting a session again prepares it fresh.` : "Its notes are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
     try {
       const problems = await api.closeItem(slug);
       if (problems.length && b) {
-        // The item is still bound, so End session can retry once the problem is fixed.
+        // The folders stay on record, so End session can retry once the problem is fixed.
         const force = await ask(
           `Claude has stopped, but the item's working folders couldn't be deleted:\n\n${problems.join("\n")}\n\n` +
-            `The item stays in workspace ${b.name}, so you can fix this (e.g. enable the plugin under Workspaces) and End session again.\n\n` +
+            "You can fix this (e.g. enable the plugin in Settings) and End session again.\n\n" +
             "Or end anyway and leave the folders on disk?",
           "End anyway",
         );
@@ -175,7 +148,7 @@ export default function App() {
           const left = await api.closeItem(slug, true);
           setChat(left.length ? { state: "error", msg: `Ended. These were left on disk: ${b.dirs.join(", ")}` } : { state: "none" });
         } else {
-          setChat({ state: "error", msg: `Cleanup failed, item still in ${b.name}: ${problems.join("; ")}` });
+          setChat({ state: "error", msg: `Cleanup failed: ${problems.join("; ")}` });
         }
       } else {
         setChat({ state: "none" });
@@ -207,8 +180,8 @@ export default function App() {
         `Claude · ${item.title}`,
         <>
           {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
-          {(item.session || item.workspace) && chat.state !== "opening" && (
-            <button className="end-session" onClick={endSession} title="End the session and unbind its workspace">
+          {(item.session || !!item.workspace?.dirs.length) && chat.state !== "opening" && (
+            <button className="end-session" onClick={endSession} title="End the session and delete its working folders">
               End session
             </button>
           )}
@@ -235,16 +208,6 @@ export default function App() {
           {chat.state === "ended" && <p>The chat detached or the session ended.</p>}
           {chat.state !== "opening" && (
             <div className="start-row">
-              {!item.workspace && (
-                <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Workspace">
-                  <option value="">Item folder only</option>
-                  {workspaces.filter(workspaceReady).map((w) => (
-                    <option key={w.name} value={w.name}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-              )}
               <button className="primary" onClick={openSession}>
                 {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
               </button>
@@ -253,6 +216,7 @@ export default function App() {
           {item.workspace ? (
             <p className="hint">
               Runs in workspace <strong>{item.workspace.name}</strong> · <code>{item.workspace.cwd}</code>
+              {item.workspace.dirs.length === 0 && " · its plugins prepare what it needs (e.g. a worktree) when the session starts"}
               {item.workspace.dirs.length > 0 && (
                 <>
                   {" "}
@@ -267,12 +231,7 @@ export default function App() {
               )}
             </p>
           ) : (
-            <p className="hint">
-              {pick
-                ? "The item gets a folder in this workspace, and its plugins prepare what it needs (e.g. a worktree). The item stays in this workspace."
-                : "Runs in the item's own folder."}
-              {!workspaces.some(workspaceReady) && " Add a workspace with + under Workspaces to work in a repo."}
-            </p>
+            <p className="hint">Runs in the item's own folder: it is in no workspace's docket (its source is gone).</p>
           )}
         </div>
       )}
@@ -314,6 +273,7 @@ export default function App() {
       <main className="work" style={grid}>
         <Queue
           items={items}
+          workspaces={workspaces.map((w) => w.name)}
           home={onHome}
           onHome={() => setPage({ kind: "home" })}
           selected={page.kind === "item" ? slug : null}
@@ -334,7 +294,7 @@ export default function App() {
           </div>
         ) : page.kind === "source" ? (
           <div className="page-area">
-            <SourcePage name={page.name} onOpen={setPage} onGone={back} />
+            <SourcePage workspace={page.workspace} name={page.name} onOpen={setPage} onGone={back} />
           </div>
         ) : page.kind === "workspace" ? (
           <div className="page-area">

@@ -1,6 +1,7 @@
 //! Queue sources. A source plugin (`source-plugins/<id>/`: `plugin.json` and one program) knows how
-//! to talk to a service; a source (`sources/<name>/source.json`) is one use of it with settings,
-//! such as one GitHub repo and which events make an item.
+//! to talk to a service; a source is one use of it with settings, such as one GitHub repo and which
+//! events make an item. A source belongs to a workspace (it is kept in its `workspace.json`) and fills
+//! that workspace's docket.
 use crate::plugin;
 use crate::store::{PluginKind, Store, Tags};
 use serde::{Deserialize, Serialize};
@@ -18,8 +19,8 @@ pub enum SourceError {
     Disabled(String),
     #[error("source `{0}` is paused")]
     Paused(String),
-    #[error("no source `{0}`")]
-    NoSource(String),
+    #[error("no source `{1}` in workspace `{0}`")]
+    NoSource(String, String),
     #[error("`{cmd}` exited with {code:?}: {stderr}")]
     Exit { cmd: String, code: Option<i32>, stderr: String },
     #[error("`{0}` timed out")]
@@ -73,11 +74,11 @@ pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, SourceError> {
     }
 }
 
-/// Source `name`'s program and its plugin's manifest, if the plugin is enabled and the source
-/// is not paused. The program runs in the plugin folder, with the source's name and settings in
-/// `DOCKET_SOURCE` and `DOCKET_CONFIG` (a JSON object).
-pub fn program(store: &Store, name: &str) -> Result<(Program, plugin::Manifest), SourceError> {
-    let rec = store.read_source(name)?.ok_or_else(|| SourceError::NoSource(name.into()))?;
+/// Workspace `ws`'s source `name`: its program and its plugin's manifest, if the plugin is enabled
+/// and the source is not paused. The program runs in the plugin folder, with the source's name and
+/// settings in `DOCKET_SOURCE` and `DOCKET_CONFIG` (a JSON object).
+pub fn program(store: &Store, ws: &str, name: &str) -> Result<(Program, plugin::Manifest), SourceError> {
+    let rec = store.read_source(ws, name)?.ok_or_else(|| SourceError::NoSource(ws.into(), name.into()))?;
     let dir = store.source_plugin_dir(&rec.plugin);
     let m = load_manifest(&dir)?;
     if !store.is_enabled_of(PluginKind::Source, &rec.plugin)? {
@@ -98,9 +99,17 @@ pub fn program(store: &Store, name: &str) -> Result<(Program, plugin::Manifest),
     Ok((prog, m))
 }
 
-/// `<source id>-<first 12 hex of sha256(item id)>`.
-pub fn item_slug(source: &str, id: &str) -> String {
-    let h = hex::encode(Sha256::digest(id.as_bytes()));
+/// `<source name>-<first 12 hex of sha256(workspace, source name, item id)>`. The workspace is in
+/// the hash because source names are only unique within a workspace, and two workspaces' sources can
+/// list the same item (each docket keeps its own copy). Items synced before sources belonged to
+/// workspaces keep their old slugs (hash of the item id alone); sync finds them by id.
+pub fn item_slug(ws: &str, source: &str, id: &str) -> String {
+    let mut h = Sha256::new();
+    for part in [ws, source, id] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    let h = hex::encode(h.finalize());
     format!("{source}-{}", &h[..12])
 }
 
