@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub type Tags = BTreeMap<String, String>;
 
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SOURCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -341,6 +342,34 @@ impl Store {
 
     pub fn write_source(&self, r: &SourceRecord) -> io::Result<()> {
         write_json(&self.source_dir(&r.name).join("source.json"), r)
+    }
+
+    /// Read-modify-write one source under a process-wide lock, so the UI and Claude sessions never
+    /// lose each other's changes. `f` gets the current record (if any) and returns what to store
+    /// (`None` leaves the file alone). Returns what was stored.
+    pub fn update_source(
+        &self,
+        name: &str,
+        f: impl FnOnce(Option<SourceRecord>) -> Option<SourceRecord>,
+    ) -> io::Result<Option<SourceRecord>> {
+        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let next = f(self.read_source(name)?);
+        if let Some(n) = &next {
+            self.write_source(n)?;
+        }
+        Ok(next)
+    }
+
+    /// Remove a source's folder under the source lock, so an update can't bring it back.
+    /// `false` if there was no such source.
+    pub fn delete_source(&self, name: &str) -> io::Result<bool> {
+        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.source_dir(name);
+        if !dir.join("source.json").exists() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(true)
     }
 
     /// Every readable source, by name.

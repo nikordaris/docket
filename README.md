@@ -40,6 +40,7 @@ the Herdr session (default: Herdr's default session). `npm run tauri dev` runs w
   kinds), `source` + `sync` (source plugin API v1), `workspace` (workspace plugin API v1), `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH),
   `app` (Tauri commands).
 - `src-tauri/src/settings_session.rs` — the Settings Claude session (see below).
+- `src-tauri/src/mcp.rs` — Docket's MCP server, how Claude sessions change the docket (see below).
 - `src/` — `Queue` + `Sidebar` (sources and workspaces under the queue), `Viewer`, `Term` (xterm.js, used for chat
   and shell), `Sources` / `Workspaces` (their pages in the main area), `Settings`, `Plugins` + `PluginReview`
   (shared plugin list, review and settings form).
@@ -69,6 +70,27 @@ session that writes and edits plugins. The session starts when you open Settings
 (`sessions/settings.json`, outside its folder) keep it away from items, sources, workspaces and the enabled
 records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
 session's instructions or settings, Docket restarts it the next time you open Settings.
+
+## Claude sessions change the docket through MCP
+
+Claude sessions don't edit `item.json`, `source.json` or `workspace.json` themselves. They call Docket's MCP tools
+(`mcp__docket__*`), which run through the same code and locks as the UI. So each change is checked (only user tags
+and open/done on items; source settings checked against the plugin), two sessions or a session and sync can't
+overwrite each other, and the UI updates right away. Their settings keep those files read-only to them. Prose
+(`doc.md`, notes) is still edited as files.
+
+How it's wired: the app listens on a Unix socket, `~/.docket/run/mcp.sock` (only you can reach it). Docket starts
+each session with `--mcp-config` pointing at a config it writes (`sessions/docket.mcp.json`,
+`items/<slug>/mcp.json`). That config runs `docket mcp --socket … --as <caller>`, the app's own binary as a small
+stdio MCP server that passes each tool call to the socket. Nothing goes in your global Claude config.
+The caller picks the tools: the Docket session gets items, sources and workspaces; an item session gets
+`get_item`, `tag_item` and `set_item_state` for its own item only. `delete_source` asks first; through Remote
+Control the prompt reaches your phone. If the app isn't running, calls fail with a message saying so and work
+again once it's back; the session keeps going. Roles keep sessions on their own work; they aren't a security boundary
+against other programs running as you.
+
+`cargo test --lib -- --ignored live_claude` (after `cargo build`) has the real `claude` CLI tag an item through
+the shim.
 
 ## First run
 

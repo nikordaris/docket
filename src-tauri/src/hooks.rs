@@ -1,5 +1,7 @@
-//! Per-item Claude Code `settings.json`: hooks that add context and the saved highlight, and
-//! permission rules that make anything that posts or pushes ask first.
+//! Per-item Claude Code `settings.json`: hooks that add context and the saved highlight,
+//! permission rules that make anything that posts or pushes ask first, and the item's
+//! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
+use crate::settings_session::rule_path;
 use crate::store::{Store, WorkspaceBinding, write_atomic};
 use crate::workspace::Prepared;
 use crate::tools::Tools;
@@ -42,8 +44,10 @@ pub fn hook_command(tools: &Tools, script: &Path, item: &Path) -> String {
 }
 
 /// `dirs` become `permissions.additionalDirectories`: file access only. Unlike `--add-dir`, no
-/// skills or agents load from them.
-pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf]) -> serde_json::Value {
+/// skills or agents load from them. `locked` are files the session may read but not edit: its
+/// `item.json` (and the copy in its workspace), which change through the MCP tools, and its own
+/// Claude config.
+pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf], locked: &[PathBuf]) -> serde_json::Value {
     let hook = |script: &str| {
         json!([{ "hooks": [{ "type": "command", "command": hook_command(tools, &bin.join(script), item) }] }])
     };
@@ -54,7 +58,9 @@ pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf]) -
         },
         "permissions": {
             "defaultMode": "acceptEdits",
+            "allow": crate::mcp::allow_rules(),
             "ask": ASK,
+            "deny": locked.iter().map(|p| format!("Edit({})", rule_path(p))).collect::<Vec<_>>(),
             "additionalDirectories": dirs,
         }
     })
@@ -66,8 +72,25 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, dirs: &[PathBuf]
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
     let path = item.join("settings.json");
-    let v = settings_json(tools, &bin, &item, dirs);
+    let locked = vec![
+        item.join("item.json"),
+        store.workspaces_dir().join("*").join("items").join(slug).join("item.json"),
+        path.clone(),
+        mcp_path(store, slug),
+    ];
+    let v = settings_json(tools, &bin, &item, dirs, &locked);
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
+    Ok(path)
+}
+
+pub fn mcp_path(store: &Store, slug: &str) -> PathBuf {
+    store.item_dir(slug).join("mcp.json")
+}
+
+/// Write `items/<slug>/mcp.json`, the item session's `--mcp-config`, and return its path.
+pub fn write_mcp_config(store: &Store, slug: &str) -> io::Result<PathBuf> {
+    let path = mcp_path(store, slug);
+    crate::mcp::write_config(store, &path, &crate::mcp::Caller::Item(slug.into()))?;
     Ok(path)
 }
 
@@ -117,12 +140,14 @@ mod tests {
 
     #[test]
     fn settings_ask_before_posting() {
-        let v = settings_json(&Tools::current(), Path::new("/b"), Path::new("/i"), &["/w/code/wt".into()]);
+        let v = settings_json(&Tools::current(), Path::new("/b"), Path::new("/i"), &["/w/code/wt".into()], &["/i/item.json".into()]);
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         let ask: Vec<&str> = v["permissions"]["ask"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         assert!(ask.contains(&"Bash(gh pr comment:*)"));
         assert!(ask.contains(&"Bash(git push:*)"));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
+        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
+        assert_eq!(v["permissions"]["deny"], json!(["Edit(//i/item.json)"]));
     }
 
     #[test]

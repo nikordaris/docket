@@ -115,12 +115,16 @@ fn open(
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     if !herdr.agent_exists(&name) {
         let settings = hooks::write_settings(store, tools, slug, &dirs)?;
+        let mcp = hooks::write_mcp_config(store, slug)?;
         herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
         let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
         let pane = herdr.create_workspace(&cwd, slug, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
+        // --mcp-config takes several values, so a flag must follow it.
         let args = vec![
+            "--mcp-config".into(),
+            mcp.display().to_string(),
             "--settings".into(),
             settings.display().to_string(),
             "--remote-control".into(),
@@ -346,6 +350,10 @@ pub(crate) mod tests {
         assert!(calls[1].starts_with("create manual-0123456789ab"));
         assert!(calls[2].contains("--settings") && calls[2].contains("--remote-control Look at this"));
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
+        let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
+        assert!(calls[2].contains(&format!("--mcp-config {} --settings", mcp.display())), "{}", calls[2]);
+        let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:manual-0123456789ab");
 
         // Second open finds the live agent and starts nothing.
         open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", None).unwrap();

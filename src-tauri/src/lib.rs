@@ -2,6 +2,7 @@ pub mod app;
 pub mod docket_session;
 pub mod plugin;
 pub mod hooks;
+pub mod mcp;
 pub mod pty;
 pub mod session;
 pub mod settings_session;

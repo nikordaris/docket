@@ -9,7 +9,7 @@ use crate::tools::Tools;
 use crate::workspace;
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
@@ -68,6 +68,17 @@ pub fn check_slug(slug: &str) -> Result<(), String> {
 }
 
 impl Inner {
+    pub fn new(store: Store, tools: Tools) -> Self {
+        Inner {
+            store,
+            tools,
+            ptys: Ptys::default(),
+            status: Mutex::new(HashMap::new()),
+            last_run: Mutex::new(HashMap::new()),
+            sync_lock: Mutex::new(()),
+        }
+    }
+
     fn herdr(&self) -> HerdrCli {
         HerdrCli { tools: self.tools.clone(), session: session::session_from_env() }
     }
@@ -138,14 +149,7 @@ pub fn new_state() -> AppState {
     let store = Store::new(Store::default_root());
     store.init().expect("create ~/.docket");
     let _ = install_bundled(&store);
-    AppState(Arc::new(Inner {
-        store,
-        tools: Tools::login(),
-        ptys: Ptys::default(),
-        status: Mutex::new(HashMap::new()),
-        last_run: Mutex::new(HashMap::new()),
-        sync_lock: Mutex::new(()),
-    }))
+    AppState(Arc::new(Inner::new(store, Tools::login())))
 }
 
 /// Background work: sync on a timer, and tell the UI when files under ~/.docket change.
@@ -202,6 +206,192 @@ pub fn start_background(app: &AppHandle, state: AppState) {
     }
     let _ = watcher.watch(&state.0.store.root, RecursiveMode::NonRecursive);
     app.manage(Mutex::new(Some(watcher)));
+
+    // Claude sessions change the docket through this (see `mcp`).
+    if let Err(e) = crate::mcp::serve(state.0.clone()) {
+        eprintln!("docket mcp: {e}");
+    }
+}
+
+// ---- Operations shared by the UI and Claude sessions ----------------------
+//
+// The Tauri commands below and the MCP tools (`mcp.rs`) both go through these, so the same checks
+// and locks apply whoever makes the change.
+
+impl Inner {
+    pub fn set_user_tags(&self, slug: &str, tags: Tags) -> Result<ItemRecord, String> {
+        self.patch_item(slug, |r| r.user_tags = tags)
+    }
+
+    /// Change some user tags and leave the rest, under the item lock: two sessions tagging the
+    /// same item at once both keep their tags.
+    pub fn patch_user_tags(&self, slug: &str, set: &Tags, remove: &[String]) -> Result<ItemRecord, String> {
+        for (k, _) in set {
+            if k.trim().is_empty() {
+                return Err("tag names can't be empty".into());
+            }
+        }
+        self.patch_item(slug, |r| {
+            for k in remove {
+                r.user_tags.remove(k);
+            }
+            r.user_tags.extend(set.iter().map(|(k, v)| (k.trim().to_string(), v.clone())));
+        })
+    }
+
+    pub fn set_done(&self, slug: &str, done: bool) -> Result<ItemRecord, String> {
+        self.patch_item(slug, |r| r.state = if done { ItemState::Done } else { ItemState::Open })
+    }
+
+    fn patch_item(&self, slug: &str, f: impl FnOnce(&mut ItemRecord)) -> Result<ItemRecord, String> {
+        check_slug(slug)?;
+        let r = self.store.update_item(slug, |now| {
+            let mut r = now?;
+            f(&mut r);
+            Some(r)
+        });
+        r.map_err(err)?.ok_or_else(|| format!("no item `{slug}`"))
+    }
+
+    pub fn source_infos(&self) -> Result<Vec<SourceInfo>, String> {
+        let mut out = Vec::new();
+        for record in self.store.list_sources().map_err(err)? {
+            let m = source::load_manifest(&self.store.source_plugin_dir(&record.plugin)).ok();
+            out.push(SourceInfo {
+                plugin_ready: m.is_some() && self.store.is_enabled_of(PluginKind::Source, &record.plugin).unwrap_or(false),
+                interval_seconds: m.and_then(|m| m.interval_seconds),
+                status: self.status.lock().unwrap().get(&record.name).cloned().unwrap_or_default(),
+                record,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Make a source from an enabled source plugin, then sync it in the background.
+    pub fn create_source(self: &Arc<Self>, name: &str, plugin: &str, config: &BTreeMap<String, String>) -> Result<SourceRecord, String> {
+        check_id(name)?;
+        check_id(plugin)?;
+        if self.store.source_dir(name).exists() {
+            return Err(format!("source `{name}` already exists"));
+        }
+        let m = source::load_manifest(&self.store.source_plugin_dir(plugin)).map_err(err)?;
+        if !self.store.is_enabled_of(PluginKind::Source, plugin).map_err(err)? {
+            return Err(format!("source plugin `{plugin}` is not enabled"));
+        }
+        let config = plugin::normalize_config(&m, config)?;
+        let rec = SourceRecord { name: name.into(), plugin: plugin.into(), config, paused: false };
+        let mut taken = false;
+        self.store
+            .update_source(name, |now| {
+                taken = now.is_some();
+                if taken { None } else { Some(rec.clone()) }
+            })
+            .map_err(err)?;
+        if taken {
+            return Err(format!("source `{name}` already exists"));
+        }
+        let s = self.clone();
+        let n = name.to_string();
+        std::thread::spawn(move || s.sync_one(&n));
+        Ok(rec)
+    }
+
+    /// Change some of a source's settings; the whole result is checked against its plugin.
+    pub fn update_source_config(&self, name: &str, set: &BTreeMap<String, String>) -> Result<SourceRecord, String> {
+        check_id(name)?;
+        let mut bad = None;
+        let r = self.store.update_source(name, |now| {
+            let mut r = now?;
+            let mut config = r.config.clone();
+            config.extend(set.clone());
+            let checked = source::load_manifest(&self.store.source_plugin_dir(&r.plugin))
+                .map_err(err)
+                .and_then(|m| plugin::normalize_config(&m, &config));
+            match checked {
+                Ok(c) => {
+                    r.config = c;
+                    Some(r)
+                }
+                Err(e) => {
+                    bad = Some(e);
+                    None
+                }
+            }
+        });
+        if let Some(e) = bad {
+            return Err(e);
+        }
+        r.map_err(err)?.ok_or_else(|| format!("no source `{name}`"))
+    }
+
+    pub fn set_source_paused(&self, name: &str, paused: bool) -> Result<SourceRecord, String> {
+        check_id(name)?;
+        let r = self.store.update_source(name, |now| {
+            let mut r = now?;
+            r.paused = paused;
+            Some(r)
+        });
+        r.map_err(err)?.ok_or_else(|| format!("no source `{name}`"))
+    }
+
+    /// Remove a source. Its items stay in the queue.
+    pub fn delete_source(&self, name: &str) -> Result<(), String> {
+        check_id(name)?;
+        if !self.store.delete_source(name).map_err(err)? {
+            return Err(format!("no source `{name}`"));
+        }
+        self.status.lock().unwrap().remove(name);
+        Ok(())
+    }
+
+    pub fn plugin_infos(&self, kind: PluginKind) -> Result<Vec<PluginInfo>, String> {
+        let st = &self.store;
+        let enabled_map = st.enabled_of(kind).map_err(err)?;
+        let root = match kind {
+            PluginKind::Source => st.source_plugins_dir(),
+            PluginKind::Workspace => st.workspace_plugins_dir(),
+        };
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(root) else { return Ok(out) };
+        for e in rd.flatten() {
+            if !e.path().is_dir() {
+                continue;
+            }
+            let id = e.file_name().to_string_lossy().to_string();
+            let m = load_kind_manifest(st, kind, &id);
+            let enabled = st.is_enabled_of(kind, &id).unwrap_or(false);
+            out.push(PluginInfo {
+                changed: enabled_map.contains_key(&id) && !enabled,
+                enabled,
+                name: m.as_ref().ok().map(|m| m.name.clone()),
+                env: m.as_ref().map(|m| m.env.clone()).unwrap_or_default(),
+                config: m.as_ref().map(|m| m.config.clone()).unwrap_or_default(),
+                interval_seconds: m.as_ref().ok().and_then(|m| m.interval_seconds),
+                manifest_error: m.as_ref().err().cloned(),
+                id,
+            });
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+
+    /// Check and record a plugin instance, then run its (slow) `add` in the background. Progress
+    /// shows up in `workspace.json` and the `workspaces-changed` event.
+    pub fn add_workspace_plugin(
+        self: &Arc<Self>,
+        ws: &str,
+        name: &str,
+        plugin: &str,
+        config: BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        check_names(ws, name)?;
+        workspace::begin_add(&self.store, ws, name, plugin, config).map_err(err)?;
+        let (s, ws, name) = (self.clone(), ws.to_string(), name.to_string());
+        std::thread::spawn(move || {
+            let _ = workspace::add(&s.store, &ws, &name);
+        });
+        Ok(())
+    }
 }
 
 // ---- Items ---------------------------------------------------------------
@@ -243,24 +433,12 @@ pub fn read_docs(state: State<AppState>, slug: String) -> Result<Vec<DocTab>, St
 
 #[tauri::command]
 pub fn set_user_tags(state: State<AppState>, slug: String, tags: Tags) -> Result<(), String> {
-    check_slug(&slug)?;
-    let r = state.0.store.update_item(&slug, |now| {
-        let mut r = now?;
-        r.user_tags = tags;
-        Some(r)
-    });
-    r.map_err(err)?.map(|_| ()).ok_or_else(|| "no such item".into())
+    state.0.set_user_tags(&slug, tags).map(|_| ())
 }
 
 #[tauri::command]
 pub fn set_done(state: State<AppState>, slug: String, done: bool) -> Result<(), String> {
-    check_slug(&slug)?;
-    let r = state.0.store.update_item(&slug, |now| {
-        let mut r = now?;
-        r.state = if done { ItemState::Done } else { ItemState::Open };
-        Some(r)
-    });
-    r.map_err(err)?.map(|_| ()).ok_or_else(|| "no such item".into())
+    state.0.set_done(&slug, done).map(|_| ())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -520,34 +698,7 @@ fn load_kind_manifest(store: &Store, kind: PluginKind, id: &str) -> Result<plugi
 
 #[tauri::command]
 pub fn list_plugins(state: State<AppState>, kind: PluginKind) -> Result<Vec<PluginInfo>, String> {
-    let st = &state.0.store;
-    let enabled_map = st.enabled_of(kind).map_err(err)?;
-    let root = match kind {
-        PluginKind::Source => st.source_plugins_dir(),
-        PluginKind::Workspace => st.workspace_plugins_dir(),
-    };
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(root) else { return Ok(out) };
-    for e in rd.flatten() {
-        if !e.path().is_dir() {
-            continue;
-        }
-        let id = e.file_name().to_string_lossy().to_string();
-        let m = load_kind_manifest(st, kind, &id);
-        let enabled = st.is_enabled_of(kind, &id).unwrap_or(false);
-        out.push(PluginInfo {
-            changed: enabled_map.contains_key(&id) && !enabled,
-            enabled,
-            name: m.as_ref().ok().map(|m| m.name.clone()),
-            env: m.as_ref().map(|m| m.env.clone()).unwrap_or_default(),
-            config: m.as_ref().map(|m| m.config.clone()).unwrap_or_default(),
-            interval_seconds: m.as_ref().ok().and_then(|m| m.interval_seconds),
-            manifest_error: m.as_ref().err().cloned(),
-            id,
-        });
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(out)
+    state.0.plugin_infos(kind)
 }
 
 /// Every file in a plugin folder, for review before enabling.
@@ -627,63 +778,24 @@ pub struct SourceInfo {
 
 #[tauri::command]
 pub fn list_sources(state: State<AppState>) -> Result<Vec<SourceInfo>, String> {
-    let st = &state.0;
-    let mut out = Vec::new();
-    for record in st.store.list_sources().map_err(err)? {
-        let m = source::load_manifest(&st.store.source_plugin_dir(&record.plugin)).ok();
-        out.push(SourceInfo {
-            plugin_ready: m.is_some() && st.store.is_enabled_of(PluginKind::Source, &record.plugin).unwrap_or(false),
-            interval_seconds: m.and_then(|m| m.interval_seconds),
-            status: st.status.lock().unwrap().get(&record.name).cloned().unwrap_or_default(),
-            record,
-        });
-    }
-    Ok(out)
+    state.0.source_infos()
 }
 
 /// Make a source from an enabled source plugin, then sync it in the background.
 #[tauri::command]
-pub fn create_source(
-    state: State<AppState>,
-    name: String,
-    plugin: String,
-    config: std::collections::BTreeMap<String, String>,
-) -> Result<(), String> {
-    let st = state.0.clone();
-    check_id(&name)?;
-    check_id(&plugin)?;
-    if st.store.source_dir(&name).exists() {
-        return Err(format!("source `{name}` already exists"));
-    }
-    let m = source::load_manifest(&st.store.source_plugin_dir(&plugin)).map_err(err)?;
-    if !st.store.is_enabled_of(PluginKind::Source, &plugin).map_err(err)? {
-        return Err(format!("source plugin `{plugin}` is not enabled"));
-    }
-    let config = plugin::normalize_config(&m, &config)?;
-    st.store.write_source(&SourceRecord { name: name.clone(), plugin, config, paused: false }).map_err(err)?;
-    std::thread::spawn(move || st.sync_one(&name));
-    Ok(())
+pub fn create_source(state: State<AppState>, name: String, plugin: String, config: BTreeMap<String, String>) -> Result<(), String> {
+    state.0.create_source(&name, &plugin, &config).map(|_| ())
 }
 
 #[tauri::command]
 pub fn set_source_paused(state: State<AppState>, name: String, paused: bool) -> Result<(), String> {
-    check_id(&name)?;
-    let mut r = state.0.store.read_source(&name).map_err(err)?.ok_or("no such source")?;
-    r.paused = paused;
-    state.0.store.write_source(&r).map_err(err)
+    state.0.set_source_paused(&name, paused).map(|_| ())
 }
 
 /// Remove a source. Its items stay in the queue.
 #[tauri::command]
 pub fn delete_source(state: State<AppState>, name: String) -> Result<(), String> {
-    check_id(&name)?;
-    let dir = state.0.store.source_dir(&name);
-    if !dir.join("source.json").exists() {
-        return Err("no such source".into());
-    }
-    std::fs::remove_dir_all(dir).map_err(err)?;
-    state.0.status.lock().unwrap().remove(&name);
-    Ok(())
+    state.0.delete_source(&name)
 }
 
 #[tauri::command]
@@ -709,23 +821,16 @@ fn check_names(ws: &str, name: &str) -> Result<(), String> {
     if workspace::valid_name(ws) && workspace::valid_name(name) { Ok(()) } else { Err("invalid name".into()) }
 }
 
-/// Check and record a plugin instance, then run its (slow) `add` in the background. Progress
-/// shows up in `workspace.json` and the `workspaces-changed` event.
+/// Check and record a plugin instance, then run its (slow) `add` in the background.
 #[tauri::command]
 pub fn add_workspace_plugin(
     state: State<AppState>,
     workspace: String,
     name: String,
     plugin: String,
-    config: std::collections::BTreeMap<String, String>,
+    config: BTreeMap<String, String>,
 ) -> Result<(), String> {
-    check_names(&workspace, &name)?;
-    let s = state.0.clone();
-    workspace::begin_add(&s.store, &workspace, &name, &plugin, config).map_err(err)?;
-    std::thread::spawn(move || {
-        let _ = workspace::add(&s.store, &workspace, &name);
-    });
-    Ok(())
+    state.0.add_workspace_plugin(&workspace, &name, &plugin, config)
 }
 
 /// Run `add` again for a plugin instance whose last attempt failed.

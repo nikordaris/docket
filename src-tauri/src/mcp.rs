@@ -1,0 +1,771 @@
+//! Docket's MCP server: how Claude sessions change the docket, instead of editing its JSON files.
+//!
+//! Two halves, both in this binary:
+//!
+//! - **The server** runs inside the app ([`serve`]) on a Unix socket. Each request names the caller
+//!   and a tool; the tool runs through the same `Inner` operations as the UI, so the same checks
+//!   and locks apply whoever makes a change.
+//! - **The shim** is `docket mcp --socket <path> --as <caller>` ([`shim_main`]), which Claude Code
+//!   starts as a stdio MCP server from the session's `--mcp-config`. It speaks MCP to Claude,
+//!   answers `initialize` and `tools/list` itself, and passes each `tools/call` to the app over a
+//!   fresh connection. So a session survives the app quitting and restarting: calls in between
+//!   fail with a clear message, and the next call after the restart works.
+//!
+//! The caller decides which tools a session gets: the Docket session gets the whole docket, an
+//! item session only its own item. The socket is only reachable by this user (0600, in a 0700
+//! folder), but any of this user's processes could claim any caller, so roles keep honest sessions
+//! on their own work; they are not a security boundary.
+use crate::app::{Inner, check_slug};
+use crate::store::{ItemRecord, ItemState, PluginKind, Store, Tags};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The server's name in Claude's MCP config; tools show up as `mcp__docket__<tool>`.
+pub const SERVER: &str = "docket";
+
+const NOT_RUNNING: &str = "Docket isn't running on this Mac, so this change can't be made. Ask the user to open the Docket app, then try again.";
+
+/// Where the app listens: `<root>/run/mcp.sock`, unless that path is too long for a Unix socket
+/// (about 104 bytes on macOS, which a dev root deep in a worktree can pass); then a name in the
+/// temp folder, unique to the root.
+pub fn socket_path(store: &Store) -> PathBuf {
+    let p = store.root.join("run").join("mcp.sock");
+    if p.as_os_str().len() < 100 {
+        return p;
+    }
+    let h = hex::encode(Sha256::digest(store.root.to_string_lossy().as_bytes()));
+    std::env::temp_dir().join(format!("docket-{}.sock", &h[..12]))
+}
+
+// ---- Callers and their tools ----------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Caller {
+    /// The Docket session: items, sources and workspaces.
+    Docket,
+    /// An item's session: that item only.
+    Item(String),
+}
+
+impl Caller {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.split_once(':') {
+            None if s == "docket" => Ok(Caller::Docket),
+            Some(("item", slug)) => check_slug(slug).map(|_| Caller::Item(slug.into())),
+            _ => Err(format!("unknown caller `{s}`")),
+        }
+    }
+
+    pub fn id(&self) -> String {
+        match self {
+            Caller::Docket => "docket".into(),
+            Caller::Item(s) => format!("item:{s}"),
+        }
+    }
+
+    fn instructions(&self) -> &'static str {
+        match self {
+            Caller::Docket => {
+                "Change Docket's items, sources and workspaces with these tools, not by editing their JSON files: \
+                 the tools check each change, take the same locks as the app and sync, and the app shows the result \
+                 right away. Read the files freely."
+            }
+            Caller::Item(_) => {
+                "Tag this work item or mark it done with these tools, not by editing item.json. Edit doc.md and notes \
+                 as files."
+            }
+        }
+    }
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+}
+
+fn string_map(desc: &str) -> Value {
+    json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": desc })
+}
+
+fn tool(name: &str, description: &str, schema: Value) -> Value {
+    json!({ "name": name, "description": description, "inputSchema": schema })
+}
+
+/// The tools `caller` may use, as MCP tool definitions.
+pub fn tools(caller: &Caller) -> Vec<Value> {
+    let slug = json!({ "type": "string", "description": "The item's slug, from list_items." });
+    let tag_props = |with_slug: bool| {
+        let mut p = json!({
+            "set": string_map("Tags to add or change, name to value. They win over the source's tags of the same name."),
+            "remove": { "type": "array", "items": { "type": "string" }, "description": "User tag names to remove." },
+        });
+        if with_slug {
+            p["slug"] = slug.clone();
+        }
+        p
+    };
+    let state = json!({ "type": "string", "enum": ["open", "done"] });
+    match caller {
+        Caller::Item(_) => vec![
+            tool("get_item", "This work item's record: title, source, state, tags and workspace.", obj(json!({}), &[])),
+            tool(
+                "tag_item",
+                "Add, change or remove this item's user tags. Tags not named are left alone.",
+                obj(tag_props(false), &[]),
+            ),
+            tool(
+                "set_item_state",
+                "Mark this item done, or open again.",
+                obj(json!({ "state": state }), &["state"]),
+            ),
+        ],
+        Caller::Docket => {
+            let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
+            let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
+            vec![
+                tool(
+                    "list_items",
+                    "Queue items, newest first, without their payloads.",
+                    obj(
+                        json!({
+                            "state": { "type": "string", "enum": ["open", "done", "closed_at_source", "all"], "description": "Default open." },
+                            "source": { "type": "string", "description": "Only items from this source." },
+                            "tag": { "type": "string", "description": "Only items with this tag: `name` or `name=value`." },
+                        }),
+                        &[],
+                    ),
+                ),
+                tool("get_item", "One item's whole record, payload included.", obj(json!({ "slug": slug }), &["slug"])),
+                tool(
+                    "tag_item",
+                    "Add, change or remove an item's user tags. Tags not named are left alone.",
+                    obj(tag_props(true), &["slug"]),
+                ),
+                tool(
+                    "set_item_state",
+                    "Mark an item done, or open again.",
+                    obj(json!({ "slug": slug, "state": state }), &["slug", "state"]),
+                ),
+                tool("list_sources", "Sources, with whether their plugin is ready and their last sync error.", obj(json!({}), &[])),
+                tool(
+                    "list_plugins",
+                    "Installed plugins of one kind: whether each is enabled and the config keys it takes.",
+                    obj(json!({ "kind": kind }), &["kind"]),
+                ),
+                tool(
+                    "create_source",
+                    "Make a source from an enabled source plugin; it syncs right away. Config keys come from list_plugins.",
+                    obj(
+                        json!({ "name": name, "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
+                        &["name", "plugin"],
+                    ),
+                ),
+                tool(
+                    "update_source",
+                    "Change some of a source's settings. Keys not named keep their values; the result is checked against the plugin.",
+                    obj(json!({ "name": { "type": "string" }, "config": string_map("Settings to change.") }), &["name", "config"]),
+                ),
+                tool(
+                    "set_source_paused",
+                    "Pause a source (it stops syncing; its items stay) or resume it.",
+                    obj(json!({ "name": { "type": "string" }, "paused": { "type": "boolean" } }), &["name", "paused"]),
+                ),
+                tool(
+                    "delete_source",
+                    "Delete a source. Its items stay in the queue.",
+                    obj(json!({ "name": { "type": "string" } }), &["name"]),
+                ),
+                tool("list_workspaces", "Workspaces and their plugin instances, with status and errors.", obj(json!({}), &[])),
+                tool("create_workspace", "Make an empty workspace.", obj(json!({ "name": name }), &["name"])),
+                tool(
+                    "add_workspace_plugin",
+                    "Add an enabled workspace plugin to a workspace (a git clone, for example). Returns once it is recorded; \
+                     the plugin's setup runs in the background, so check list_workspaces for `ready` or `error`.",
+                    obj(
+                        json!({
+                            "workspace": { "type": "string" },
+                            "name": name,
+                            "plugin": { "type": "string" },
+                            "config": string_map("Settings, key to value. Keys come from list_plugins."),
+                        }),
+                        &["workspace", "name", "plugin"],
+                    ),
+                ),
+            ]
+        }
+    }
+}
+
+// ---- Running tools (in the app) ------------------------------------------
+
+fn str_arg(args: &Value, key: &str) -> Result<String, String> {
+    args.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("`{key}` is required"))
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// A string-to-string object; numbers and booleans are taken as their text.
+fn map_arg(args: &Value, key: &str) -> Result<BTreeMap<String, String>, String> {
+    let Some(v) = args.get(key).filter(|v| !v.is_null()) else { return Ok(BTreeMap::new()) };
+    let o = v.as_object().ok_or_else(|| format!("`{key}` must be an object"))?;
+    o.iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => Ok((k.clone(), s.clone())),
+            Value::Number(_) | Value::Bool(_) => Ok((k.clone(), v.to_string())),
+            _ => Err(format!("`{key}.{k}` must be a string")),
+        })
+        .collect()
+}
+
+fn list_arg(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let Some(v) = args.get(key).filter(|v| !v.is_null()) else { return Ok(vec![]) };
+    let a = v.as_array().ok_or_else(|| format!("`{key}` must be a list"))?;
+    a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("`{key}` must hold strings"))).collect()
+}
+
+fn state_arg(args: &Value) -> Result<bool, String> {
+    match str_arg(args, "state")?.as_str() {
+        "done" => Ok(true),
+        "open" => Ok(false),
+        s => Err(format!("state must be `open` or `done`, not `{s}`")),
+    }
+}
+
+/// An item without its payload, for lists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemSummary {
+    slug: String,
+    title: String,
+    source: String,
+    state: ItemState,
+    updated_at: String,
+    tags: Tags,
+    workspace: Option<String>,
+}
+
+impl From<&ItemRecord> for ItemSummary {
+    fn from(r: &ItemRecord) -> Self {
+        ItemSummary {
+            slug: r.slug.clone(),
+            title: r.title.clone(),
+            source: r.source.clone(),
+            state: r.state,
+            updated_at: r.updated_at.clone(),
+            tags: r.effective_tags(),
+            workspace: r.workspace.as_ref().map(|b| b.name.clone()),
+        }
+    }
+}
+
+fn to_value<T: Serialize>(v: T) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+fn get_item(inner: &Inner, slug: &str) -> Result<Value, String> {
+    check_slug(slug)?;
+    let r = inner.store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    to_value(r)
+}
+
+fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
+    let state = opt_str(args, "state").unwrap_or_else(|| "open".into());
+    let want: Option<ItemState> = match state.as_str() {
+        "all" => None,
+        s => Some(serde_json::from_value(json!(s)).map_err(|_| format!("unknown state `{s}`"))?),
+    };
+    let source = opt_str(args, "source");
+    let tag = opt_str(args, "tag").map(|t| match t.split_once('=') {
+        Some((k, v)) => (k.to_string(), Some(v.to_string())),
+        None => (t, None),
+    });
+    let items: Vec<ItemSummary> = inner
+        .store
+        .list_items()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|r| want.is_none_or(|s| r.state == s))
+        .filter(|r| source.as_ref().is_none_or(|s| &r.source == s))
+        .filter(|r| {
+            tag.as_ref().is_none_or(|(k, v)| {
+                let t = r.effective_tags();
+                t.get(k).is_some_and(|have| v.as_ref().is_none_or(|v| have == v))
+            })
+        })
+        .map(ItemSummary::from)
+        .collect();
+    to_value(items)
+}
+
+/// Run one tool for `caller`.
+pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Result<Value, String> {
+    if !tools(caller).iter().any(|t| t["name"] == name) {
+        return Err(format!("no tool `{name}` for this session"));
+    }
+    let args = if args.is_null() { &json!({}) } else { args };
+    // An item session's tools act on its own item; the Docket session names one.
+    let slug = || match caller {
+        Caller::Item(s) => Ok(s.clone()),
+        Caller::Docket => str_arg(args, "slug"),
+    };
+    match name {
+        "get_item" => get_item(inner, &slug()?),
+        "list_items" => list_items(inner, args),
+        "tag_item" => {
+            let r = inner.patch_user_tags(&slug()?, &map_arg(args, "set")?, &list_arg(args, "remove")?)?;
+            to_value(ItemSummary::from(&r))
+        }
+        "set_item_state" => {
+            let r = inner.set_done(&slug()?, state_arg(args)?)?;
+            to_value(ItemSummary::from(&r))
+        }
+        "list_sources" => to_value(inner.source_infos()?),
+        "list_plugins" => {
+            let kind: PluginKind = serde_json::from_value(json!(str_arg(args, "kind")?)).map_err(|_| "kind must be `source` or `workspace`")?;
+            to_value(inner.plugin_infos(kind)?)
+        }
+        "create_source" => to_value(inner.create_source(&str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?),
+        "update_source" => to_value(inner.update_source_config(&str_arg(args, "name")?, &map_arg(args, "config")?)?),
+        "set_source_paused" => {
+            let paused = args.get("paused").and_then(Value::as_bool).ok_or("`paused` is required")?;
+            to_value(inner.set_source_paused(&str_arg(args, "name")?, paused)?)
+        }
+        "delete_source" => {
+            let n = str_arg(args, "name")?;
+            inner.delete_source(&n)?;
+            Ok(json!({ "deleted": n }))
+        }
+        "list_workspaces" => to_value(inner.store.list_workspaces().map_err(|e| e.to_string())?),
+        "create_workspace" => to_value(crate::workspace::create(&inner.store, &str_arg(args, "name")?).map_err(|e| e.to_string())?),
+        "add_workspace_plugin" => {
+            let (ws, n) = (str_arg(args, "workspace")?, str_arg(args, "name")?);
+            inner.add_workspace_plugin(&ws, &n, &str_arg(args, "plugin")?, map_arg(args, "config")?)?;
+            Ok(json!({ "workspace": ws, "name": n, "status": "creating" }))
+        }
+        _ => Err(format!("no tool `{name}`")),
+    }
+}
+
+// ---- The socket (app side) ------------------------------------------------
+
+/// One line from the shim to the app.
+#[derive(Serialize, Deserialize)]
+struct Request {
+    caller: String,
+    tool: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+/// One line back.
+#[derive(Serialize, Deserialize)]
+struct Response {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn answer(inner: &Arc<Inner>, line: &str) -> Response {
+    let res = serde_json::from_str::<Request>(line)
+        .map_err(|e| format!("bad request: {e}"))
+        .and_then(|r| Caller::parse(&r.caller).map(|c| (c, r)))
+        .and_then(|(c, r)| call(inner, &c, &r.tool, &r.arguments));
+    match res {
+        Ok(v) => Response { result: Some(v), error: None },
+        Err(e) => Response { result: None, error: Some(e) },
+    }
+}
+
+fn serve_conn(inner: Arc<Inner>, stream: UnixStream) {
+    let Ok(mut out) = stream.try_clone() else { return };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { return };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let r = answer(&inner, &line);
+        let mut bytes = serde_json::to_vec(&r).expect("serializable");
+        bytes.push(b'\n');
+        if out.write_all(&bytes).is_err() {
+            return;
+        }
+    }
+}
+
+/// Listen on [`socket_path`] in the background. Refuses to take the socket over from another
+/// running Docket on the same root.
+pub fn serve(inner: Arc<Inner>) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = socket_path(&inner.store);
+    let dir = path.parent().expect("socket has a folder");
+    if dir.starts_with(&inner.store.root) {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if UnixStream::connect(&path).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("another Docket is serving {}", path.display())));
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { continue };
+            let inner = inner.clone();
+            std::thread::spawn(move || serve_conn(inner, conn));
+        }
+    });
+    Ok(path)
+}
+
+// ---- Session config ---------------------------------------------------------
+
+/// The `--mcp-config` file for a session: the shim, run from this binary.
+pub fn config(exe: &Path, socket: &Path, caller: &Caller) -> Value {
+    json!({
+        "mcpServers": {
+            SERVER: {
+                "type": "stdio",
+                "command": exe,
+                "args": ["mcp", "--socket", socket, "--as", caller.id()],
+            }
+        }
+    })
+}
+
+/// Write [`config`] to `path` for this running binary.
+pub fn write_config(store: &Store, path: &Path, caller: &Caller) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let v = config(&exe, &socket_path(store), caller);
+    crate::store::write_atomic(path, &serde_json::to_vec_pretty(&v).expect("serializable"))
+}
+
+/// Permission rules a session's settings need: every Docket tool runs without asking, except
+/// deleting a source (Claude Code asks, in the app or on the phone through Remote Control).
+pub fn allow_rules() -> Vec<String> {
+    vec![format!("mcp__{SERVER}")]
+}
+pub fn ask_rules() -> Vec<String> {
+    vec![format!("mcp__{SERVER}__delete_source")]
+}
+
+// ---- The shim (in the Claude session) -------------------------------------
+
+/// Pass one tool call to the app.
+fn forward(socket: &Path, caller: &Caller, tool: &str, args: &Value) -> Result<Value, String> {
+    let mut s = UnixStream::connect(socket).map_err(|_| NOT_RUNNING.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(120))).ok();
+    let req = Request { caller: caller.id(), tool: tool.into(), arguments: args.clone() };
+    let mut bytes = serde_json::to_vec(&req).expect("serializable");
+    bytes.push(b'\n');
+    s.write_all(&bytes).map_err(|_| NOT_RUNNING.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| format!("no answer from Docket: {e}"))?;
+    if line.is_empty() {
+        return Err("Docket closed the connection without answering (did it just quit?)".into());
+    }
+    let r: Response = serde_json::from_str(&line).map_err(|e| format!("bad answer from Docket: {e}"))?;
+    match (r.result, r.error) {
+        (_, Some(e)) => Err(e),
+        (Some(v), None) => Ok(v),
+        (None, None) => Ok(Value::Null),
+    }
+}
+
+fn rpc_ok(id: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn rpc_err(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// Answer one MCP message; `None` for notifications. `forward` runs a tool call.
+pub fn handle(caller: &Caller, msg: &Value, forward: &dyn Fn(&str, &Value) -> Result<Value, String>) -> Option<Value> {
+    let id = msg.get("id")?.clone();
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    Some(match method {
+        "initialize" => {
+            // Tools work the same in every protocol version so far: take the client's.
+            let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
+            rpc_ok(
+                &id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": caller.instructions(),
+                }),
+            )
+        }
+        "ping" => rpc_ok(&id, json!({})),
+        "tools/list" => rpc_ok(&id, json!({ "tools": tools(caller) })),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Some(rpc_err(&id, -32602, "tools/call needs a `name`"));
+            };
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let (text, is_error) = match forward(name, &args) {
+                Ok(v) => (serde_json::to_string_pretty(&v).expect("serializable"), false),
+                Err(e) => (e, true),
+            };
+            rpc_ok(&id, json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
+        }
+        _ => rpc_err(&id, -32601, &format!("unknown method `{method}`")),
+    })
+}
+
+/// `docket mcp --socket <path> --as <caller>`: MCP over stdin and stdout. Returns the exit code.
+pub fn shim_main(args: &[String]) -> i32 {
+    let mut socket = None;
+    let mut caller = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--socket" => socket = it.next().map(PathBuf::from),
+            "--as" => caller = it.next().map(|c| Caller::parse(c)),
+            _ => {}
+        }
+    }
+    let (Some(socket), Some(Ok(caller))) = (socket, caller) else {
+        eprintln!("usage: docket mcp --socket <path> --as docket|item:<slug>");
+        return 2;
+    };
+    let stdout = io::stdout();
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let out = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => handle(&caller, &msg, &|t, a| forward(&socket, &caller, t, a)),
+            Err(e) => Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
+        };
+        if let Some(out) = out {
+            let mut o = stdout.lock();
+            let _ = serde_json::to_writer(&mut o, &out);
+            let _ = o.write_all(b"\n");
+            let _ = o.flush();
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::Tools;
+    use crate::workspace::tests::sample_item;
+
+    fn setup() -> (tempfile::TempDir, Arc<Inner>) {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        // A source plugin that never needs to run: these tests only make and change sources.
+        let dir = store.source_plugin_dir("fake");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"apiVersion":1,"id":"fake","name":"Fake","exec":"./missing","intervalSeconds":300,
+                "config":[{"key":"repo","label":"Repository"},
+                          {"key":"kind","label":"Kind","type":"choices","default":"pr","options":[{"value":"pr","label":"PR"},{"value":"issue","label":"Issue"}]}]}"#,
+        )
+        .unwrap();
+        for slug in ["manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb"] {
+            store.write_item(&sample_item(slug)).unwrap();
+        }
+        (t, Arc::new(Inner::new(store, Tools::current())))
+    }
+
+    fn names(c: &Caller) -> Vec<String> {
+        tools(c).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn callers_parse_and_round_trip() {
+        assert_eq!(Caller::parse("docket").unwrap(), Caller::Docket);
+        let c = Caller::parse("item:github-prs-0123456789ab").unwrap();
+        assert_eq!(c, Caller::Item("github-prs-0123456789ab".into()));
+        assert_eq!(Caller::parse(&c.id()).unwrap(), c);
+        for bad in ["", "item:", "item:../x", "settings", "docket:x"] {
+            assert!(Caller::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn item_sessions_only_get_their_own_item() {
+        let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
+        assert_eq!(item, ["get_item", "tag_item", "set_item_state"]);
+        for t in tools(&Caller::Item("x".into())) {
+            assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
+        }
+        let docket = names(&Caller::Docket);
+        assert!(docket.contains(&"create_source".to_string()) && docket.contains(&"add_workspace_plugin".to_string()));
+    }
+
+    #[test]
+    fn item_tools_act_on_the_callers_item() {
+        let (_t, inner) = setup();
+        let me = Caller::Item("manual-aaaaaaaaaaaa".into());
+        // A slug argument is ignored: the caller's item is the only one it can reach.
+        let args = json!({ "slug": "manual-bbbbbbbbbbbb", "set": { "jira": "X-1" }, "remove": ["pr"] });
+        let r = call(&inner, &me, "tag_item", &args).unwrap();
+        assert_eq!(r["slug"], "manual-aaaaaaaaaaaa");
+        let a = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
+        assert_eq!(a.user_tags, Tags::from([("jira".into(), "X-1".into())]));
+        assert_eq!(inner.store.read_item("manual-bbbbbbbbbbbb").unwrap().unwrap().user_tags["pr"], "7");
+
+        call(&inner, &me, "set_item_state", &json!({ "state": "done" })).unwrap();
+        assert_eq!(inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap().state, ItemState::Done);
+        assert!(call(&inner, &me, "set_item_state", &json!({ "state": "closed_at_source" })).is_err());
+        assert!(call(&inner, &me, "create_source", &json!({ "name": "x", "plugin": "fake" })).unwrap_err().contains("no tool"));
+    }
+
+    #[test]
+    fn concurrent_tagging_keeps_every_tag() {
+        let (_t, inner) = setup();
+        let threads: Vec<_> = (0..4)
+            .map(|n| {
+                let inner = inner.clone();
+                std::thread::spawn(move || {
+                    let me = Caller::Item("manual-aaaaaaaaaaaa".into());
+                    for i in 0..25 {
+                        call(&inner, &me, "tag_item", &json!({ "set": { format!("t{n}-{i}"): "x" } })).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let r = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
+        assert_eq!(r.user_tags.len(), 1 + 100, "lost updates: {:?}", r.user_tags.keys());
+    }
+
+    #[test]
+    fn list_items_filters() {
+        let (_t, inner) = setup();
+        inner.set_done("manual-bbbbbbbbbbbb", true).unwrap();
+        let open = call(&inner, &Caller::Docket, "list_items", &json!({})).unwrap();
+        assert_eq!(open.as_array().unwrap().len(), 1);
+        assert!(open[0].get("payload").is_none());
+        let all = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "tag": "pr=7" })).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        let none = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "tag": "pr=8" })).unwrap();
+        assert!(none.as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sources_are_checked_against_their_plugin() {
+        let (_t, inner) = setup();
+        let d = Caller::Docket;
+        let make = json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
+        assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("not enabled"));
+        inner.store.enable(PluginKind::Source, "fake").unwrap();
+        let r = call(&inner, &d, "create_source", &make).unwrap();
+        assert_eq!(r["config"]["kind"], "pr", "defaults filled in");
+        assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("already exists"));
+
+        let bad = call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "nope" } }));
+        assert!(bad.unwrap_err().contains("nope"));
+        assert_eq!(inner.store.read_source("prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
+        call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "issue" } })).unwrap();
+        let s = inner.store.read_source("prs").unwrap().unwrap();
+        assert_eq!((s.config["repo"].as_str(), s.config["kind"].as_str()), ("o/n", "issue"));
+
+        call(&inner, &d, "set_source_paused", &json!({ "name": "prs", "paused": true })).unwrap();
+        assert!(inner.store.read_source("prs").unwrap().unwrap().paused);
+        call(&inner, &d, "delete_source", &json!({ "name": "prs" })).unwrap();
+        assert!(inner.store.read_source("prs").unwrap().is_none());
+    }
+
+    #[test]
+    fn protocol() {
+        let me = Caller::Item("manual-aaaaaaaaaaaa".into());
+        let fwd = |t: &str, a: &Value| -> Result<Value, String> {
+            if t == "boom" { Err("nope".into()) } else { Ok(json!({ "tool": t, "args": a })) }
+        };
+        let init = handle(&me, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }), &fwd).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+        assert!(init["result"]["capabilities"]["tools"].is_object());
+        assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
+        let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
+        assert_eq!(ok["result"]["isError"], false);
+        assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));
+        let bad = handle(&me, &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "boom" } }), &fwd).unwrap();
+        assert_eq!((bad["result"]["isError"].clone(), bad["result"]["content"][0]["text"].clone()), (json!(true), json!("nope")));
+        let unknown = handle(&me, &json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" }), &fwd).unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn over_the_socket() {
+        let (_t, inner) = setup();
+        let socket = socket_path(&inner.store);
+        let me = Caller::Item("manual-aaaaaaaaaaaa".into());
+        assert_eq!(forward(&socket, &me, "get_item", &json!({})).unwrap_err(), NOT_RUNNING);
+
+        assert_eq!(serve(inner.clone()).unwrap(), socket);
+        assert!(serve(inner.clone()).is_err(), "a second server must not steal the socket");
+        let r = forward(&socket, &me, "tag_item", &json!({ "set": { "jira": "X-2" } })).unwrap();
+        assert_eq!(r["tags"]["jira"], "X-2");
+        assert!(forward(&socket, &me, "delete_source", &json!({ "name": "x" })).unwrap_err().contains("no tool"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn long_roots_get_a_short_socket() {
+        let short = Store::new("/tmp/dk");
+        assert_eq!(socket_path(&short), PathBuf::from("/tmp/dk/run/mcp.sock"));
+        let long = Store::new(format!("/Users/someone/{}/.docket-dev", "deep/".repeat(20)));
+        let p = socket_path(&long);
+        assert!(p.as_os_str().len() < 104 && p.to_string_lossy().ends_with(".sock"), "{}", p.display());
+        assert_eq!(p, socket_path(&long), "stable, so session configs stay valid");
+    }
+
+    /// Live: the real `claude` CLI starts the shim (the built `docket` binary) from an
+    /// `--mcp-config` and tags an item through it. Needs `cargo build` first and spends a few
+    /// tokens. Run with `cargo test --lib -- --ignored live_claude`.
+    #[test]
+    #[ignore]
+    fn live_claude_uses_the_tools() {
+        let (_t, inner) = setup();
+        serve(inner.clone()).unwrap();
+        let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/docket");
+        assert!(exe.exists(), "run `cargo build` first");
+        let cfg = inner.store.root.join("mcp.json");
+        let me = Caller::Item("manual-aaaaaaaaaaaa".into());
+        std::fs::write(&cfg, serde_json::to_vec(&config(&exe, &socket_path(&inner.store), &me)).unwrap()).unwrap();
+        let out = std::process::Command::new("claude")
+            .current_dir(&inner.store.root)
+            .args(["-p", "Use the docket tag_item tool to set the tag reviewed=yes on this item, then reply DONE."])
+            .args(["--mcp-config", cfg.to_str().unwrap(), "--strict-mcp-config", "--allowedTools", "mcp__docket"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        let r = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
+        assert_eq!(r.user_tags.get("reviewed").map(String::as_str), Some("yes"), "claude said: {text}");
+    }
+
+    #[test]
+    fn config_runs_the_shim() {
+        let v = config(Path::new("/A/docket"), Path::new("/r/run/mcp.sock"), &Caller::Docket);
+        let s = &v["mcpServers"]["docket"];
+        assert_eq!(s["command"], "/A/docket");
+        assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "docket"]));
+    }
+}
