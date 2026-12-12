@@ -428,7 +428,7 @@ fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, it
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::store::ItemState;
+    use crate::store::{SourceState, Status};
     use std::os::unix::fs::PermissionsExt;
 
     /// A fake plugin `fake` whose `prepare` prints `ctl/prepare.out` if present, else makes
@@ -485,7 +485,8 @@ esac
             tags: [("repo".to_string(), "o/n".to_string())].into(),
             user_tags: [("pr".to_string(), "7".to_string())].into(),
             payload: serde_json::Value::Null,
-            state: ItemState::Open,
+            status: Status::Triage,
+            source_state: SourceState::Open,
             session: None,
             docket: None,
         }

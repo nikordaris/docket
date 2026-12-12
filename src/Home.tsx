@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type Docket, type Item, type Page, type SourceInfo } from "./lib/api";
+import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type SourceInfo } from "./lib/api";
 import { docketDot, sourceDot } from "./Sidebar";
 
 /** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it with
@@ -20,10 +20,10 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
 
   const count = (f: (i: Item) => boolean) => items.filter(f).length;
   const stats: [string, number][] = [
-    ["open", count((i) => i.state === "open")],
+    ...STATUSES.map((s): [string, number] => [STATUS_LABEL[s].toLowerCase(), count((i) => i.status === s)]),
     ["with a session", count((i) => !!i.session)],
-    ["closed at source", count((i) => i.state === "closed_at_source")],
-    ["done", count((i) => i.state === "done")],
+    // The source closed these but you haven't settled them yet.
+    ["closed at source", count((i) => i.sourceState === "closed" && isActive(i.status))],
   ];
 
   return (
@@ -49,7 +49,8 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
               {d.name}
               <span className="muted">
                 {" "}
-                · {count((i) => i.docket?.name === d.name && i.state === "open")} open ·{" "}
+                · {count((i) => i.docket?.name === d.name && i.status === "triage")} to triage ·{" "}
+                {count((i) => i.docket?.name === d.name && isActive(i.status))} active ·{" "}
                 {d.plugins.map((p) => p.name).join(", ") || "no workspace plugins"}
               </span>
             </h3>

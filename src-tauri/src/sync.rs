@@ -1,6 +1,6 @@
 //! One sync pass of a source: list, render what changed, check what went missing.
 use crate::source::{self, CheckState, Limits, SourceError, SourceItem};
-use crate::store::{ItemRecord, ItemState, Store, DocketBinding, write_atomic};
+use crate::store::{ItemRecord, SourceState, Status, Store, DocketBinding, write_atomic};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 pub struct SyncReport {
     pub added: usize,
     pub updated: usize,
+    /// Items the source reported closed this time. Their Docket status is left alone.
     pub closed: usize,
     /// Per-item failures (render or check). The item is left as it was.
     pub errors: Vec<String>,
@@ -41,7 +42,8 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         seen.insert(slug.clone());
         let needs_render = match existing {
             None => true,
-            Some(e) => e.updated_at != item.updated_at || e.state != ItemState::Open,
+            // Listed again after the source closed it: it's open there again.
+            Some(e) => e.updated_at != item.updated_at || e.source_state != SourceState::Open,
         };
         if !needs_render {
             continue;
@@ -67,8 +69,9 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         }
     }
 
+    // Ask the source about items it no longer lists. Done and declined items aren't worth a call.
     for rec in mine.values() {
-        if rec.state != ItemState::Open || seen.contains(&rec.slug) {
+        if rec.source_state != SourceState::Open || rec.status.is_closed() || seen.contains(&rec.slug) {
             continue;
         }
         let input = serde_json::to_vec(&as_source_item(rec)).expect("serializable");
@@ -76,12 +79,13 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         match state {
             Ok(CheckState::Open) => {}
             Ok(CheckState::Closed) => {
+                // Only the source state changes; the user decides what that means for the item.
                 let closed = store.update_item(&rec.slug, |now| {
                     let mut r = now?;
-                    if r.state != ItemState::Open {
+                    if r.source_state != SourceState::Open {
                         return None;
                     }
-                    r.state = if r.session.is_some() { ItemState::ClosedAtSource } else { ItemState::Done };
+                    r.source_state = SourceState::Closed;
                     Some(r)
                 })?;
                 if closed.is_some() {
@@ -110,7 +114,8 @@ fn merge(store: &Store, existing: Option<&ItemRecord>, ws: &str, source: &str, s
         tags: item.tags.clone(),
         user_tags: existing.map(|e| e.user_tags.clone()).unwrap_or_default(),
         payload: item.payload.clone(),
-        state: ItemState::Open,
+        status: existing.map(|e| e.status).unwrap_or(Status::Triage),
+        source_state: SourceState::Open,
         session: existing.and_then(|e| e.session.clone()),
         docket: Some(binding),
     }
@@ -266,33 +271,67 @@ esac
         let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(r.closed, 0);
         let b = s.read_item(&source::item_slug(WS, "fake", "b")).unwrap().unwrap();
-        assert_eq!(b.state, ItemState::Open);
+        assert_eq!(b.source_state, SourceState::Open);
     }
 
     #[test]
-    fn closed_with_session() {
+    fn new_items_start_in_triage() {
+        let (_t, s) = setup();
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let a = s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().unwrap();
+        assert_eq!((a.status, a.source_state), (Status::Triage, SourceState::Open));
+    }
+
+    #[test]
+    fn closing_at_the_source_leaves_the_docket_status_to_the_user() {
         let (_t, s) = setup();
         sync_with(&s, WS, "fake", quick()).unwrap();
         let slug = source::item_slug(WS, "fake", "b");
-        let mut b = s.read_item(&slug).unwrap().unwrap();
-        b.session = Some("dk-x".into());
-        s.write_item(&b).unwrap();
-        ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
-        ctl(&s, "check.out", r#"{"state":"closed"}"#);
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        assert_eq!(s.read_item(&slug).unwrap().unwrap().state, ItemState::ClosedAtSource);
-    }
-
-    #[test]
-    fn closed_without_session() {
-        let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        s.update_item(&slug, |r| Some(ItemRecord { status: Status::Todo, ..r? })).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
         let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!(r.closed, 1);
-        let b = s.read_item(&source::item_slug(WS, "fake", "b")).unwrap().unwrap();
-        assert_eq!(b.state, ItemState::Done);
+        let b = s.read_item(&slug).unwrap().unwrap();
+        assert_eq!((b.status, b.source_state), (Status::Todo, SourceState::Closed));
+        // Not asked again, and not counted again.
+        assert_eq!(sync_with(&s, WS, "fake", quick()).unwrap().closed, 0);
+        // Listed again: open at the source again; status still untouched.
+        ctl(&s, "list.out", &list_json(&[("a", "2026-01-01"), ("b", "2026-01-02")]));
+        assert_eq!(sync_with(&s, WS, "fake", quick()).unwrap().updated, 1);
+        let b = s.read_item(&slug).unwrap().unwrap();
+        assert_eq!((b.status, b.source_state), (Status::Todo, SourceState::Open));
+    }
+
+    #[test]
+    fn done_and_declined_items_are_not_checked() {
+        let (_t, s) = setup();
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        for (id, st) in [("a", Status::Done), ("b", Status::Declined)] {
+            s.update_item(&source::item_slug(WS, "fake", id), |r| Some(ItemRecord { status: st, ..r? })).unwrap();
+        }
+        ctl(&s, "list.out", &list_json(&[]));
+        ctl(&s, "check.out", "not json: check must not run");
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        assert!(r.errors.is_empty() && r.closed == 0, "{r:?}");
+    }
+
+    #[test]
+    fn the_docket_index_follows_every_change() {
+        let (_t, s) = setup();
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let idx = s.read_index(WS).unwrap();
+        assert_eq!(idx.docket, WS);
+        assert_eq!(idx.items.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "newest first");
+        let a = source::item_slug(WS, "fake", "a");
+        assert_eq!(idx.items[1].dir, s.docket_item_dir(WS, &a));
+        s.update_item(&a, |r| Some(ItemRecord { status: Status::InProgress, ..r? })).unwrap();
+        let e = s.read_index(WS).unwrap().items.into_iter().find(|e| e.slug == a).unwrap();
+        assert_eq!((e.status, e.tags.get("k").map(String::as_str)), (Status::InProgress, Some("v")));
+        // A lost or stale index is rebuilt on start.
+        fs::remove_file(s.index_path(WS)).unwrap();
+        s.init().unwrap();
+        assert_eq!(s.read_index(WS).unwrap().items.len(), 2);
     }
 
     #[test]
@@ -364,8 +403,9 @@ esac
         ctl(&s, "list.out", &list_json(&[("b", "2026-01-02")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
         sync_with(&s, WS, "fake", quick()).unwrap();
-        assert_eq!(s.read_item(&mine).unwrap().unwrap().state, ItemState::Done);
-        assert_eq!(s.read_item(&theirs).unwrap().unwrap().state, ItemState::Open);
+        assert_eq!(s.read_item(&mine).unwrap().unwrap().source_state, SourceState::Closed);
+        assert_eq!(s.read_item(&theirs).unwrap().unwrap().source_state, SourceState::Open);
+        assert_eq!(s.read_index("other").unwrap().items.len(), 2, "each docket indexes its own copy");
     }
 
     #[test]
@@ -504,4 +544,27 @@ esac
         assert_ne!(source::item_slug("a", "b-c", "x"), source::item_slug("a-b", "c", "x"));
         assert_eq!(source::item_slug("w", "x", "y").len(), "x-".len() + 12);
     }
+    #[test]
+    fn old_records_get_a_status() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        s.init().unwrap();
+        let base = r#""source":"s","id":"x","title":"T","updatedAt":"1""#;
+        for (slug, extra, want) in [
+            ("a-000000000001", r#""state":"open""#, (crate::store::Status::Triage, SourceState::Open)),
+            ("a-000000000002", r#""state":"open","session":"dk-2""#, (crate::store::Status::InProgress, SourceState::Open)),
+            ("a-000000000003", r#""state":"closed_at_source","session":"dk-3""#, (crate::store::Status::InProgress, SourceState::Closed)),
+            ("a-000000000004", r#""state":"done""#, (crate::store::Status::Done, SourceState::Open)),
+        ] {
+            std::fs::create_dir_all(s.item_dir(slug)).unwrap();
+            std::fs::write(s.item_dir(slug).join("item.json"), format!(r#"{{"slug":"{slug}",{base},{extra}}}"#)).unwrap();
+            let i = s.read_item(slug).unwrap().unwrap();
+            assert_eq!((i.status, i.source_state), want, "{slug}");
+            // Written back in the new form.
+            s.update_item(slug, |r| r).unwrap();
+            let raw = std::fs::read_to_string(s.item_dir(slug).join("item.json")).unwrap();
+            assert!(raw.contains("\"status\"") && !raw.contains("\"state\""), "{raw}");
+        }
+    }
+
 }

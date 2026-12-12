@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, effectiveTags, type Item, type Tags } from "./lib/api";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Item, type Status, type Tags } from "./lib/api";
 
 /** Current-docket values besides a docket's name: every docket merged, or old items in no docket. */
 export const ALL_DOCKETS = "";
 export const NO_DOCKET = "\u0000none";
+/** Status filter values: active (triage, todo, in progress), everything, or one status. */
+const ACTIVE = "";
+const EVERY = "all";
 
 function parseTags(s: string): Tags {
   const out: Tags = {};
@@ -64,7 +67,7 @@ export function Queue({
   // A source filter from another docket would hide everything.
   useEffect(() => setSource(""), [docket]);
   const [tag, setTag] = useState("");
-  const [showDone, setShowDone] = useState(false);
+  const [statusPick, setStatusPick] = useState<string>(ACTIVE);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
@@ -72,11 +75,12 @@ export function Queue({
   const visible = useMemo(() => {
     const q = tag.trim().toLowerCase();
     return inDocket
-      .filter((i) => showDone || i.state !== "done")
+      .filter((i) => (statusPick === ACTIVE ? isActive(i.status) : statusPick === EVERY || i.status === statusPick))
       .filter((i) => !source || i.source === source)
       .filter((i) => !q || Object.entries(effectiveTags(i)).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [inDocket, source, tag, showDone]);
+  }, [inDocket, source, tag, statusPick]);
+  const count = (s: Status) => inDocket.filter((i) => i.status === s).length;
 
   return (
     <aside className="queue">
@@ -105,13 +109,20 @@ export function Queue({
           ))}
         </select>
         <input placeholder="Filter tags (repo=, jira…)" value={tag} onChange={(e) => setTag(e.target.value)} />
-        <label className="toggle">
-          <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Show done
-        </label>
+        <select value={statusPick} onChange={(e) => setStatusPick(e.target.value)} aria-label="Filter by status">
+          <option value={ACTIVE}>Active (triage, todo, in progress)</option>
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {STATUS_LABEL[s]}
+              {s === "declined" ? " (archive)" : ""} · {count(s)}
+            </option>
+          ))}
+          <option value={EVERY}>Everything</option>
+        </select>
       </div>
       <ul>
         {visible.map((i) => (
-          <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.state}`} onClick={() => onSelect(i.slug)}>
+          <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
             <div className="row1">
               <span className="title">{i.title}</span>
               <span className="when">{ago(i.updatedAt)}</span>
@@ -119,8 +130,12 @@ export function Queue({
             <div className="row2">
               {docket === ALL_DOCKETS && <span className="ws">{i.docket?.name ?? "no docket"} ·</span>}
               <span className="src">{i.source}</span>
-              {i.state === "closed_at_source" && <span className="badge">closed at source</span>}
-              {i.state === "done" && <span className="badge">done</span>}
+              <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
+              {i.sourceState === "closed" && (
+                <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
+                  closed at source
+                </span>
+              )}
               {i.session && <span className="badge live">session</span>}
             </div>
             {i.slug === selected && (
@@ -152,9 +167,18 @@ export function Queue({
                     >
                       edit tags
                     </button>
-                    <button className="link" onClick={() => api.setDone(i.slug, i.state !== "done")}>
-                      {i.state === "done" ? "reopen" : "mark done"}
-                    </button>
+                    <select
+                      className="status-pick"
+                      value={i.status}
+                      aria-label="Status"
+                      onChange={(e) => api.setStatus(i.slug, e.target.value as Status)}
+                    >
+                      {STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {STATUS_LABEL[s]}
+                        </option>
+                      ))}
+                    </select>
                   </>
                 )}
               </div>

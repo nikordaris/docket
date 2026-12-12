@@ -75,7 +75,9 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 - Exit 0 means success. Any other exit shows stderr in Docket and changes nothing.
 - Each call has a 60-second limit and a 5 MB output limit. Cut long documents yourself, with a note.
 - `render` runs when an item is new or its `updatedAt` changes.
-- `check` runs for open items that are missing from `list`. Being missing never closes an item by itself.
+- `check` runs for items that are missing from `list`, are still open at the source, and that the user hasn't
+  marked done or declined. Being missing never closes an item by itself. `closed` marks the item closed at the
+  source; it doesn't change the item's Docket status, which is the user's call.
 - Sources only read. They never post, edit or delete anything.
 
 ## Enabling

@@ -3,7 +3,7 @@ use crate::pty::Ptys;
 use crate::session::{self, HerdrCli, Session};
 use crate::source;
 use crate::plugin;
-use crate::store::{ItemRecord, ItemState, PluginKind, SourceRecord, Store, Tags, DocketRecord, write_atomic};
+use crate::store::{ItemRecord, PluginKind, SourceRecord, Status, Store, Tags, DocketRecord, write_atomic};
 use crate::sync;
 use crate::tools::Tools;
 use crate::docket;
@@ -246,8 +246,9 @@ impl Inner {
         })
     }
 
-    pub fn set_done(&self, slug: &str, done: bool) -> Result<ItemRecord, String> {
-        self.patch_item(slug, |r| r.state = if done { ItemState::Done } else { ItemState::Open })
+    /// Set Docket's own status for an item (triage, todo, in progress, done, declined).
+    pub fn set_status(&self, slug: &str, status: Status) -> Result<ItemRecord, String> {
+        self.patch_item(slug, |r| r.status = status)
     }
 
     fn patch_item(&self, slug: &str, f: impl FnOnce(&mut ItemRecord)) -> Result<ItemRecord, String> {
@@ -403,9 +404,10 @@ pub fn set_user_tags(state: State<AppState>, slug: String, tags: Tags) -> Result
     state.0.set_user_tags(&slug, tags).map(|_| ())
 }
 
+/// Set Docket's own status for an item (triage, todo, in progress, done, declined).
 #[tauri::command]
-pub fn set_done(state: State<AppState>, slug: String, done: bool) -> Result<(), String> {
-    state.0.set_done(&slug, done).map(|_| ())
+pub fn set_status(state: State<AppState>, slug: String, status: Status) -> Result<(), String> {
+    state.0.set_status(&slug, status).map(|_| ())
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -10,9 +10,60 @@ pub type Tags = BTreeMap<String, String>;
 
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Docket's own status for an item, kept apart from the source's. Sync sets `triage` on a new item
+/// and opening a session sets `in_progress`; everything else is the user's or Claude's call (in the
+/// app or through the MCP tools). Ending a session leaves it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ItemState {
+pub enum Status {
+    /// New from the source; not looked at yet.
+    Triage,
+    /// Accepted: to be worked on.
+    Todo,
+    InProgress,
+    Done,
+    /// Archived without doing it. Kept, so it can be looked at and revived later.
+    Declined,
+}
+
+impl Status {
+    pub const ALL: [Status; 5] = [Status::Triage, Status::Todo, Status::InProgress, Status::Done, Status::Declined];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Triage => "triage",
+            Status::Todo => "todo",
+            Status::InProgress => "in_progress",
+            Status::Done => "done",
+            Status::Declined => "declined",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Status> {
+        let s = s.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        Status::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+
+    /// Done or declined: out of the active queue.
+    pub fn is_closed(self) -> bool {
+        matches!(self, Status::Done | Status::Declined)
+    }
+}
+
+/// What the source last said about the item. Sync sets it; it never changes [`Status`]. When the
+/// source closes an item, Docket shows it and the user decides what to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    #[default]
+    Open,
+    Closed,
+}
+
+/// The item state before Docket had its own status. Only read, to migrate old records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyState {
     Open,
     ClosedAtSource,
     Done,
@@ -20,7 +71,7 @@ pub enum ItemState {
 
 /// One queue record, stored as `items/<slug>/item.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "RawItem")]
 pub struct ItemRecord {
     pub slug: String,
     pub source: String,
@@ -35,7 +86,10 @@ pub struct ItemRecord {
     pub user_tags: Tags,
     #[serde(default)]
     pub payload: serde_json::Value,
-    pub state: ItemState,
+    /// Docket's own status.
+    pub status: Status,
+    /// Whether the source still has the item open.
+    pub source_state: SourceState,
     /// Herdr agent name once a session has been opened for this item.
     #[serde(default)]
     pub session: Option<String>,
@@ -44,6 +98,110 @@ pub struct ItemRecord {
     #[serde(default, alias = "workspace")]
     pub docket: Option<DocketBinding>,
 }
+
+/// `item.json` as stored, old or new. Records from before Docket's own status have `state`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawItem {
+    slug: String,
+    source: String,
+    id: String,
+    title: String,
+    updated_at: String,
+    #[serde(default)]
+    tags: Tags,
+    #[serde(default)]
+    user_tags: Tags,
+    #[serde(default)]
+    payload: serde_json::Value,
+    #[serde(default)]
+    status: Option<Status>,
+    #[serde(default)]
+    source_state: Option<SourceState>,
+    #[serde(default)]
+    state: Option<LegacyState>,
+    #[serde(default)]
+    session: Option<String>,
+    /// Called `workspace` before dockets.
+    #[serde(default, alias = "workspace")]
+    docket: Option<DocketBinding>,
+}
+
+impl From<RawItem> for ItemRecord {
+    fn from(r: RawItem) -> Self {
+        // Old states: an open item with a session was being worked on, else it was never looked at.
+        // Closed at source only happened to items with a session.
+        let (old_status, old_source) = match r.state {
+            Some(LegacyState::Done) => (Status::Done, SourceState::Open),
+            Some(LegacyState::ClosedAtSource) => (Status::InProgress, SourceState::Closed),
+            _ if r.session.is_some() => (Status::InProgress, SourceState::Open),
+            _ => (Status::Triage, SourceState::Open),
+        };
+        ItemRecord {
+            slug: r.slug,
+            source: r.source,
+            id: r.id,
+            title: r.title,
+            updated_at: r.updated_at,
+            tags: r.tags,
+            user_tags: r.user_tags,
+            payload: r.payload,
+            status: r.status.unwrap_or(old_status),
+            source_state: r.source_state.unwrap_or(old_source),
+            session: r.session,
+            docket: r.docket,
+        }
+    }
+}
+
+/// One line of a docket's `items.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocketEntry {
+    pub slug: String,
+    pub title: String,
+    pub status: Status,
+    pub source_state: SourceState,
+    pub source: String,
+    pub id: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    /// The item's folder in the docket: notes, and a copy of `item.json` and `doc.md`.
+    pub dir: PathBuf,
+    /// Source tags overlaid with the user's.
+    #[serde(default)]
+    pub tags: Tags,
+}
+
+/// `dockets/<name>/items.json`: an index of the docket's items, newest first. Docket rewrites
+/// it whenever one of its items changes; it's for reading (by you, Claude or scripts), not editing.
+/// Changes go through the app or its MCP tools.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocketIndex {
+    #[serde(default)]
+    pub docket: String,
+    #[serde(default)]
+    pub items: Vec<DocketEntry>,
+}
+
+impl DocketEntry {
+    pub fn of(item: &ItemRecord, dir: PathBuf) -> Self {
+        DocketEntry {
+            slug: item.slug.clone(),
+            title: item.title.clone(),
+            status: item.status,
+            source_state: item.source_state,
+            source: item.source.clone(),
+            id: item.id.clone(),
+            updated_at: item.updated_at.clone(),
+            session: item.session.clone(),
+            dir,
+            tags: item.effective_tags(),
+        }
+    }
+}
+
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocketBinding {
@@ -75,7 +233,7 @@ pub enum WorkspaceStatus {
 
 /// A docket: a queue of work items and the folder they are worked in, `dockets/<name>/`, with
 /// workspace plugin instances added to it.
-/// Stored as `workspaces/<name>/workspace.json`. The sources that fill its docket are in
+/// Stored as `dockets/<name>/docket.json`. The sources that fill it are in
 /// `sources.json` next to it ([`SourcesFile`]), so editing sources never races with plugin status.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocketRecord {
@@ -221,7 +379,45 @@ impl Store {
         self.move_legacy_workspaces()?;
         self.move_workspaces_to_dockets()?;
         fs::create_dir_all(self.dockets_dir())?;
-        self.move_global_sources()
+        self.move_global_sources()?;
+        self.rebuild_indexes()
+    }
+
+    /// Rewrite every docket's `items.json` from the item records.
+    pub fn rebuild_indexes(&self) -> io::Result<()> {
+        let _g = ITEM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let items = self.list_items()?;
+        for w in self.list_dockets()? {
+            let entries = items
+                .iter()
+                .filter(|i| i.docket.as_ref().is_some_and(|b| b.name == w.name))
+                .map(|i| DocketEntry::of(i, self.docket_item_dir(&w.name, &i.slug)))
+                .collect();
+            self.write_index(&w.name, entries)?;
+        }
+        Ok(())
+    }
+
+    pub fn index_path(&self, ws: &str) -> PathBuf {
+        self.docket_dir(ws).join("items.json")
+    }
+
+    /// Docket `ws`'s `items.json` (empty if missing).
+    pub fn read_index(&self, ws: &str) -> io::Result<DocketIndex> {
+        read_json(&self.index_path(ws))
+    }
+
+    fn write_index(&self, ws: &str, mut items: Vec<DocketEntry>) -> io::Result<()> {
+        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.slug.cmp(&b.slug)));
+        write_json(&self.index_path(ws), &DocketIndex { docket: ws.into(), items })
+    }
+
+    /// Put one item's line in its docket's `items.json`.
+    fn index_upsert(&self, ws: &str, item: &ItemRecord) -> io::Result<()> {
+        let mut items = self.read_index(ws).map(|i| i.items).unwrap_or_default();
+        items.retain(|e| e.slug != item.slug);
+        items.push(DocketEntry::of(item, self.docket_item_dir(ws, &item.slug)));
+        self.write_index(ws, items)
     }
 
     /// Before dockets, the same folders were `workspaces/<name>/` with a `workspace.json`. Move the
@@ -530,9 +726,10 @@ impl Store {
         }
     }
 
-    /// Read-modify-write one item under a process-wide lock (and refresh its copy in its docket), so sync and the UI never lose
-    /// each other's changes. `f` gets the current record (if any) and returns what to store
-    /// (`None` leaves the file alone). Returns what was stored.
+    /// Read-modify-write one item under a process-wide lock, so sync, the UI and Claude sessions (whose
+    /// MCP tool calls run in the app) never lose each other's changes. Also refreshes the item's copy
+    /// in its docket and its line in the docket's `items.json`. `f` gets the current record
+    /// (if any) and returns what to store (`None` leaves the file alone). Returns what was stored.
     pub fn update_item(
         &self,
         slug: &str,
@@ -542,11 +739,12 @@ impl Store {
         let next = f(self.read_item(slug)?);
         if let Some(n) = &next {
             self.write_item(n)?;
-            // Keep the copy in the item's docket in step. A failure here must not lose the
-            // update itself; the next open mirrors again.
+            // Keep the copy and the index in the item's docket in step. A failure here must not
+            // lose the update itself; the next update or start fixes them.
             if let Some(b) = &n.docket {
                 if self.docket_dir(&b.name).is_dir() {
                     let _ = crate::docket::mirror(self, &b.name, n);
+                    let _ = self.index_upsert(&b.name, n);
                 }
             }
         }

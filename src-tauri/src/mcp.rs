@@ -16,7 +16,7 @@
 //! folder), but any of this user's processes could claim any caller, so roles keep honest sessions
 //! on their own work; they are not a security boundary.
 use crate::app::{Inner, check_slug};
-use crate::store::{ItemRecord, ItemState, PluginKind, Store, Tags};
+use crate::store::{ItemRecord, PluginKind, SourceState, Status, Store, Tags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -78,8 +78,8 @@ impl Caller {
                  result right away. They only reach this docket. Read the files freely."
             }
             Caller::Item(_) => {
-                "Tag this work item or mark it done with these tools, not by editing item.json. Edit doc.md and notes \
-                 as files."
+                "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
+                 Edit doc.md and notes as files."
             }
         }
     }
@@ -110,20 +110,25 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
         }
         p
     };
-    let state = json!({ "type": "string", "enum": ["open", "done"] });
+    let status = json!({
+        "type": "string",
+        "enum": Status::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        "description": "Docket's own status: triage (new), todo (accepted), in_progress, done, or declined (archived; \
+                        set another status to revive it). It never changes anything at the source.",
+    });
     match caller {
         Caller::Item(_) => vec![
-            tool("get_item", "This work item's record: title, source, state, tags and docket.", obj(json!({}), &[])),
+            tool(
+                "get_item",
+                "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
+                obj(json!({}), &[]),
+            ),
             tool(
                 "tag_item",
                 "Add, change or remove this item's user tags. Tags not named are left alone.",
                 obj(tag_props(false), &[]),
             ),
-            tool(
-                "set_item_state",
-                "Mark this item done, or open again.",
-                obj(json!({ "state": state }), &["state"]),
-            ),
+            tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
         ],
         Caller::Docket(_) => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
@@ -134,7 +139,12 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     "This docket's items, newest first, without their payloads.",
                     obj(
                         json!({
-                            "state": { "type": "string", "enum": ["open", "done", "closed_at_source", "all"], "description": "Default open." },
+                            "status": {
+                                "type": "string",
+                                "enum": ["active", "all", "triage", "todo", "in_progress", "done", "declined"],
+                                "description": "Default active: triage, todo and in_progress.",
+                            },
+                            "sourceState": { "type": "string", "enum": ["open", "closed"], "description": "Only items the source has open, or has closed." },
                             "source": { "type": "string", "description": "Only items from this source." },
                             "tag": { "type": "string", "description": "Only items with this tag: `name` or `name=value`." },
                         }),
@@ -148,9 +158,10 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     obj(tag_props(true), &["slug"]),
                 ),
                 tool(
-                    "set_item_state",
-                    "Mark an item done, or open again.",
-                    obj(json!({ "slug": slug, "state": state }), &["slug", "state"]),
+                    "set_item_status",
+                    "Set an item's Docket status. Use it to triage new items (todo or declined) and to settle items the \
+                     source has closed.",
+                    obj(json!({ "slug": slug, "status": status }), &["slug", "status"]),
                 ),
                 tool(
                     "list_sources",
@@ -234,12 +245,11 @@ fn list_arg(args: &Value, key: &str) -> Result<Vec<String>, String> {
     a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("`{key}` must hold strings"))).collect()
 }
 
-fn state_arg(args: &Value) -> Result<bool, String> {
-    match str_arg(args, "state")?.as_str() {
-        "done" => Ok(true),
-        "open" => Ok(false),
-        s => Err(format!("state must be `open` or `done`, not `{s}`")),
-    }
+fn status_arg(args: &Value) -> Result<Status, String> {
+    let s = str_arg(args, "status")?;
+    Status::parse(&s).ok_or_else(|| {
+        format!("unknown status `{s}`; use one of {}", Status::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+    })
 }
 
 /// An item without its payload, for lists.
@@ -249,7 +259,8 @@ struct ItemSummary {
     slug: String,
     title: String,
     source: String,
-    state: ItemState,
+    status: Status,
+    source_state: SourceState,
     updated_at: String,
     tags: Tags,
     docket: Option<String>,
@@ -261,7 +272,8 @@ impl From<&ItemRecord> for ItemSummary {
             slug: r.slug.clone(),
             title: r.title.clone(),
             source: r.source.clone(),
-            state: r.state,
+            status: r.status,
+            source_state: r.source_state,
             updated_at: r.updated_at.clone(),
             tags: r.effective_tags(),
             docket: r.docket.as_ref().map(|b| b.name.clone()),
@@ -280,10 +292,14 @@ fn get_item(inner: &Inner, slug: &str) -> Result<Value, String> {
 }
 
 fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String> {
-    let state = opt_str(args, "state").unwrap_or_else(|| "open".into());
-    let want: Option<ItemState> = match state.as_str() {
+    let want: Option<Vec<Status>> = match opt_str(args, "status").as_deref().unwrap_or("active") {
         "all" => None,
-        s => Some(serde_json::from_value(json!(s)).map_err(|_| format!("unknown state `{s}`"))?),
+        "active" => Some(vec![Status::Triage, Status::Todo, Status::InProgress]),
+        s => Some(vec![Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?]),
+    };
+    let source_state: Option<SourceState> = match opt_str(args, "sourceState") {
+        None => None,
+        Some(s) => Some(serde_json::from_value(json!(s)).map_err(|_| format!("sourceState must be `open` or `closed`, not `{s}`"))?),
     };
     let source = opt_str(args, "source");
     let tag = opt_str(args, "tag").map(|t| match t.split_once('=') {
@@ -295,7 +311,8 @@ fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String
         .list_items()
         .map_err(|e| e.to_string())?
         .iter()
-        .filter(|r| want.is_none_or(|s| r.state == s))
+        .filter(|r| want.as_ref().is_none_or(|s| s.contains(&r.status)))
+        .filter(|r| source_state.is_none_or(|s| r.source_state == s))
         .filter(|r| source.as_ref().is_none_or(|s| &r.source == s))
         .filter(|r| in_docket(r, docket))
         .filter(|r| {
@@ -343,8 +360,8 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let r = inner.patch_user_tags(&slug()?, &map_arg(args, "set")?, &list_arg(args, "remove")?)?;
             to_value(ItemSummary::from(&r))
         }
-        "set_item_state" => {
-            let r = inner.set_done(&slug()?, state_arg(args)?)?;
+        "set_item_status" => {
+            let r = inner.set_status(&slug()?, status_arg(args)?)?;
             to_value(ItemSummary::from(&r))
         }
         "list_sources" => {
@@ -637,7 +654,7 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_state"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status"]);
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
         }
@@ -658,9 +675,12 @@ mod tests {
         assert_eq!(a.user_tags, Tags::from([("jira".into(), "X-1".into())]));
         assert_eq!(inner.store.read_item("manual-bbbbbbbbbbbb").unwrap().unwrap().user_tags["pr"], "7");
 
-        call(&inner, &me, "set_item_state", &json!({ "state": "done" })).unwrap();
-        assert_eq!(inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap().state, ItemState::Done);
-        assert!(call(&inner, &me, "set_item_state", &json!({ "state": "closed_at_source" })).is_err());
+        let r = call(&inner, &me, "set_item_status", &json!({ "status": "todo" })).unwrap();
+        assert_eq!((r["status"].as_str(), r["sourceState"].as_str()), (Some("todo"), Some("open")));
+        call(&inner, &me, "set_item_status", &json!({ "status": "declined" })).unwrap();
+        assert_eq!(inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap().status, Status::Declined);
+        assert_eq!(inner.store.read_item("manual-bbbbbbbbbbbb").unwrap().unwrap().status, Status::Triage, "not the other item");
+        assert!(call(&inner, &me, "set_item_status", &json!({ "status": "closed" })).unwrap_err().contains("unknown status"));
         assert!(call(&inner, &me, "create_source", &json!({ "name": "x", "plugin": "fake" })).unwrap_err().contains("no tool"));
     }
 
@@ -689,15 +709,20 @@ mod tests {
     fn list_items_filters() {
         let (_t, inner) = setup();
         let web = Caller::Docket("web".into());
-        inner.set_done("manual-bbbbbbbbbbbb", true).unwrap();
-        let open = call(&inner, &web, "list_items", &json!({})).unwrap();
-        assert_eq!(open.as_array().unwrap().len(), 1);
-        assert!(open[0].get("payload").is_none());
-        assert_eq!((open[0]["slug"].as_str(), open[0]["docket"].as_str()), (Some("manual-aaaaaaaaaaaa"), Some("web")));
-        let all = call(&inner, &web, "list_items", &json!({ "state": "all", "tag": "pr=7" })).unwrap();
+        inner.set_status("manual-bbbbbbbbbbbb", Status::Done).unwrap();
+        let active = call(&inner, &web, "list_items", &json!({})).unwrap();
+        assert_eq!(active.as_array().unwrap().len(), 1, "done is not active");
+        assert!(active[0].get("payload").is_none());
+        assert_eq!((active[0]["slug"].as_str(), active[0]["docket"].as_str()), (Some("manual-aaaaaaaaaaaa"), Some("web")));
+        assert_eq!(active[0]["status"], "triage");
+        let done = call(&inner, &web, "list_items", &json!({ "status": "done" })).unwrap();
+        assert_eq!(done[0]["slug"], "manual-bbbbbbbbbbbb");
+        let all = call(&inner, &web, "list_items", &json!({ "status": "all", "tag": "pr=7" })).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2, "ops's item is not listed");
-        let none = call(&inner, &web, "list_items", &json!({ "state": "all", "tag": "pr=8" })).unwrap();
+        let none = call(&inner, &web, "list_items", &json!({ "status": "all", "tag": "pr=8" })).unwrap();
         assert!(none.as_array().unwrap().is_empty());
+        let closed = call(&inner, &web, "list_items", &json!({ "status": "all", "sourceState": "closed" })).unwrap();
+        assert!(closed.as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -707,7 +732,7 @@ mod tests {
         let other = json!({ "slug": "manual-cccccccccccc", "set": { "x": "y" } });
         assert!(call(&inner, &web, "tag_item", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
         assert!(call(&inner, &web, "get_item", &json!({ "slug": "manual-cccccccccccc" })).is_err());
-        assert!(call(&inner, &web, "set_item_state", &json!({ "slug": "manual-cccccccccccc", "state": "done" })).is_err());
+        assert!(call(&inner, &web, "set_item_status", &json!({ "slug": "manual-cccccccccccc", "status": "done" })).is_err());
         assert!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags.get("x").is_none());
         call(&inner, &web, "tag_item", &json!({ "slug": "manual-aaaaaaaaaaaa", "set": { "x": "y" } })).unwrap();
         assert_eq!(call(&inner, &web, "get_docket", &json!({})).unwrap()["name"], "web");

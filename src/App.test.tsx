@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, state: "open", session: null, docket: null };
+const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 let dockets = [{ name: "web", plugins: [] }];
 vi.mock("./lib/api", () => ({
   api: new Proxy(
@@ -19,6 +19,9 @@ vi.mock("./lib/api", () => ({
     },
   ),
   effectiveTags: () => ({}),
+  isActive: () => true,
+  STATUSES: [],
+  STATUS_LABEL: {},
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
