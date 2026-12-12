@@ -6,7 +6,12 @@
 //! their folders sit beneath it. (Not inline: Herdr types the command into a shell, so the
 //! multi-line text can't be an argument.) Its Claude
 //! settings live in `sessions/docket.json`, which it may not edit, so it can't loosen its own rules.
+//!
+//! It changes items, sources and workspaces through Docket's MCP tools (`mcp.rs`, configured in
+//! `sessions/docket.mcp.json`), which check each change and take the app's locks. Their JSON files
+//! are read-only to it.
 use crate::hooks;
+use crate::mcp;
 use crate::session::Herdr;
 use crate::settings_session::{Fixed, open_fixed, rule_path, sessions_dir};
 use crate::store::Store;
@@ -25,6 +30,9 @@ fn hash_path(store: &Store) -> PathBuf {
 }
 fn prompt_path(store: &Store) -> PathBuf {
     sessions_dir(store).join("docket.md")
+}
+fn mcp_path(store: &Store) -> PathBuf {
+    sessions_dir(store).join("docket.mcp.json")
 }
 
 /// The session's instructions and Claude settings. Pure.
@@ -45,14 +53,17 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          (instances, each with `name`, `plugin`, `config`, `status`, `error`). Item data folders are under \
          `workspaces/<name>/items/<slug>/` (with `notes/*.md`).\n\
          - `source-plugins/` and `workspace-plugins/`: plugin code. Each has a `README.md` describing its contract.\n\n\
-         ## What you may change\n\n\
-         - Items: `userTags`, and `state` between `open` and `done`. Leave every other field alone; sync and \
-         sessions own them. Edit `item.json` by reading it and writing it back whole, as valid JSON.\n\
-         - Sources: make, edit, pause or delete `sources/<name>/source.json`. Names are lowercase letters, digits \
-         and `-`. A source only syncs if its plugin is enabled, so check the plugin's `plugin.json` for config keys.\n\
-         - Workspaces: make an empty one by writing `workspaces/<name>/workspace.json` as \
-         `{{\"name\": \"<name>\", \"plugins\": []}}`. Adding or removing a plugin in a workspace (a clone, for \
-         example) has to run the plugin, so ask the user to do that on the workspace's page in Docket.\n\n\
+         ## Changing the docket\n\n\
+         Read the files freely, but make every change to items, sources and workspaces with the `docket` MCP tools \
+         (`list_items`, `tag_item`, `set_item_state`, `create_source`, `update_source`, `set_source_paused`, \
+         `delete_source`, `create_workspace`, `add_workspace_plugin`, and the `list_*` tools). They check the change, \
+         don't collide with sync or other sessions, and the app shows the result right away. The JSON files are \
+         read-only to you. If a tool says Docket isn't running, tell the user; don't edit the files instead.\n\n\
+         - Items: you can change user tags and mark items done or open; sync and sessions own the rest. \
+         Edit `doc.md` as a file.\n\
+         - Sources: a source only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys.\n\
+         - Workspaces: `add_workspace_plugin` runs the plugin's setup (a clone, for example) in the background; \
+         check `list_workspaces` for `ready` or `error`.\n\n\
          Plugin code, enabling plugins, Docket's session settings and the item folders' Claude settings are not \
          yours to change. For new or changed plugins, point the user to Settings in Docket.\n\n\
          To work on an item's code, the user opens the item in Docket, which starts a Claude session just for it.\n",
@@ -60,22 +71,28 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     );
     let mut deny = Vec::new();
     let edit = |deny: &mut Vec<String>, p: String| deny.push(format!("Edit({p})"));
-    for rel in ["source-plugins", "workspace-plugins", "bin", "sessions", "legacy", ".claude"] {
+    for rel in ["source-plugins", "workspace-plugins", "bin", "sessions", "legacy", "run", ".claude"] {
         edit(&mut deny, format!("{}/**", rule_path(&root.join(rel))));
     }
     for f in ["enabled-plugins.json", "enabled-source-plugins.json", "enabled.json", "add-source-settings.json", "CLAUDE.md"] {
         edit(&mut deny, rule_path(&root.join(f)));
     }
     let items = rule_path(&root.join("items"));
-    for f in ["settings.json", "context.json", ".claude/**"] {
+    // item.json changes through the MCP tools; the rest belongs to sync and sessions.
+    for f in ["item.json", "settings.json", "context.json", "mcp.json", ".claude/**"] {
         edit(&mut deny, format!("{items}/*/{f}"));
     }
-    // Plugin instance folders (clones, worktrees) and item data folders in workspaces.
-    edit(&mut deny, format!("{}/*/*/**", rule_path(&store.workspaces_dir())));
+    // Sources and workspaces change through the MCP tools. That covers workspace.json, plugin
+    // instance folders (clones, worktrees) and item data folders in workspaces.
+    edit(&mut deny, format!("{}/**", rule_path(&store.sources_dir())));
+    edit(&mut deny, format!("{}/**", rule_path(&store.workspaces_dir())));
+    let mut ask: Vec<String> = hooks::ASK.iter().map(|s| s.to_string()).collect();
+    ask.extend(mcp::ask_rules());
     let v = json!({
         "permissions": {
             "defaultMode": "acceptEdits",
-            "ask": hooks::ASK,
+            "allow": mcp::allow_rules(),
+            "ask": ask,
             "deny": deny,
         }
     });
@@ -91,7 +108,10 @@ fn fixed(store: &Store, prompt: String) -> Fixed {
         settings: settings_path(store),
         hash: hash_path(store),
         // Local only, like Settings: this session can change what Docket syncs.
+        // --mcp-config takes several values, so a flag must follow it.
         args: vec![
+            "--mcp-config".into(),
+            mcp_path(store).display().to_string(),
             "--settings".into(),
             settings_path(store).display().to_string(),
             "--append-system-prompt-file".into(),
@@ -103,6 +123,7 @@ fn fixed(store: &Store, prompt: String) -> Fixed {
 /// Start the session, or reuse the live one if it runs with what this build would write.
 pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     let (prompt, v) = files(store);
+    mcp::write_config(store, &mcp_path(store), &mcp::Caller::Docket).map_err(|e| e.to_string())?;
     open_fixed(herdr, &fixed(store, prompt), &v)
 }
 
@@ -139,12 +160,18 @@ mod tests {
             format!("Edit(/{root}/enabled-plugins.json)"),
             format!("Edit(/{root}/enabled-source-plugins.json)"),
             format!("Edit(/{root}/items/*/settings.json)"),
-            format!("Edit(/{root}/workspaces/*/*/**)"),
+            format!("Edit(/{root}/items/*/item.json)"),
+            format!("Edit(/{root}/sources/**)"),
+            format!("Edit(/{root}/workspaces/**)"),
         ] {
             assert!(deny.contains(&want), "missing {want}");
         }
+        assert!(!deny.iter().any(|r| r.ends_with("doc.md")), "doc.md stays editable");
+        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
+        assert!(v["permissions"]["ask"].as_array().unwrap().contains(&json!("mcp__docket__delete_source")));
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read the whole docket: {deny:?}");
         assert!(prompt.contains("items/<slug>/item.json") && prompt.contains("sources/<name>/source.json"));
+        assert!(prompt.contains("`tag_item`") && prompt.contains("read-only to you"));
     }
 
     #[test]
@@ -161,6 +188,9 @@ mod tests {
         assert!(!start.contains('\n'), "Herdr types the command into a shell: {start}");
         assert!(std::fs::read_to_string(prompt_path(&store)).unwrap().contains("item.json"));
         assert!(!start.contains("--remote-control"));
+        assert!(start.contains(&format!("--mcp-config {} --settings", mcp_path(&store).display())), "{start}");
+        let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(mcp_path(&store)).unwrap()).unwrap();
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "docket");
     }
 
     #[test]
