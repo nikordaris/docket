@@ -61,14 +61,17 @@ vi.mock("./Queue", () => ({
     docket,
     onDocket,
     onSelect,
+    showFilters,
   }: {
     items: { slug: string; title: string }[];
     dockets: { name: string }[];
     docket: string;
     onDocket: (d: string) => void;
     onSelect: (s: string) => void;
+    showFilters?: boolean;
   }) => (
     <ul>
+      <li>filters:{showFilters ? "shown" : "hidden"}</li>
       {dockets.map((d) => (
         <li key={d.name} onClick={() => onDocket(d.name)}>
           Open docket {d.name}
@@ -180,6 +183,21 @@ describe("Docket panel toggle", () => {
     const again = render(<App />);
     await screen.findByText("Item A");
     expect((again.container.querySelector(".docket-panel") as HTMLElement).hidden).toBe(true);
+  });
+
+  it("folds the docket filters from the funnel next to + and remembers it", async () => {
+    const { unmount } = render(<App />);
+    await screen.findByText("Item A");
+    const toggle = () => screen.getByRole("button", { name: "Filters" });
+    expect(screen.getByText("filters:shown")).toBeTruthy();
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle());
+    expect(screen.getByText("filters:hidden")).toBeTruthy();
+    expect(localStorage.getItem("docket.filters")).toBe("0");
+    unmount();
+    render(<App />);
+    await screen.findByText("Item A");
+    expect(screen.getByText("filters:hidden")).toBeTruthy();
   });
 });
 

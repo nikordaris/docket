@@ -53,6 +53,7 @@ export function Queue({
   selected,
   onSelect,
   home,
+  showFilters = true,
 }: {
   items: Item[];
   dockets: Docket[];
@@ -65,6 +66,8 @@ export function Queue({
   home: boolean;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
+  /** Whether the filters show. Hidden, not unmounted, so they keep applying while folded away. */
+  showFilters?: boolean;
 }) {
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
@@ -166,7 +169,7 @@ export function Queue({
 
   return (
     <aside className="queue">
-      <div className="queue-filters">
+      <div className="queue-filters" hidden={!showFilters}>
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
           <option value="">All sources</option>
           {sources.map((s) => (

@@ -71,14 +71,15 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .bar.top { height: 36px; border-bottom: 1px solid var(--line); }
 .bar.bottom { height: 26px; border-top: 1px solid var(--line); font-size: 12px; }
 .docket-panel .bar.top { padding: 0 12px; }
+.docket-panel .bar.top .bar-actions { align-items: center; }
 .bar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .bar-actions { display: flex; gap: 4px; }
 .bar-actions button { border: none; background: none; }
 .bar.bottom .bar-actions button { font-size: 12px; padding: 2px 8px; }
 .bar-actions button.on { background: var(--sel); }
-.bar.bottom .bar-actions button.icon-toggle { display: grid; place-items: center; padding: 3px 6px; color: var(--muted); border-radius: 4px; }
-.bar.bottom .bar-actions button.icon-toggle:hover { color: var(--text); background: color-mix(in srgb, var(--sel) 60%, transparent); }
-.bar.bottom .bar-actions button.icon-toggle.on { color: var(--accent); background: var(--sel); }
+.bar .bar-actions button.icon-toggle { display: grid; place-items: center; padding: 3px 6px; color: var(--muted); border-radius: 4px; }
+.bar .bar-actions button.icon-toggle:hover { color: var(--text); background: color-mix(in srgb, var(--sel) 60%, transparent); }
+.bar .bar-actions button.icon-toggle.on { color: var(--accent); background: var(--sel); }
 .docket-panel[hidden] { display: none; }
 .bar-actions button:disabled { opacity: 0.4; cursor: default; }
 
@@ -119,6 +120,7 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .queue .group-head .when { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .queue-empty { padding: 12px; }
 .queue .group li { padding-left: 21px; }
+.queue-filters[hidden] { display: none; }
 .queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: var(--panel-sep); }
 .toggle { color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .queue ul { list-style: none; margin: 0; padding: 0; }
