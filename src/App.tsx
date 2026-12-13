@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type DocTab, type Item, type Page, type Workspace } from "./lib/api";
+import { api, type DocTab, type Docket, type Item, type Page } from "./lib/api";
 import type { Selection } from "./lib/selection";
-import { Queue } from "./Queue";
+import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { Viewer } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
-import { WorkspacePage } from "./Workspaces";
+import { DocketPage, NewDocketPage } from "./Dockets";
 import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
-import { HomePage } from "./Home";
+import { AllDocketsPage } from "./Home";
 import { Sidebar } from "./Sidebar";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import "./App.css";
+
+/** A docket's own Claude session in the Claude panel. Keyed by the docket, so switching dockets starts
+ * (or reattaches to) the other docket's session. */
+function DocketChat({ name }: { name: string }) {
+  const start = useCallback(() => api.openDocketSession(name), [name]);
+  const s = useAgentSession(true, start);
+  return <SettingsChat session={s.session} onRetry={s.open} onExit={s.ended} where={`docket ${name}`} />;
+}
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
 
@@ -65,9 +73,6 @@ export default function App() {
   const [page, setPage] = useState<Page>({ kind: "home" });
   const settings = useSettingsSession(page.kind === "settings");
   const onHome = page.kind === "home";
-  /** Home and the source and workspace pages all talk to the Docket session, which manages them. */
-  const docketCtx = onHome || page.kind === "source" || page.kind === "workspace";
-  const docket = useAgentSession(docketCtx, api.openDocketSession);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -78,7 +83,25 @@ export default function App() {
   const backToItem = () => setPage({ kind: "item" });
   /** Leave a page: back to the selected item, or home if there is none. */
   const back = () => setPage(slug ? { kind: "item" } : { kind: "home" });
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [dockets, setDockets] = useState<Docket[]>([]);
+  /** The current docket (kept across restarts): a name, or every docket, or old items in none. */
+  const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
+  const pickDocket = (d: string) => {
+    localStorage.setItem("docket.docket", d);
+    setDocketPick(d);
+  };
+  /** Clicking a docket: make it current and show its page and session. */
+  const openDocket = (d: string) => {
+    pickDocket(d);
+    setPage({ kind: "home" });
+  };
+  const hasNone = items.some((i) => !i.docket);
+  // A deleted docket falls back to all (once dockets have loaded).
+  const docket =
+    docketPick === NO_DOCKET ? (hasNone ? NO_DOCKET : ALL_DOCKETS) : !dockets.length || dockets.some((d) => d.name === docketPick) ? docketPick : ALL_DOCKETS;
+  const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
+  /** The docket whose Claude session the panel shows: on its page, or one of its sources' pages. */
+  const sessionDocket = page.kind === "source" ? page.docket : onHome ? docketName : null;
   const item = items.find((i) => i.slug === slug) ?? null;
   const [showFiles, toggleFiles] = useStoredFlag("docket.files", false);
 
@@ -96,11 +119,11 @@ export default function App() {
   useEvent("items-changed", loadItems);
   useEvent("items-changed", loadItem);
 
-  const loadWorkspaces = useCallback(() => {
-    api.listWorkspaces().then(setWorkspaces);
+  const loadDockets = useCallback(() => {
+    api.listDockets().then(setDockets);
   }, []);
-  useEffect(loadWorkspaces, [loadWorkspaces]);
-  useEvent("workspaces-changed", loadWorkspaces);
+  useEffect(loadDockets, [loadDockets]);
+  useEvent("dockets-changed", loadDockets);
 
   // Attach to an existing session when switching items; never start one unasked.
   useEffect(() => {
@@ -122,16 +145,16 @@ export default function App() {
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
-  // End the session and release what the workspace's plugins prepared; the item stays in its docket.
+  // End the session and release what the docket's workspace plugins prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
-    const b = item.workspace;
+    const b = item.docket;
     const msg =
       "End this Claude session?\n\n" +
       (b?.dirs.length
         ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
         : "") +
-      (b ? `The item stays in workspace ${b.name}'s docket with its notes. Starting a session again prepares it fresh.` : "Its notes are kept.");
+      (b ? `The item stays in docket ${b.name} with its notes. Starting a session again prepares it fresh.` : "Its notes are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
     try {
@@ -180,7 +203,7 @@ export default function App() {
         `Claude · ${item.title}`,
         <>
           {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
-          {(item.session || !!item.workspace?.dirs.length) && chat.state !== "opening" && (
+          {(item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
             <button className="end-session" onClick={endSession} title="End the session and delete its working folders">
               End session
             </button>
@@ -213,15 +236,15 @@ export default function App() {
               </button>
             </div>
           )}
-          {item.workspace ? (
+          {item.docket ? (
             <p className="hint">
-              Runs in workspace <strong>{item.workspace.name}</strong> · <code>{item.workspace.cwd}</code>
-              {item.workspace.dirs.length === 0 && " · its plugins prepare what it needs (e.g. a worktree) when the session starts"}
-              {item.workspace.dirs.length > 0 && (
+              Runs in docket <strong>{item.docket.name}</strong> · <code>{item.docket.cwd}</code>
+              {item.docket.dirs.length === 0 && " · its workspace plugins prepare what it needs (e.g. a worktree) when the session starts"}
+              {item.docket.dirs.length > 0 && (
                 <>
                   {" "}
                   with access to{" "}
-                  {item.workspace.dirs.map((d, i) => (
+                  {item.docket.dirs.map((d, i) => (
                     <span key={d}>
                       {i ? ", " : ""}
                       <code>{d}</code>
@@ -231,7 +254,7 @@ export default function App() {
               )}
             </p>
           ) : (
-            <p className="hint">Runs in the item's own folder: it is in no workspace's docket (its source is gone).</p>
+            <p className="hint">Runs in the item's own folder: it is in no docket (its source is gone).</p>
           )}
         </div>
       )}
@@ -241,7 +264,7 @@ export default function App() {
   const onSettings = page.kind === "settings";
   const onItem = page.kind === "item" && !!item;
   // The terminal follows the selection. Start (or bring forward) its shell once it's shown.
-  const current = shellFor(page, item);
+  const current = shellFor(page, item, docketName);
   if (shellOpen && shells[0]?.key !== current.key) setShells(remember(shells, current));
   const filesOn = showFiles && onItem;
   // The terminal row shows on every page: the item's shell when an item is open, else a home shell.
@@ -273,7 +296,9 @@ export default function App() {
       <main className="work" style={grid}>
         <Queue
           items={items}
-          workspaces={workspaces.map((w) => w.name)}
+          dockets={dockets.map((d) => d.name)}
+          docket={docket}
+          onDocket={pickDocket}
           home={onHome}
           onHome={() => setPage({ kind: "home" })}
           selected={page.kind === "item" ? slug : null}
@@ -282,11 +307,15 @@ export default function App() {
             backToItem();
           }}
         >
-          <Sidebar current={page} onOpen={setPage} />
+          <Sidebar current={page} docket={docketName} onDocket={openDocket} onOpen={setPage} />
         </Queue>
         {onHome ? (
           <div className="page-area">
-            <HomePage items={items} onOpen={setPage} />
+            {docketName ? (
+              <DocketPage key={docketName} name={docketName} items={items} onOpen={setPage} onGone={() => pickDocket(ALL_DOCKETS)} />
+            ) : (
+              <AllDocketsPage items={items} onDocket={openDocket} onOpen={setPage} />
+            )}
           </div>
         ) : page.kind === "settings" ? (
           <div className="page-area">
@@ -294,11 +323,11 @@ export default function App() {
           </div>
         ) : page.kind === "source" ? (
           <div className="page-area">
-            <SourcePage workspace={page.workspace} name={page.name} onOpen={setPage} onGone={back} />
+            <SourcePage docket={page.docket} name={page.name} onOpen={setPage} onDocket={openDocket} onGone={back} />
           </div>
-        ) : page.kind === "workspace" ? (
+        ) : page.kind === "new-docket" ? (
           <div className="page-area">
-            <WorkspacePage name={page.name} onOpen={setPage} onGone={back} />
+            <NewDocketPage onCreated={openDocket} onCancel={back} />
           </div>
         ) : item ? (
           <>
@@ -306,7 +335,7 @@ export default function App() {
               key={item.slug}
               slug={item.slug}
               tabs={tabs}
-              bindingKey={JSON.stringify(item.workspace)}
+              bindingKey={JSON.stringify(item.docket)}
               showFiles={showFiles}
               onToggleFiles={toggleFiles}
               onSelect={onSelect}
@@ -347,10 +376,17 @@ export default function App() {
                 {chatHead("Claude · writes and edits plugins")}
                 <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
               </>
-            ) : docketCtx ? (
+            ) : sessionDocket ? (
               <>
-                {chatHead("Claude · Docket")}
-                <SettingsChat session={docket.session} onRetry={docket.open} onExit={docket.ended} where="Docket" />
+                {chatHead(`Claude · ${sessionDocket}`)}
+                <DocketChat key={sessionDocket} name={sessionDocket} />
+              </>
+            ) : onHome ? (
+              <>
+                {chatHead("Claude")}
+                <div className="chat-empty">
+                  <p>Pick a docket to manage it with its own Claude session, or an item to work on it.</p>
+                </div>
               </>
             ) : (
               itemChat || (

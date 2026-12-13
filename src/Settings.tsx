@@ -23,7 +23,7 @@ export function SettingsPage() {
   }, []);
   useEffect(() => {
     load();
-    const uns = [listen("sources-changed", load), listen("workspaces-changed", load)];
+    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
     return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
 
@@ -45,7 +45,7 @@ export function SettingsPage() {
       <PluginsTable
         kind="workspace"
         plugins={workspacePlugins}
-        enabling="Enabling lets this plugin set up its folder in the workspaces you add it to and prepare directories for each item you open."
+        enabling="Enabling lets this plugin set up its folder in the dockets you add it to and prepare directories for each item you open."
         onChange={load}
         onError={setError}
       />

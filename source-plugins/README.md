@@ -2,8 +2,8 @@
 
 A **source plugin** knows how to read a service: GitHub, Jira, a calendar. A **source** is one use of it with
 settings, for example the GitHub plugin with `repo=owner/docket` and "issues assigned to me". A source belongs to
-a workspace: you add it on the workspace's page (or with + next to the workspace in Docket's sidebar), and its
-items land in that workspace's docket.
+a docket: you add it on the docket's page (or with + next to the docket in Docket's sidebar), and its
+items land in that docket.
 
 A plugin is a folder in `~/.docket/source-plugins/<id>/` with a manifest and one program, in any language. The
 program answers three questions: what needs me (`list`), what does this item say (`render`), and is it still
@@ -11,8 +11,8 @@ open (`check`).
 
 `github/` is a complete example, with tests that use a fake `gh` on `PATH`.
 
-Where an item is worked on is decided by the workspace that owns the source, not by the plugin: every item a
-source lists goes in its workspace's docket. The plugin API is the same either way; a plugin never needs to know
+Where an item is worked on is decided by the docket that owns the source, not by the plugin: every item a
+source lists goes in its docket. The plugin API is the same either way; a plugin never needs to know
 which workspace it serves (see `../workspace-plugins/README.md`).
 
 ## Manifest: `<id>/plugin.json`
@@ -64,9 +64,9 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 ```
 
 - `id` is stable and unique within the source. Docket's item slug is `<source name>-<hash>`, hashed over the
-  workspace, the source name and `id`, so two workspaces listing the same item each get their own.
+  docket, the source name and `id`, so two dockets listing the same item each get their own.
 - `updatedAt` is any string that changes when the item changes; Docket re-renders when it differs.
-- `tags` values are strings. They are context for Claude and for the item's workspace: for example, the git
+- `tags` values are strings. They are context for Claude and for the item's docket and its workspace plugins: for example, the git
   workspace plugin checks out `pr` when the item's `repo` (`owner/name`) matches its repo.
 - `payload` is any JSON. Docket stores it and hands it back on `render` and `check`.
 

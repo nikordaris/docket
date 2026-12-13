@@ -47,14 +47,14 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          Docket only runs a plugin after the user reviews and enables it, and any change to a plugin's files turns it off \
          until it is reviewed again. When you've made or changed a plugin, tell the user to review and enable it under \
          Settings in Docket. Don't try to enable it yourself.\n\n\
-         Sources, workspaces, work items, clones and worktrees are not yours to read or change.\n",
+         Dockets, their sources, work items, clones and worktrees are not yours to read or change.\n",
         src = src.display(),
         ws = ws.display(),
     );
     let root = &store.root;
     let mut deny = Vec::new();
-    // Sources live in `workspaces/<ws>/workspace.json`, so the workspaces rule covers them.
-    for rel in ["items", "workspaces", "bin"] {
+    // Dockets hold their sources (`sources.json`), so the dockets rule covers them.
+    for rel in ["items", "dockets", "bin"] {
         let p = rule_path(&root.join(rel));
         // Claude Code's Edit rules cover Write too; a Write rule only draws a "never matches" warning.
         for tool in ["Read", "Edit"] {
@@ -103,8 +103,8 @@ fn hash_of(md: &str, v: &serde_json::Value, args: &[String]) -> String {
 /// A long-lived Claude session Docket owns (not tied to an item): where it runs and where its
 /// files go. Shared by the Settings and Docket sessions.
 pub struct Fixed {
-    pub agent: &'static str,
-    pub label: &'static str,
+    pub agent: String,
+    pub label: String,
     pub cwd: PathBuf,
     /// Instructions written before starting: a `CLAUDE.md`, or a prompt file named in `args`.
     pub claude_md: Option<(PathBuf, String)>,
@@ -119,20 +119,20 @@ pub fn open_fixed(herdr: &dyn Herdr, f: &Fixed, v: &serde_json::Value) -> Result
     let hash = hash_of(md, v, &f.args);
     herdr.ensure_server()?;
     let current = std::fs::read_to_string(&f.hash).unwrap_or_default();
-    if herdr.agent_exists(f.agent) && current.trim() == hash {
-        return Ok(f.agent.into());
+    if herdr.agent_exists(&f.agent) && current.trim() == hash {
+        return Ok(f.agent.clone());
     }
     let io = |e: std::io::Error| e.to_string();
     if let Some((path, md)) = &f.claude_md {
         write_atomic(path, md.as_bytes()).map_err(io)?;
     }
     write_atomic(&f.settings, &serde_json::to_vec_pretty(v).expect("serializable")).map_err(io)?;
-    herdr.close_workspaces_labeled(f.label)?;
-    let pane = herdr.create_workspace(&f.cwd, f.label, &[("DOCKET_SESSION".into(), f.label.into())])?;
-    herdr.start_agent(f.agent, &pane, &f.args)?;
+    herdr.close_workspaces_labeled(&f.label)?;
+    let pane = herdr.create_workspace(&f.cwd, &f.label, &[("DOCKET_SESSION".into(), f.label.clone())])?;
+    herdr.start_agent(&f.agent, &pane, &f.args)?;
     // Record the hash only once the session runs with it, so a failed start is retried.
     write_atomic(&f.hash, hash.as_bytes()).map_err(io)?;
-    Ok(f.agent.into())
+    Ok(f.agent.clone())
 }
 
 /// Start the session, or reuse the live one if it runs with what this build would write.
@@ -140,8 +140,8 @@ pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     crate::app::install_bundled(store).map_err(|e| e.to_string())?;
     let (md, v) = files(store);
     let f = Fixed {
-        agent: AGENT,
-        label: LABEL,
+        agent: AGENT.into(),
+        label: LABEL.into(),
         cwd: work_dir(store),
         claude_md: Some((work_dir(store).join("CLAUDE.md"), md)),
         settings: settings_path(store),
@@ -190,7 +190,7 @@ mod tests {
         let deny: Vec<String> = serde_json::from_value(p["deny"].clone()).unwrap();
         for want in [
             format!("Read(/{root}/items/**)"),
-            format!("Edit(/{root}/workspaces/**)"),
+            format!("Edit(/{root}/dockets/**)"),
             format!("Edit(/{root}/enabled-plugins.json)"),
             format!("Edit(/{root}/enabled-source-plugins.json)"),
             format!("Edit(/{root}/sessions/settings.json)"),

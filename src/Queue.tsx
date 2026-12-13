@@ -1,10 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, effectiveTags, type Item, type Tags } from "./lib/api";
 
-/** Docket filter values: every workspace's docket merged, or items in no workspace. Else a workspace name. */
-const ALL = "";
-const NONE = "\u0000none";
-const DOCKET_KEY = "docket.docket";
+/** Current-docket values besides a docket's name: every docket merged, or old items in no docket. */
+export const ALL_DOCKETS = "";
+export const NO_DOCKET = "\u0000none";
 
 function parseTags(s: string): Tags {
   const out: Tags = {};
@@ -31,7 +30,9 @@ function ago(iso: string): string {
 
 export function Queue({
   items,
-  workspaces,
+  dockets,
+  docket,
+  onDocket,
   selected,
   onSelect,
   home,
@@ -39,32 +40,29 @@ export function Queue({
   children,
 }: {
   items: Item[];
-  /** Workspace names; each has a docket. */
-  workspaces: string[];
+  /** Docket names. */
+  dockets: string[];
+  /** The current docket: a name, [`ALL_DOCKETS`] or [`NO_DOCKET`]. */
+  docket: string;
+  onDocket: (d: string) => void;
   selected: string | null;
-  /** Whether the docket home is what's shown. */
+  /** Whether the current docket's page is what's shown. */
   home: boolean;
-  /** Show the docket home: its overview, the Docket Claude session and a shell in the Docket folder. */
+  /** Show the current docket's page (or every docket's), its Claude session and a shell in its folder. */
   onHome: () => void;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
-  /** Shown under the list (the sources and workspaces sidebar). */
+  /** Shown under the list (the dockets sidebar). */
   children?: ReactNode;
 }) {
-  const [docketPick, setDocketPick] = useState(() => localStorage.getItem(DOCKET_KEY) ?? ALL);
-  const pickDocket = (d: string) => {
-    localStorage.setItem(DOCKET_KEY, d);
-    setDocketPick(d);
-    setSource("");
-  };
-  const hasNone = items.some((i) => !i.workspace);
-  // A deleted workspace's docket falls back to all.
-  const docket = docketPick === NONE ? (hasNone ? NONE : ALL) : workspaces.includes(docketPick) ? docketPick : ALL;
+  const hasNone = items.some((i) => !i.docket);
   const inDocket = useMemo(
-    () => items.filter((i) => docket === ALL || (docket === NONE ? !i.workspace : i.workspace?.name === docket)),
+    () => items.filter((i) => docket === ALL_DOCKETS || (docket === NO_DOCKET ? !i.docket : i.docket?.name === docket)),
     [items, docket],
   );
   const [source, setSource] = useState("");
+  // A source filter from another docket would hide everything.
+  useEffect(() => setSource(""), [docket]);
   const [tag, setTag] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -83,18 +81,22 @@ export function Queue({
   return (
     <aside className="queue">
       <button className={`queue-home ${home ? "sel" : ""}`} onClick={onHome} aria-current={home ? "page" : undefined}>
-        <span className="title">Docket</span>
-        <span className="muted">Manage items, sources and workspaces with Claude</span>
+        <span className="title">{docket === ALL_DOCKETS ? "All dockets" : docket === NO_DOCKET ? "No docket" : docket}</span>
+        <span className="muted">
+          {docket === ALL_DOCKETS || docket === NO_DOCKET
+            ? "Every docket at a glance"
+            : "Its sources and workspace plugins, with its Claude session"}
+        </span>
       </button>
       <div className="queue-filters">
-        <select value={docket} onChange={(e) => pickDocket(e.target.value)} aria-label="Docket">
-          <option value={ALL}>All dockets</option>
-          {workspaces.map((w) => (
-            <option key={w} value={w}>
-              {w}
+        <select value={docket} onChange={(e) => onDocket(e.target.value)} aria-label="Docket">
+          <option value={ALL_DOCKETS}>All dockets</option>
+          {dockets.map((d) => (
+            <option key={d} value={d}>
+              {d}
             </option>
           ))}
-          {hasNone && <option value={NONE}>No workspace</option>}
+          {hasNone && <option value={NO_DOCKET}>No docket</option>}
         </select>
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
           <option value="">All sources</option>
@@ -115,7 +117,7 @@ export function Queue({
               <span className="when">{ago(i.updatedAt)}</span>
             </div>
             <div className="row2">
-              {docket === ALL && <span className="ws">{i.workspace?.name ?? "no workspace"} ·</span>}
+              {docket === ALL_DOCKETS && <span className="ws">{i.docket?.name ?? "no docket"} ·</span>}
               <span className="src">{i.source}</span>
               {i.state === "closed_at_source" && <span className="badge">closed at source</span>}
               {i.state === "done" && <span className="badge">done</span>}
@@ -161,7 +163,7 @@ export function Queue({
         ))}
         {visible.length === 0 && (
           <li className="empty">
-            {docket === ALL ? "Nothing in any docket." : "Nothing in this docket."} Add a source to a workspace with + under Workspaces.
+            {docket === ALL_DOCKETS ? "Nothing in any docket." : "Nothing in this docket."} Add a source with + next to a docket under Dockets.
           </li>
         )}
       </ul>

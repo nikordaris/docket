@@ -1,7 +1,7 @@
 //! Queue sources. A source plugin (`source-plugins/<id>/`: `plugin.json` and one program) knows how
 //! to talk to a service; a source is one use of it with settings, such as one GitHub repo and which
-//! events make an item. A source belongs to a workspace (it is kept in its `workspace.json`) and fills
-//! that workspace's docket.
+//! events make an item. A source belongs to a docket (it is kept in its `sources.json`) and fills
+//! that docket.
 use crate::plugin;
 use crate::store::{PluginKind, Store, Tags};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ pub enum SourceError {
     Disabled(String),
     #[error("source `{0}` is paused")]
     Paused(String),
-    #[error("no source `{1}` in workspace `{0}`")]
+    #[error("no source `{1}` in docket `{0}`")]
     NoSource(String, String),
     #[error("`{cmd}` exited with {code:?}: {stderr}")]
     Exit { cmd: String, code: Option<i32>, stderr: String },
@@ -99,10 +99,10 @@ pub fn program(store: &Store, ws: &str, name: &str) -> Result<(Program, plugin::
     Ok((prog, m))
 }
 
-/// `<source name>-<first 12 hex of sha256(workspace, source name, item id)>`. The workspace is in
-/// the hash because source names are only unique within a workspace, and two workspaces' sources can
+/// `<source name>-<first 12 hex of sha256(docket, source name, item id)>`. The docket is in
+/// the hash because source names are only unique within a docket, and two dockets' sources can
 /// list the same item (each docket keeps its own copy). Items synced before sources belonged to
-/// workspaces keep their old slugs (hash of the item id alone); sync finds them by id.
+/// dockets keep their old slugs (hash of the item id alone); sync finds them by id.
 pub fn item_slug(ws: &str, source: &str, id: &str) -> String {
     let mut h = Sha256::new();
     for part in [ws, source, id] {

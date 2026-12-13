@@ -2,8 +2,8 @@
 //! permission rules that make anything that posts or pushes ask first, and the item's
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
 use crate::settings_session::rule_path;
-use crate::store::{Store, WorkspaceBinding, write_atomic};
-use crate::workspace::Prepared;
+use crate::store::{Store, DocketBinding, write_atomic};
+use crate::docket::Prepared;
 use crate::tools::Tools;
 use serde_json::json;
 use std::io;
@@ -45,7 +45,7 @@ pub fn hook_command(tools: &Tools, script: &Path, item: &Path) -> String {
 
 /// `dirs` become `permissions.additionalDirectories`: file access only. Unlike `--add-dir`, no
 /// skills or agents load from them. `locked` are files the session may read but not edit: its
-/// `item.json` (and the copy in its workspace), which change through the MCP tools, and its own
+/// `item.json` (and the copy in its docket), which change through the MCP tools, and its own
 /// Claude config.
 pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf], locked: &[PathBuf]) -> serde_json::Value {
     let hook = |script: &str| {
@@ -74,7 +74,7 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, dirs: &[PathBuf]
     let path = item.join("settings.json");
     let locked = vec![
         item.join("item.json"),
-        store.workspaces_dir().join("*").join("items").join(slug).join("item.json"),
+        store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
         path.clone(),
         mcp_path(store, slug),
     ];
@@ -96,9 +96,9 @@ pub fn write_mcp_config(store: &Store, slug: &str) -> io::Result<PathBuf> {
 
 /// Write `items/<slug>/context.json`, which the SessionStart hook reads: where the item's data
 /// folder is and what each workspace plugin prepared for it.
-pub fn write_context(store: &Store, slug: &str, binding: Option<&WorkspaceBinding>, prepared: &[Prepared]) -> io::Result<()> {
+pub fn write_context(store: &Store, slug: &str, binding: Option<&DocketBinding>, prepared: &[Prepared]) -> io::Result<()> {
     let v = json!({
-        "workspace": binding.map(|b| &b.name),
+        "docket": binding.map(|b| &b.name),
         "dataDir": binding.map(|b| b.cwd.clone()).unwrap_or_else(|| store.item_dir(slug)),
         "plugins": prepared,
     });
@@ -169,13 +169,13 @@ mod tests {
         assert!(out.contains("doc.md"));
         assert!(out.contains("notes"));
 
-        // In a workspace: the data folder and each plugin's directories and context.
+        // In a docket: the data folder and each plugin's directories and context.
         let data = t.path().join("ws/items/s-abc");
-        let b = WorkspaceBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()] };
+        let b = DocketBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()] };
         let p = Prepared { plugin: "code".into(), dirs: b.dirs.clone(), context: Some("Read its CLAUDE.md.".into()) };
         write_context(&store, "s-abc", Some(&b), &[p]).unwrap();
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
-        assert!(out.contains("workspace docket"), "{out}");
+        assert!(out.contains("in docket docket"), "{out}");
         assert!(out.contains(&format!("{}/notes", data.display())), "{out}");
         assert!(out.contains("/ws/code/wt") && out.contains("Read its CLAUDE.md."), "{out}");
     }

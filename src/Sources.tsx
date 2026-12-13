@@ -4,17 +4,20 @@ import { ask } from "./lib/ask";
 import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { ConfigSummary, NewFromPlugin } from "./Plugins";
 
-/** One of a workspace's sources (`name`), or the form to add one to it (`name: null`). Shown in the queue
+/** One of a docket's sources (`name`), or the form to add one to it (`name: null`). Shown in the queue
  * screen's main area. */
 export function SourcePage({
-  workspace,
+  docket,
   name,
   onOpen,
+  onDocket,
   onGone,
 }: {
-  workspace: string;
+  docket: string;
   name: string | null;
   onOpen: (p: Page) => void;
+  /** Show the docket's own page. */
+  onDocket: (name: string) => void;
   onGone: () => void;
 }) {
   const [sources, setSources] = useState<SourceInfo[] | null>(null);
@@ -32,7 +35,7 @@ export function SourcePage({
       un.then((u) => u());
     };
   }, [load]);
-  useEffect(() => setError(null), [workspace, name]);
+  useEffect(() => setError(null), [docket, name]);
 
   const fail = (e: unknown) => setError(String(e));
   const hasEnabled = plugins.some((p) => p.enabled);
@@ -40,22 +43,22 @@ export function SourcePage({
   if (name === null) {
     return (
       <div className="page">
-        <h2>New source in {workspace}</h2>
+        <h2>New source in {docket}</h2>
         <p className="muted">
-          A source fills workspace {workspace}'s docket with work items: for example, the GitHub plugin pointed at one repo, turning pull
-          requests waiting for your review and issues assigned to you into items. They are in this workspace from the start, so opening one
-          needs no choice. Nothing is prepared (no worktree, no session) until you open an item.
+          A source fills docket {docket} with work items: for example, the GitHub plugin pointed at one repo, turning pull requests waiting for
+          your review and issues assigned to you into items. They are in this docket from the start, so opening one needs no choice. Nothing is
+          prepared (no worktree, no session) until you open an item.
         </p>
         {error && <p className="error">{error}</p>}
         {hasEnabled ? (
           <NewFromPlugin
-            title={`New source in ${workspace}`}
+            title={`New source in ${docket}`}
             plugins={plugins}
             namePlaceholder="e.g. docket-github"
             onCreate={(n, plugin, config) =>
               api
-                .createSource(workspace, n, plugin, config)
-                .then(() => onOpen({ kind: "source", workspace, name: n }))
+                .createSource(docket, n, plugin, config)
+                .then(() => onOpen({ kind: "source", docket, name: n }))
                 .catch(fail)
             }
             onCancel={onGone}
@@ -68,7 +71,7 @@ export function SourcePage({
   }
 
   if (sources === null) return <div className="page" />;
-  const s = sources.find((x) => x.workspace === workspace && x.name === name);
+  const s = sources.find((x) => x.docket === docket && x.name === name);
   if (!s) {
     return (
       <div className="page">
@@ -84,12 +87,12 @@ export function SourcePage({
       <div className="sources-head">
         <h2>{s.name}</h2>
         <div className="actions">
-          {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(workspace, s.name).then(load).catch(fail)}>Sync now</button>}
-          <button onClick={() => api.setSourcePaused(workspace, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
+          {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(docket, s.name).then(load).catch(fail)}>Sync now</button>}
+          <button onClick={() => api.setSourcePaused(docket, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
           <button
             onClick={async () => {
-              if (await ask(`Remove source ${s.name} from ${workspace}? Its items stay in ${workspace}'s docket.`, "Remove"))
-                api.deleteSource(workspace, s.name).then(onGone).catch(fail);
+              if (await ask(`Remove source ${s.name} from ${docket}? Its items stay in the docket.`, "Remove"))
+                api.deleteSource(docket, s.name).then(onGone).catch(fail);
             }}
           >
             Remove
@@ -98,10 +101,10 @@ export function SourcePage({
       </div>
       {error && <p className="error">{error}</p>}
       <dl className="facts">
-        <dt>Workspace</dt>
+        <dt>Docket</dt>
         <dd>
-          <button className="link" onClick={() => onOpen({ kind: "workspace", name: workspace })}>
-            {workspace}
+          <button className="link" onClick={() => onDocket(docket)}>
+            {docket}
           </button>
         </dd>
         <dt>Plugin</dt>

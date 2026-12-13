@@ -18,7 +18,7 @@ const storeKey = (slug: string) => `docket.tabs.${slug}`;
 export function Viewer(props: {
   slug: string;
   tabs: DocTab[];
-  /** Changes when the item's workspace binding changes, to refetch the explorer roots. */
+  /** Changes when the item's docket binding changes, to refetch the explorer roots. */
   bindingKey: string;
   showFiles: boolean;
   onToggleFiles: () => void;

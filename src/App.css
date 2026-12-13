@@ -95,6 +95,8 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .home-list { list-style: none; margin: 0; padding: 0; }
 .home-list li { padding: 6px 4px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .home-list li:hover { background: var(--sel); }
+.link-head { cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.link-head:hover { color: var(--accent); }
 .queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
 .toggle { color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .queue ul { list-style: none; margin: 0; padding: 0; overflow: auto; }

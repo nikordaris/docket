@@ -20,7 +20,7 @@ export function Explorer({
   roots: Root[];
   /** Why the roots couldn't be fetched. */
   rootsError?: string | null;
-  /** Whether the item is in a workspace (and so may have plugin folders such as a repo). */
+  /** Whether the item is in a docket (and so may have workspace plugin folders such as a repo). */
   bound: boolean;
   onOpen: (path: string) => void;
   /** Paths that changed on disk (debounced), for refreshing open tabs. */
@@ -109,8 +109,7 @@ export function Explorer({
       ))}
       {!bound && (
         <p className="explorer-note">
-          This item isn't in a workspace yet, so only its own folder is shown.
-          Start a Claude session in a workspace to get its repo here.
+          This item isn't in a docket, so only its own folder is shown.
         </p>
       )}
       <div className="tree-box" ref={box}>
