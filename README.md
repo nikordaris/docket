@@ -190,9 +190,10 @@ told to continue (`gh pr checkout`) in the item's worktree before changing code.
 
 What Build plan and Implement ask the sessions to do is up to you: each docket has `prompts/plan.md` and
 `prompts/build.md`, shown in the docket's file tree. They start as Docket's defaults; edit them to change what every
-item in that docket is asked. Placeholders in double braces are filled in: `{{title}}`, `{{source}}`, `{{id}}`,
-`{{doc}}` (the item's `doc.md`), `{{plan}}`, `{{artifact}}`, and in the plan prompt `{{existing_work}}` (where to look
-for open PRs on a GitHub item; empty for other sources). Delete a file, or empty it, to go back to the default.
+item in that docket is asked. They're plain text, sent as written (`<!-- comments -->` aside): the item's details
+are already in each session's context when it starts (its title, source and tags, where its document, plan and
+Artifact are, and for a GitHub item how to find open PRs on it), so a prompt just says "the item's document" or "the
+plan". Delete a file, or empty it, to go back to the default.
 
 Both docs live in the item's data folder. Docket's own state for them is in `items/<slug>/`: `flow.json` (the stage,
 what you last saw, who wrote each line), `comments.json` (threads; only Docket writes it) and the delivery

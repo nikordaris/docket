@@ -575,9 +575,41 @@ mod tests {
             assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         }
 
+        // Both know where the plan and the Artifact are, so prompts can just say "the plan".
+        for out in [&plan, &build] {
+            assert!(out.contains(&format!("The item's plan is {}", item.join("plan.md").display())), "{out}");
+        }
+        // No GitHub tags: nothing to say about existing PRs.
+        assert!(!plan.contains("closedByPullRequestsReferences") && !plan.contains("Existing work on"), "{plan}");
+
         // Once the plan is locked, the planning session is told so.
         std::fs::write(item.join("flow.json"), r#"{"stage":"build"}"#).unwrap();
         let plan = run_hook(&cmd(Mode::Plan));
         assert!(plan.contains("locked"), "{plan}");
+    }
+
+    #[test]
+    fn the_planning_session_knows_where_to_find_existing_prs() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let tools = Tools::current();
+        let item = store.item_dir("s-abc");
+        std::fs::create_dir_all(&item).unwrap();
+        let context = |tags: &str, mode| {
+            std::fs::write(item.join("item.json"), format!(r#"{{"title":"T","tags":{tags}}}"#)).unwrap();
+            let p = write_settings(&store, &tools, "s-abc", &item, &[], mode).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap())
+        };
+        let issue = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#, Mode::Plan);
+        assert!(issue.contains("Existing work on issue #42 in acme/web"), "{issue}");
+        assert!(issue.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{issue}");
+        assert!(issue.contains("repos/acme/web/issues/42/timeline") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
+        let pr = context(r#"{"repo":"acme/web","pr":"7","kind":"pr"}"#, Mode::Plan);
+        assert!(pr.contains("this item is pull request #7 in acme/web") && pr.contains("gh pr diff 7 -R acme/web"), "{pr}");
+        // The build session follows the plan instead of searching.
+        let build = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#, Mode::Build);
+        assert!(!build.contains("closedByPullRequestsReferences"), "{build}");
     }
 }

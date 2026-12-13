@@ -58,6 +58,33 @@ even when you change nothing; change the doc or the code only if you agree, or t
 Only the user resolves a thread. A reply to your question means pick that work back up. Never edit comments.json."""
 
 
+def existing_work(tags):
+    """Where to look for work already done on a GitHub item: the open PRs on an issue, or the item's own
+    PR. None for other sources."""
+    repo = tags.get("repo")
+    if not repo:
+        return None
+    if tags.get("issue"):
+        n = tags["issue"]
+        return "\n".join([
+            f"Existing work on issue #{n} in {repo}: open pull requests that already work on it can be found with",
+            f"- `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it)",
+            f"- `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and "
+            ".source.issue.pull_request) | .source.issue | {number, title, state, html_url}'` (PRs that mention it)",
+            f"- `gh pr list -R {repo} --state open --search \"{n} in:title,body\"`",
+            f"and each one read with `gh pr view <number> -R {repo} --json number,title,url,author,headRefName,"
+            f"isCrossRepository,isDraft,updatedAt,reviewDecision,statusCheckRollup` and `gh pr diff <number> -R {repo}`.",
+        ])
+    if tags.get("pr"):
+        n = tags["pr"]
+        return (
+            f"Existing work: this item is pull request #{n} in {repo}, and its worktree is on the PR's branch. Read it with "
+            f"`gh pr view {n} -R {repo} --json title,headRefName,isDraft,reviewDecision,reviews,statusCheckRollup` "
+            f"and `gh pr diff {n} -R {repo}`."
+        )
+    return None
+
+
 def main():
     item = sys.argv[1]
     mode = sys.argv[2] if len(sys.argv) > 2 else None
@@ -104,7 +131,12 @@ def main():
         lines.append("This item is closed at the source. Tell the user; they decide whether it is done or declined.")
     lines.append("Docket's sources are read-only: do not post, comment, push or merge unless the user asks.")
     docs = {"plan": os.path.join(data, "plan.md"), "artifact": os.path.join(data, "artifact.md")}
+    if mode:
+        lines.append(f"The item's plan is {docs['plan']}, and its Artifact is {docs['artifact']}.")
     if mode == "plan":
+        found = existing_work(tags)
+        if found:
+            lines.append(found)
         lines.append(PLAN_RULES.format(**docs))
         if flow.get("stage") == "build":
             lines.append(PLAN_LOCKED.format(**docs))
