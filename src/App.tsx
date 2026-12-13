@@ -494,8 +494,8 @@ export default function App() {
 
   const onSettings = page.kind === "settings";
   const onItem = inItem && !!item;
-  // The terminal follows the selection. Start (or bring forward) its shell once it's shown.
-  const current = shellFor(page, item, docketName);
+  // The terminal follows the selection (and the item's step, like the chat panel). Start (or bring forward) its shell once it's shown.
+  const current = shellFor(page, item, docketName, chatStep);
   if (shellOpen && shells[0]?.key !== current.key) setShells(remember(shells, current));
   const filesOn = showFiles && (onItem || !inItem);
   // The terminal row shows on every page: the item's shell when an item is open, else a home shell.
