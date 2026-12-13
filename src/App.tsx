@@ -7,7 +7,7 @@ import { DocView, Viewer, type FixedTab } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
-import { ChatIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
+import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
 import { AllDocketsPage } from "./Home";
@@ -166,6 +166,7 @@ export default function App() {
   /** The docket whose Claude session the panel shows: a docket's context, except its Settings tab. */
   const sessionDocket = !inItem && page.kind !== "settings" ? docketName : null;
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
+  const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -482,12 +483,13 @@ export default function App() {
         <div className="bar top">
           <strong>Docket</strong>
           <div className="bar-actions">
+            <IconToggle name="Filters" on={filtersOpen} onClick={toggleFilters} icon={<FilterIcon />} />
             <button className="link new-docket" aria-label="New docket" title="New docket" onClick={() => setPage({ kind: "new-docket" })}>
               +
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
+        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active

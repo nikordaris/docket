@@ -47,3 +47,10 @@ export const TerminalIcon = (p: P) => (
     <path d="M12 19h8" />
   </Svg>
 );
+
+/** A funnel: the docket panel's filters. */
+export const FilterIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 5h18l-7 8v6l-4 2v-8z" />
+  </Svg>
+);

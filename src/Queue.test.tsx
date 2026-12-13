@@ -86,6 +86,15 @@ describe("Queue dockets", () => {
     expect(group("ops").querySelector(".group-head")?.getAttribute("aria-current")).toBeNull();
   });
 
+  it("hides the filters but keeps them applying", () => {
+    const props = { items, dockets, docket: "web", onDocket: vi.fn(), selected: null, home: false, onSelect: vi.fn() };
+    const { container, rerender } = render(<Queue {...props} />);
+    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "prs" } });
+    rerender(<Queue {...props} showFilters={false} />);
+    expect((container.querySelector(".queue-filters") as HTMLElement).hidden).toBe(true);
+    expect(groupTitles("web")).toEqual(["Item a"]);
+  });
+
   it("filters apply in every group", () => {
     show();
     fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "prs" } });
