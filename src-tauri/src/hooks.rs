@@ -5,6 +5,7 @@ use crate::settings_session::rule_path;
 use crate::store::{Store, DocketBinding, write_atomic};
 use crate::docket::Prepared;
 use crate::tools::Tools;
+use crate::flow::Mode;
 use serde_json::json;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -140,14 +141,59 @@ pub fn sandbox_missing(tools: &Tools) -> Option<String> {
     })
 }
 
-/// `dirs` become `permissions.additionalDirectories`: file access only. Unlike `--add-dir`, no
-/// skills or agents load from them. `locked` are files the session may read but not edit: its
-/// `item.json` (and the copy in its docket), which change through the MCP tools, and its own
-/// Claude config.
-pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf], locked: &[PathBuf]) -> serde_json::Value {
+/// Settings for one of the item's two sessions.
+pub struct SessionSettings<'a> {
+    pub mode: Mode,
+    /// Hook scripts' folder.
+    pub bin: &'a Path,
+    /// Docket's item folder (`items/<slug>`), which the hooks read.
+    pub item: &'a Path,
+    /// The item's data folder, Claude's working directory, where `plan.md` and `artifact.md` live.
+    pub data: &'a Path,
+    /// The workspace plugins' directories (e.g. a git worktree).
+    pub dirs: &'a [PathBuf],
+    /// Files the session may read but not edit or write.
+    pub locked: &'a [PathBuf],
+}
+
+/// Claude settings for an item session. `dirs` become `permissions.additionalDirectories`: file
+/// access only; unlike `--add-dir`, no skills or agents load from them. `locked` are its
+/// `item.json` (and the copy in its docket), which change through the MCP tools, Docket's flow
+/// state, and its own Claude config.
+///
+/// - The planning session researches (WebSearch runs; WebFetch asks, so you see each URL) and
+///   writes the plan. It changes no code: the worktrees are read-only to it, and so is the
+///   Artifact.
+/// - The build session builds and keeps the Artifact, with no web access. The plan is read-only
+///   to it.
+///
+/// Both run sandboxed (see [`sandbox_json`]).
+pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
     let hook = |script: &str| {
-        json!([{ "hooks": [{ "type": "command", "command": hook_command(tools, &bin.join(script), item) }] }])
+        let cmd = format!("{} {}", hook_command(tools, &s.bin.join(script), s.item), s.mode.as_str());
+        json!([{ "hooks": [{ "type": "command", "command": cmd }] }])
     };
+    let edit_rules = |p: &Path| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p)));
+    let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
+    let mut allow = crate::mcp::allow_rules();
+    let mut ask: Vec<String> = ASK.iter().map(|r| r.to_string()).collect();
+    let sandbox = match s.mode {
+        Mode::Plan => {
+            deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
+            deny.extend(edit_rules(&s.data.join(crate::flow::ARTIFACT)));
+            allow.push("WebSearch".into());
+            ask.push("WebFetch".into());
+            let mut sb = sandbox_json(&[]);
+            sb["filesystem"]["denyWrite"] = json!(s.dirs);
+            sb
+        }
+        Mode::Build => {
+            deny.extend(edit_rules(&s.data.join(crate::flow::PLAN)));
+            deny.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
+            sandbox_json(s.dirs)
+        }
+    };
+    deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
     json!({
         "hooks": {
             "SessionStart": hook("session_start.py"),
@@ -155,49 +201,52 @@ pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf], l
         },
         "permissions": {
             "defaultMode": "acceptEdits",
-            "allow": crate::mcp::allow_rules(),
-            "ask": ASK,
-            "deny": locked
-                .iter()
-                .flat_map(|p| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p))))
-                .chain(SECRET_READS.iter().map(|r| r.to_string()))
-                .collect::<Vec<_>>(),
-            "additionalDirectories": dirs,
+            "allow": allow,
+            "ask": ask,
+            "deny": deny,
+            "additionalDirectories": s.dirs,
         },
-        "sandbox": sandbox_json(dirs),
+        "sandbox": sandbox,
     })
 }
 
-/// Write `items/<slug>/settings.json` and return its path.
-pub fn write_settings(store: &Store, tools: &Tools, slug: &str, dirs: &[PathBuf]) -> io::Result<PathBuf> {
+/// `items/<slug>/settings.<mode>.json`.
+pub fn settings_path(store: &Store, slug: &str, mode: Mode) -> PathBuf {
+    store.item_dir(slug).join(format!("settings.{}.json", mode.as_str()))
+}
+
+/// Write the settings for one of the item's sessions and return their path.
+pub fn write_settings(store: &Store, tools: &Tools, slug: &str, data: &Path, dirs: &[PathBuf], mode: Mode) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
-    let path = item.join("settings.json");
+    let path = settings_path(store, slug, mode);
     let locked = vec![
         item.join("item.json"),
         store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
-        path.clone(),
-        mcp_path(store, slug),
+        // Its own Claude config, and the other session's.
+        item.join("settings*.json"),
+        item.join("mcp*.json"),
         // The item's flow: Docket alone writes these (see `flow`).
         item.join(crate::flow::FLOW_FILE),
         item.join(crate::flow::COMMENTS_FILE),
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
     ];
-    let v = settings_json(tools, &bin, &item, dirs, &locked);
+    let v = settings_json(tools, &SessionSettings { mode, bin: &bin, item: &item, data, dirs, locked: &locked });
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
     Ok(path)
 }
 
-pub fn mcp_path(store: &Store, slug: &str) -> PathBuf {
-    store.item_dir(slug).join("mcp.json")
+/// `items/<slug>/mcp.<mode>.json`.
+pub fn mcp_path(store: &Store, slug: &str, mode: Mode) -> PathBuf {
+    store.item_dir(slug).join(format!("mcp.{}.json", mode.as_str()))
 }
 
-/// Write `items/<slug>/mcp.json`, the item session's `--mcp-config`, and return its path.
-pub fn write_mcp_config(store: &Store, slug: &str) -> io::Result<PathBuf> {
-    let path = mcp_path(store, slug);
-    crate::mcp::write_config(store, &path, &crate::mcp::Caller::Item(slug.into()))?;
+/// Write the `--mcp-config` for one of the item's sessions and return its path.
+pub fn write_mcp_config(store: &Store, slug: &str, mode: Mode) -> io::Result<PathBuf> {
+    let path = mcp_path(store, slug, mode);
+    crate::mcp::write_config(store, &path, &crate::mcp::Caller::ItemAs(slug.into(), mode))?;
     Ok(path)
 }
 
@@ -229,7 +278,7 @@ mod tests {
         let store = Store::new(t.path().join("dk"));
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc", &[]).unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &store.item_dir("s-abc"), &[], Mode::Plan).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         let cmd = v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
 
@@ -245,19 +294,32 @@ mod tests {
         assert_eq!(run_hook(&cmd), "");
     }
 
+    fn settings(mode: Mode) -> serde_json::Value {
+        let dirs = vec![PathBuf::from("/w/code/wt")];
+        let locked = vec![PathBuf::from("/i/item.json")];
+        let s = SessionSettings { mode, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked };
+        settings_json(&Tools::current(), &s)
+    }
+
+    fn strs(v: &serde_json::Value) -> Vec<String> {
+        v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    }
+
     #[test]
     fn settings_ask_before_posting() {
-        let v = settings_json(&Tools::current(), Path::new("/b"), Path::new("/i"), &["/w/code/wt".into()], &["/i/item.json".into()]);
+        let v = settings(Mode::Build);
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
-        let ask: Vec<&str> = v["permissions"]["ask"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
-        assert!(ask.contains(&"Bash(gh pr comment:*)"));
-        assert!(ask.contains(&"Bash(git push:*)"));
+        let ask = strs(&v["permissions"]["ask"]);
+        assert!(ask.contains(&"Bash(gh pr comment:*)".into()));
+        assert!(ask.contains(&"Bash(git push:*)".into()));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
-        assert_eq!(
-            v["permissions"]["deny"],
-            json!(["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"])
-        );
+        let deny = strs(&v["permissions"]["deny"]);
+        for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
+            assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
+        }
+        // Each hook knows which session it runs for.
+        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" build"));
         // Sandboxed, with no way around it, a fixed network list and no GitHub token.
         let sb = &v["sandbox"];
         assert_eq!(sb["enabled"], true);
@@ -268,6 +330,54 @@ mod tests {
         assert!(sb["network"]["allowedDomains"].as_array().unwrap().contains(&json!("github.com")));
         assert!(sb["credentials"]["envVars"].as_array().unwrap().contains(&json!({"name": "GITHUB_TOKEN", "mode": "deny"})));
         assert_eq!(sb["filesystem"]["allowWrite"][0], json!("/w/code/wt"));
+    }
+
+    #[test]
+    fn the_build_session_builds_offline_and_leaves_the_plan_alone() {
+        let v = settings(Mode::Build);
+        let deny = strs(&v["permissions"]["deny"]);
+        for r in ["WebSearch", "WebFetch", "Edit(//d/plan.md)", "Write(//d/plan.md)"] {
+            assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
+        }
+        assert!(!deny.iter().any(|r| r.contains("/w/code/wt")), "the worktree is writable: {deny:?}");
+        assert!(!deny.iter().any(|r| r.contains("artifact.md")), "{deny:?}");
+    }
+
+    #[test]
+    fn the_planning_session_researches_but_changes_no_code() {
+        let v = settings(Mode::Plan);
+        let deny = strs(&v["permissions"]["deny"]);
+        for r in ["Edit(//w/code/wt/**)", "Write(//w/code/wt/**)", "Edit(//d/artifact.md)", "Write(//d/artifact.md)"] {
+            assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
+        }
+        assert!(!deny.iter().any(|r| r.contains("plan.md") || r.starts_with("Web")), "{deny:?}");
+        assert!(strs(&v["permissions"]["allow"]).contains(&"WebSearch".into()));
+        assert!(strs(&v["permissions"]["ask"]).contains(&"WebFetch".into()), "you see each URL");
+        // Its shell commands can't write the worktree either; it's still readable.
+        assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt"]));
+        assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
+        assert_eq!(v["sandbox"]["failIfUnavailable"], true);
+    }
+
+    #[test]
+    fn each_session_has_its_own_files() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let tools = Tools::current();
+        let data = store.item_dir("s-abc");
+        let p = write_settings(&store, &tools, "s-abc", &data, &[], Mode::Plan).unwrap();
+        let b = write_settings(&store, &tools, "s-abc", &data, &[], Mode::Build).unwrap();
+        assert_eq!((p.file_name().unwrap(), b.file_name().unwrap()), ("settings.plan.json".as_ref(), "settings.build.json".as_ref()));
+        let m = write_mcp_config(&store, "s-abc", Mode::Build).unwrap();
+        let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&m).unwrap()).unwrap();
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:s-abc:build");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let deny = strs(&v["permissions"]["deny"]);
+        let item = store.item_dir("s-abc");
+        assert!(deny.contains(&format!("Edit({})", rule_path(&item.join("settings*.json")))), "{deny:?}");
+        assert!(deny.contains(&format!("Write({})", rule_path(&item.join("comments.json")))), "{deny:?}");
     }
 
     #[test]
@@ -302,7 +412,7 @@ mod tests {
         let store = Store::new(t.path());
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc", &[]).unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &store.item_dir("s-abc"), &[], Mode::Plan).unwrap();
         std::fs::write(
             store.item_dir("s-abc").join("item.json"),
             r#"{"title":"Fix retry loop","source":"github-prs","id":"o/n#1","tags":{"repo":"o/n"},"userTags":{"jira":"X-1"},"status":"in_progress","sourceState":"closed"}"#,
@@ -327,5 +437,33 @@ mod tests {
         assert!(out.contains("/ws/code/wt") && out.contains("Read its CLAUDE.md."), "{out}");
         // How to keep the item's Docket status current.
         assert!(out.contains("`set_item_status`") && out.contains("in_progress"), "{out}");
+    }
+
+    #[test]
+    fn session_start_gives_each_session_its_job() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let tools = Tools::current();
+        let item = store.item_dir("s-abc");
+        std::fs::create_dir_all(&item).unwrap();
+        std::fs::write(item.join("item.json"), r#"{"title":"Fix retry loop","status":"in_progress"}"#).unwrap();
+        let cmd = |mode| {
+            let p = write_settings(&store, &tools, "s-abc", &item, &[], mode).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().to_string()
+        };
+        let plan = run_hook(&cmd(Mode::Plan));
+        assert!(plan.contains("planning session") && plan.contains("Change no code"), "{plan}");
+        assert!(plan.contains(&item.join("plan.md").display().to_string()), "{plan}");
+        assert!(plan.contains("won't have your context"), "{plan}");
+        let build = run_hook(&cmd(Mode::Build));
+        assert!(build.contains("build session") && build.contains("artifact.md"), "{build}");
+        assert!(build.contains("Changed from the plan") && build.contains("kind=\"question\""), "{build}");
+
+        // Once the plan is locked, the planning session is told so.
+        std::fs::write(item.join("flow.json"), r#"{"stage":"build"}"#).unwrap();
+        let plan = run_hook(&cmd(Mode::Plan));
+        assert!(plan.contains("locked"), "{plan}");
     }
 }
