@@ -30,6 +30,29 @@ pub const SANDBOX_DOMAINS: &[&str] = &[
     "sum.golang.org",
 ];
 
+/// The download caches of the package managers whose registries are in [`SANDBOX_DOMAINS`], under
+/// the home folder. Installs write there (npm fails with EPERM on `~/.npm/_cacache` otherwise).
+/// What's cached is checked against lockfile hashes when it's used, so sharing them is safe enough.
+pub const PACKAGE_CACHES: &[&str] = &[
+    ".npm",
+    ".cache/yarn",
+    "Library/Caches/Yarn",
+    "Library/pnpm/store",
+    ".local/share/pnpm/store",
+    ".cache/pip",
+    "Library/Caches/pip",
+    ".cargo/registry",
+    ".cargo/git",
+    "go/pkg/mod",
+    ".cache/go-build",
+    "Library/Caches/go-build",
+];
+
+/// [`PACKAGE_CACHES`] under `home`.
+pub fn package_caches(home: &Path) -> Vec<PathBuf> {
+    PACKAGE_CACHES.iter().map(|c| home.join(c)).collect()
+}
+
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
 
@@ -84,6 +107,9 @@ pub fn sandbox_json(dirs: &[PathBuf]) -> serde_json::Value {
     let git: Vec<PathBuf> = dirs.iter().filter_map(|d| common_git_dir(d)).collect();
     let mut allow: Vec<PathBuf> = dirs.to_vec();
     allow.extend(git.iter().cloned());
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        allow.extend(package_caches(Path::new(&home)));
+    }
     let deny: Vec<PathBuf> = git.iter().flat_map(|g| [g.join("hooks"), g.join("config")]).collect();
     json!({
         "enabled": true,
@@ -233,7 +259,7 @@ mod tests {
         assert_eq!(sb["network"]["strictAllowlist"], true);
         assert!(sb["network"]["allowedDomains"].as_array().unwrap().contains(&json!("github.com")));
         assert!(sb["credentials"]["envVars"].as_array().unwrap().contains(&json!({"name": "GITHUB_TOKEN", "mode": "deny"})));
-        assert_eq!(sb["filesystem"]["allowWrite"], json!(["/w/code/wt"]));
+        assert_eq!(sb["filesystem"]["allowWrite"][0], json!("/w/code/wt"));
     }
 
     #[test]
@@ -252,7 +278,12 @@ mod tests {
 
         let sb = sandbox_json(&[wt.clone()]);
         let allow: Vec<PathBuf> = serde_json::from_value(sb["filesystem"]["allowWrite"].clone()).unwrap();
-        assert_eq!(allow, vec![wt, common.clone()]);
+        assert_eq!(allow[..2], [wt, common.clone()]);
+        // Package installs can write their caches (npm's EPERM on ~/.npm/_cacache), and nothing else of home.
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(allow[2..], package_caches(&home)[..]);
+        assert!(allow.contains(&home.join(".npm")) && allow.contains(&home.join(".cargo/registry")));
+        assert!(!allow.contains(&home));
         let deny: Vec<PathBuf> = serde_json::from_value(sb["filesystem"]["denyWrite"].clone()).unwrap();
         assert_eq!(deny, vec![common.join("hooks"), common.join("config")]);
     }

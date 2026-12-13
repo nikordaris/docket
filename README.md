@@ -176,7 +176,8 @@ the item's `settings.json` (`hooks.rs`). Shell commands run without prompting in
 (`failIfUnavailable`, no unsandboxed retries). They can reach only GitHub and the npm, PyPI, crates.io and Go
 registries; other hosts are refused without asking. `GITHUB_TOKEN` and `GH_TOKEN` are hidden from them (`gh`'s own
 login still works), and `~/.ssh` and `~/.aws` are blocked. They can write to the item's folder and worktrees, and to
-the clone's shared `.git` so commits work, but not to its hooks or config. The prompts for `git push`, `gh api` and
+the clone's shared `.git` so commits work, but not to its hooks or config, and to the package managers' download
+caches in your home folder (`~/.npm`, pip, Cargo, Go, Yarn and pnpm caches) so installs work. The prompts for `git push`, `gh api` and
 PR comments, reviews and merges stay. `WebSearch` and `WebFetch` follow the permission rules, not the network list.
 
 On macOS the sandbox is built in. On Linux it needs `bubblewrap` and `socat`; without them, starting a session says so.
