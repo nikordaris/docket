@@ -3,6 +3,9 @@
 import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
+// The opening prompts every docket starts with (the app's own defaults).
+import PLAN_PROMPT from "../../src-tauri/prompts/plan.md?raw";
+import BUILD_PROMPT from "../../src-tauri/prompts/build.md?raw";
 import gitManifest from "../../workspace-plugins/git/plugin.json";
 
 /** Where the fake store lives; only used to build paths. */
@@ -76,6 +79,11 @@ const fields = (config: ManifestField[]): ConfigField[] =>
   }));
 
 const docketDir = (name: string) => `${HOME}/dockets/${name}`;
+/** A docket's `prompts/`, as a new docket gets them. */
+export const promptFiles = (name: string) => ({
+  [`${docketDir(name)}/prompts/plan.md`]: PLAN_PROMPT,
+  [`${docketDir(name)}/prompts/build.md`]: BUILD_PROMPT,
+});
 export const itemDir = (slug: string) => `${HOME}/items/${slug}`;
 
 function pr(
@@ -146,6 +154,8 @@ export function defaultState(): State {
     [`${docketDir(web)}/web-app/README.md`]: "# web-app\n\nThe acme storefront.\n",
     [`${docketDir(web)}/web-app/src/cart.ts`]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
     [`${docketDir(api)}/CLAUDE.md`]: "# api docket\n",
+    ...promptFiles(web),
+    ...promptFiles(api),
     [`${live.docket!.dirs[0]}/src/cart.ts`]: "export function restoreCart(id: string) {\n  // Keep the cart across expired sessions.\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
     [`${live.docket!.dirs[0]}/package.json`]: '{\n  "name": "web-app",\n  "private": true\n}\n',
   };

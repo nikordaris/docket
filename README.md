@@ -188,6 +188,12 @@ branch, state and what it already does, and where the build picks up: continue o
 start fresh. You decide by editing that section or commenting on it. The build session checks out the branch it's
 told to continue (`gh pr checkout`) in the item's worktree before changing code.
 
+What Build plan and Implement ask the sessions to do is up to you: each docket has `prompts/plan.md` and
+`prompts/build.md`, shown in the docket's file tree. They start as Docket's defaults; edit them to change what every
+item in that docket is asked. Placeholders in double braces are filled in: `{{title}}`, `{{source}}`, `{{id}}`,
+`{{doc}}` (the item's `doc.md`), `{{plan}}`, `{{artifact}}`, and in the plan prompt `{{existing_work}}` (where to look
+for open PRs on a GitHub item; empty for other sources). Delete a file, or empty it, to go back to the default.
+
 Both docs live in the item's data folder. Docket's own state for them is in `items/<slug>/`: `flow.json` (the stage,
 what you last saw, who wrote each line), `comments.json` (threads; only Docket writes it) and the delivery
 `outbox/`. You comment in threads; Claude replies with the `reply_comment` tool and asks with `add_comment`, and only

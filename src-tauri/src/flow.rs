@@ -340,24 +340,82 @@ pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     Ok(f.stage)
 }
 
-/// What Build plan asks the planning session to do.
-pub fn plan_prompt(store: &Store, slug: &str) -> String {
-    let dir = doc_dir(store, slug);
-    let item = store.read_item(slug).ok().flatten();
-    let what = item.as_ref().map(|i| format!("\"{}\" ({}, {})", i.title, i.source, i.id)).unwrap_or_else(|| slug.to_string());
-    let mut out = format!(
-        "The user pressed Build plan for the Docket item {what}. Read the item in {doc} (the issue or PR as the \
-         source has it), study the code it touches, research what you need, and write the plan in {plan}: what to \
-         build and the decisions behind it, as conclusions. Name the relevant files and include the doc snippets and \
-         links the build depends on; the build session won't have your context. Change no code.",
-        doc = store.item_dir(slug).join("doc.md").display(),
-        plan = dir.join(PLAN).display(),
-    );
-    if let Some(hint) = item.as_ref().and_then(existing_work_hint) {
-        out.push_str("\n\n");
-        out.push_str(&hint);
+/// The opening prompts' templates, written to each docket's `prompts/` for the user to edit. A
+/// missing or empty file falls back to these.
+pub const PLAN_PROMPT: &str = include_str!("../prompts/plan.md");
+pub const BUILD_PROMPT: &str = include_str!("../prompts/build.md");
+/// `prompts/` in a docket's folder.
+pub const PROMPTS: &str = "prompts";
+
+/// Write the default prompts into docket `ws`'s `prompts/`, leaving any that exist (they're the
+/// user's). Delete one to get the default back.
+pub fn ensure_prompts(store: &Store, ws: &str) -> std::io::Result<()> {
+    let dir = store.docket_dir(ws).join(PROMPTS);
+    std::fs::create_dir_all(&dir)?;
+    for (name, text) in [("plan.md", PLAN_PROMPT), ("build.md", BUILD_PROMPT)] {
+        let p = dir.join(name);
+        if !p.exists() {
+            write_atomic(&p, text.as_bytes())?;
+        }
     }
+    Ok(())
+}
+
+/// The item's docket's `prompts/<name>`, or the default. `{{key}}` is replaced from `vars`; other
+/// text (including single braces) is left alone.
+fn render_prompt(store: &Store, slug: &str, name: &str, default: &str, vars: &[(&str, String)]) -> String {
+    let custom = store
+        .read_item(slug)
+        .ok()
+        .flatten()
+        .and_then(|i| i.docket)
+        .and_then(|b| std::fs::read_to_string(store.docket_dir(&b.name).join(PROMPTS).join(name)).ok())
+        .filter(|t| !strip_comments(t).trim().is_empty());
+    let mut out = strip_comments(&custom.unwrap_or_else(|| default.to_string()));
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out.trim().to_string()
+}
+
+/// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
+fn strip_comments(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("-->") {
+            Some(j) => rest = &rest[i + j + 3..],
+            None => return out, // unclosed: drop the rest, as Markdown would hide it
+        }
+    }
+    out.push_str(rest);
     out
+}
+
+/// What Build plan asks the planning session to do: the docket's `prompts/plan.md`, with
+/// `{{title}}`, `{{source}}`, `{{id}}`, `{{doc}}`, `{{plan}}`, `{{artifact}}` and `{{existing_work}}`
+/// (where to look for open PRs, for GitHub items; empty otherwise).
+pub fn plan_prompt(store: &Store, slug: &str) -> String {
+    let item = store.read_item(slug).ok().flatten();
+    let mut vars = doc_vars(store, slug);
+    vars.extend([
+        ("title", item.as_ref().map(|i| i.title.clone()).unwrap_or_else(|| slug.to_string())),
+        ("source", item.as_ref().map(|i| i.source.clone()).unwrap_or_default()),
+        ("id", item.as_ref().map(|i| i.id.clone()).unwrap_or_default()),
+        ("existing_work", item.as_ref().and_then(existing_work_hint).unwrap_or_default()),
+    ]);
+    render_prompt(store, slug, "plan.md", PLAN_PROMPT, &vars)
+}
+
+/// The item's paths, for the prompts.
+fn doc_vars(store: &Store, slug: &str) -> Vec<(&'static str, String)> {
+    let dir = doc_dir(store, slug);
+    vec![
+        ("doc", store.item_dir(slug).join("doc.md").display().to_string()),
+        ("plan", dir.join(PLAN).display().to_string()),
+        ("artifact", dir.join(ARTIFACT).display().to_string()),
+    ]
 }
 
 /// Where to look for work already done on a GitHub item, for the plan's "Existing work" section: open
@@ -385,17 +443,10 @@ fn existing_work_hint(item: &crate::store::ItemRecord) -> Option<String> {
     ))
 }
 
-/// What Implement asks the build session to do.
+/// What Implement asks the build session to do: the docket's `prompts/build.md`, with `{{plan}}`,
+/// `{{artifact}}` and `{{doc}}`.
 pub fn build_prompt(store: &Store, slug: &str) -> String {
-    let dir = doc_dir(store, slug);
-    format!(
-        "The user pressed Implement. The plan in {plan} is locked; build it. Keep {artifact} as an account of what \
-         was built and why, with a \"Changed from the plan\" section, updating it as you make decisions. Decide by \
-         default and record why there; ask only about real product or design preferences, as a question thread on \
-         the Artifact, and keep building what doesn't depend on the answer.",
-        plan = dir.join(PLAN).display(),
-        artifact = dir.join(ARTIFACT).display(),
-    )
+    render_prompt(store, slug, "build.md", BUILD_PROMPT, &doc_vars(store, slug))
 }
 
 /// Why Implement wants a confirmation first.
@@ -1022,6 +1073,37 @@ mod tests {
         // Another source: no GitHub commands (the session rules still ask it to look).
         let p = with_tags(&[]);
         assert!(!p.contains("gh "), "{p}");
+    }
+
+
+    #[test]
+    fn the_opening_prompts_come_from_the_dockets_prompt_files() {
+        let (_t, store) = setup();
+        ensure_prompts(&store, "web").unwrap();
+        let dir = store.docket_dir("web").join(PROMPTS);
+        // A new docket gets the defaults to edit; they render as before.
+        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
+        let p = plan_prompt(&store, SLUG);
+        assert!(p.starts_with("The user pressed Build plan for the Docket item \"Look at this\" (manual, x)."), "{p}");
+        assert!(p.contains(&doc_dir(&store, SLUG).join(PLAN).display().to_string()) && !p.contains("{{"), "{p}");
+
+        // The user's wording, with placeholders; single braces stay as they are.
+        std::fs::write(dir.join("plan.md"), "<!-- a note -->\nPlan {{title}} into {{plan}}. Keep {braces}. {{nope}}").unwrap();
+        std::fs::write(dir.join("build.md"), "Build {{plan}}; write {{artifact}}.").unwrap();
+        let plan = doc_dir(&store, SLUG).join(PLAN).display().to_string();
+        assert_eq!(plan_prompt(&store, SLUG), format!("Plan Look at this into {plan}. Keep {{braces}}. {{{{nope}}}}"));
+        let artifact = doc_dir(&store, SLUG).join(ARTIFACT).display().to_string();
+        assert_eq!(build_prompt(&store, SLUG), format!("Build {plan}; write {artifact}."));
+
+        // Starting again keeps the user's files; an emptied or deleted one falls back to the default.
+        ensure_prompts(&store, "web").unwrap();
+        assert!(std::fs::read_to_string(dir.join("build.md")).unwrap().starts_with("Build {{plan}}"));
+        std::fs::write(dir.join("build.md"), "<!-- just a note -->\n").unwrap();
+        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
+        std::fs::remove_file(dir.join("plan.md")).unwrap();
+        assert!(plan_prompt(&store, SLUG).starts_with("The user pressed Build plan"));
+        ensure_prompts(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
     }
 
 }

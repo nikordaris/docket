@@ -68,6 +68,9 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          - `items.json`: an index of the docket, newest first, each line with `slug`, `title`, `status`, \
          `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
          rewrites it on every change; read it, don't edit it.\n\
+         - `prompts/plan.md`, `prompts/build.md`: what Build plan and Implement ask an item's planning and \
+         build sessions to do, with `{{{{title}}}}`-style placeholders. The user edits them in the app's file \
+         tree; you can't, but can suggest wording.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
          ## Changing the docket\n\n\
          Read the files freely, but make every change with the `docket` MCP tools (`list_items`, `get_item`, \

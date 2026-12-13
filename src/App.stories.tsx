@@ -198,6 +198,17 @@ export const ItemFlowThreads: Story = {
   },
 };
 
+/** A docket's opening prompts, open from its file tree to edit. */
+export const DocketPrompts: Story = {
+  parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("prompts"));
+    await userEvent.click(await c.findByText("plan.md"));
+    await c.findByText(/The user pressed Build plan/);
+  },
+};
+
 /** Herdr isn't installed: a banner says sessions can't start and links to Settings. */
 export const SetupNeeded: Story = {
   parameters: demo({
