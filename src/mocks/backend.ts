@@ -9,6 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, findItem, itemDir, type State } from "./fixtures";
+import { removalOf } from "../lib/removeSource";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -132,7 +133,16 @@ export const handlers = {
   },
   deleteSource: ({ docket, name }, s) => {
     s.sources = s.sources.filter((x) => !(x.docket === docket && x.name === name));
+    const { removed, kept } = removalOf(s.items, docket, name);
+    s.items = s.items.filter((i) => {
+      if (i.source !== name || i.docket?.name !== docket) return true;
+      if (i.status === "triage" && !i.session && !i.docket?.dirs.length) return false;
+      i.source = `${name} (removed)`;
+      return true;
+    });
     changed("sources-changed");
+    changed("items-changed");
+    return { removed, kept };
   },
   updateSourceConfig: ({ docket, name, config }, s) => {
     sourceOf(s, docket, name).config = config;

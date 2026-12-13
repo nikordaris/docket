@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ask } from "./lib/ask";
+import { removeSource } from "./lib/removeSource";
 import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 
@@ -97,10 +97,11 @@ export function SourcePage({
           </button>
           <button onClick={() => api.setSourcePaused(docket, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
           <button
-            onClick={async () => {
-              if (await ask(`Remove source ${s.name} from ${docket}? Its items stay in the docket.`, "Remove"))
-                api.deleteSource(docket, s.name).then(onGone).catch(fail);
-            }}
+            onClick={() =>
+              removeSource(docket, s.name)
+                .then((done) => done && onGone())
+                .catch(fail)
+            }
           >
             Remove
           </button>

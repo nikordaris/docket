@@ -194,7 +194,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "delete_source",
-                    "Delete a source. Its items stay in the docket.",
+                    "Delete a source. Its items still in triage are deleted with it; the rest stay in the docket, detached from the source (their source becomes `<name> (removed)`) so nothing syncs them.",
                     obj(json!({ "name": { "type": "string" } }), &["name"]),
                 ),
                 tool("get_docket", "This docket and its workspace plugin instances, with status and errors.", obj(json!({}), &[])),
@@ -382,8 +382,8 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         }
         "delete_source" => {
             let n = str_arg(args, "name")?;
-            inner.delete_source(&docket()?, &n)?;
-            Ok(json!({ "deleted": n }))
+            let r = inner.delete_source(&docket()?, &n)?;
+            Ok(json!({ "deleted": n, "itemsRemoved": r.removed, "itemsKept": r.kept }))
         }
         "get_docket" => {
             let d = docket()?;

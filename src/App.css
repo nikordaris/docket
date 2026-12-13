@@ -270,3 +270,4 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .end-session { font-size: 12px; }
 .hide-chat { font-size: 16px; line-height: 1; }
+tr.reviewing td { background: var(--sel); }

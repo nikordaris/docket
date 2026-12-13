@@ -121,7 +121,9 @@ export default function App() {
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [dockets, setDockets] = useState<Docket[]>([]);
+  /** Every docket; null until the first load. */
+  const [docketList, setDockets] = useState<Docket[] | null>(null);
+  const dockets = docketList ?? [];
   /** The current docket (kept across restarts): a name, or old items in none. */
   const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
   const pickDocket = (d: string) => {
@@ -129,19 +131,21 @@ export default function App() {
     setDocketPick(d);
   };
   const hasNone = items.some((i) => !i.docket);
-  // None picked, or a deleted one, falls back to the first docket (once dockets have loaded);
-  // `ALL_DOCKETS` is left only when there are none.
+  // None picked, or a deleted one, falls back to the first docket once dockets have loaded, and to
+  // `ALL_DOCKETS` when there are none. Until they load, the pick stands.
   const firstDocket = [...dockets].sort((a, b) => a.name.localeCompare(b.name))[0]?.name ?? ALL_DOCKETS;
   const docket =
     docketPick === NO_DOCKET && hasNone
       ? NO_DOCKET
-      : !dockets.length
+      : !docketList
         ? docketPick === NO_DOCKET
           ? ALL_DOCKETS
           : docketPick
-        : dockets.some((d) => d.name === docketPick)
-          ? docketPick
-          : firstDocket;
+        : !dockets.length
+          ? ALL_DOCKETS
+          : dockets.some((d) => d.name === docketPick)
+            ? docketPick
+            : firstDocket;
   const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
 
   /** Open tabs per docket context besides Overview: `source:<name>` (`source:` is a new one),
@@ -457,7 +461,10 @@ export default function App() {
               <SettingsPage />
             ) : p.kind === "new-docket" ? (
               <NewDocketPage
-                onCreated={(name) => {
+                onCreated={async (name) => {
+                  // Load the list first: a docket not in it yet stands for the first one, which would
+                  // send you straight back.
+                  setDockets(await api.listDockets());
                   closeDocketTab(id);
                   openDocket(name);
                 }}
@@ -523,8 +530,11 @@ export default function App() {
               active={nav.ctx === ctxKey ? nav.tab : "overview"}
               onActivate={(id, replace) => go({ ctx: ctxKey, tab: id }, replace)}
               onCloseFixed={(id) => closeDocketTab(id)}
-              loadRoots={() => api.docketRoots(docketName).then((r) => ((docketRoot.current = r[0]?.path ?? null), r))}
-              rootsKey={ctxKey}
+              // Not before the dockets load: the remembered docket may be gone.
+              loadRoots={() =>
+                docketList ? api.docketRoots(docketName).then((r) => ((docketRoot.current = r[0]?.path ?? null), r)) : Promise.resolve([])
+              }
+              rootsKey={`${ctxKey}:${!!docketList}`}
               showInTree={(p) => !!docketRoot.current && docketVisible(docketRoot.current, p, docketName ? "docket" : "all")}
               guardDataDir={false}
               bound

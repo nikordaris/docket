@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
 import { PluginReview } from "./PluginReview";
+import { useReveal } from "./lib/reveal";
 
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -15,6 +16,8 @@ export function PluginsTable(props: {
 }) {
   const [review, setReview] = useState<{ id: string; files: DocTab[] } | null>(null);
   const reviewed = review && props.plugins.find((p) => p.id === review.id);
+  // The review opens below the table, often off screen: scroll to its top.
+  const reviewPanel = useReveal<HTMLDivElement>(review?.id, "start");
   const fail = (e: unknown) => props.onError(String(e));
   return (
     <>
@@ -28,7 +31,7 @@ export function PluginsTable(props: {
         </thead>
         <tbody>
           {props.plugins.map((p) => (
-            <tr key={p.id}>
+            <tr key={p.id} className={review?.id === p.id ? "reviewing" : undefined}>
               <td>
                 <strong>{p.name ?? p.id}</strong>
                 <div className="muted">
@@ -51,9 +54,14 @@ export function PluginsTable(props: {
                 {p.enabled ? (
                   <button onClick={() => api.disablePlugin(props.kind, p.id).then(props.onChange).catch(fail)}>Disable</button>
                 ) : (
-                  !p.manifestError && (
-                    <button onClick={() => api.pluginFiles(props.kind, p.id).then((files) => setReview({ id: p.id, files }))}>Review & enable</button>
-                  )
+                  !p.manifestError &&
+                  (review?.id === p.id ? (
+                    <span className="muted">Reviewing below</span>
+                  ) : (
+                    <button onClick={() => api.pluginFiles(props.kind, p.id).then((files) => setReview({ id: p.id, files })).catch(fail)}>
+                      Review & enable
+                    </button>
+                  ))
                 )}
               </td>
             </tr>
@@ -68,32 +76,34 @@ export function PluginsTable(props: {
         </tbody>
       </table>
       {review && reviewed && (
-        <PluginReview
-          title={`Review ${reviewed.name ?? review.id}`}
-          intro={
-            <>
-              <p>
-                {props.enabling} It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
-                can.
-              </p>
-              <p>
-                Environment variables it asks for: {reviewed.env.length ? reviewed.env.map((v) => <code key={v}>{v} </code>) : <em>none</em>}
-              </p>
-            </>
-          }
-          files={review.files}
-          openFile="plugin.json"
-          onEnable={() =>
-            api
-              .enablePlugin(props.kind, review.id)
-              .then(() => {
-                setReview(null);
-                props.onChange();
-              })
-              .catch(fail)
-          }
-          onCancel={() => setReview(null)}
-        />
+        <div ref={reviewPanel}>
+          <PluginReview
+            title={`Review ${reviewed.name ?? review.id}`}
+            intro={
+              <>
+                <p>
+                  {props.enabling} It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
+                  can.
+                </p>
+                <p>
+                  Environment variables it asks for: {reviewed.env.length ? reviewed.env.map((v) => <code key={v}>{v} </code>) : <em>none</em>}
+                </p>
+              </>
+            }
+            files={review.files}
+            openFile="plugin.json"
+            onEnable={() =>
+              api
+                .enablePlugin(props.kind, review.id)
+                .then(() => {
+                  setReview(null);
+                  props.onChange();
+                })
+                .catch(fail)
+            }
+            onCancel={() => setReview(null)}
+          />
+        </div>
       )}
     </>
   );

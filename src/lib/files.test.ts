@@ -6,6 +6,7 @@ import {
   isDirty,
   isProbablyBinary,
   isReadOnly,
+  readOnlyReason,
   labelFor,
   loadedFolders,
   rangeHeading,
@@ -109,6 +110,11 @@ describe("file helpers", () => {
     expect(isReadOnly("/w/items/s/doc.md", "/w/items/s")).toBe(true);
     expect(isReadOnly("/w/items/s/item.json", "/w/items/s")).toBe(true);
     expect(isReadOnly("/w/items/s/notes/a.md", "/w/items/s")).toBe(false);
+    // A docket's index, from any context (the docket's tree has no data folder to guard).
+    expect(isReadOnly("/d/dockets/web/items.json", null)).toBe(true);
+    expect(readOnlyReason("/d/dockets/web/items.json")).toMatch(/index Docket rebuilds/);
+    expect(isReadOnly("/d/dockets/web/sources.json", null)).toBe(false);
+    expect(isReadOnly("/d/dockets/web/items/s/items.json", null)).toBe(false);
   });
 
   it("labels files by their explorer root", () => {

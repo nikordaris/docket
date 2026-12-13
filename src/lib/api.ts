@@ -194,7 +194,8 @@ export const api = {
   createSource: (docket: string, name: string, plugin: string, config: Record<string, string>) =>
     invoke<void>("create_source", { docket, name, plugin, config }),
   setSourcePaused: (docket: string, name: string, paused: boolean) => invoke<void>("set_source_paused", { docket, name, paused }),
-  deleteSource: (docket: string, name: string) => invoke<void>("delete_source", { docket, name }),
+  /** Its triage items go with it; the rest stay, detached (their source becomes `<name> (removed)`). */
+  deleteSource: (docket: string, name: string) => invoke<{ removed: number; kept: number }>("delete_source", { docket, name }),
   updateSourceConfig: (docket: string, name: string, config: Record<string, string>) =>
     invoke<void>("update_source_config", { docket, name, config }),
   updateWorkspaceConfig: (docket: string, name: string, config: Record<string, string>) =>

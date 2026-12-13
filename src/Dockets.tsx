@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { sourceDot } from "./lib/dots";
 import { ask } from "./lib/ask";
+import { useReveal } from "./lib/reveal";
+import { removeSource } from "./lib/removeSource";
 import { ConfigSummary, NAME_RE, NewFromPlugin } from "./Plugins";
 
 /** The form to make a docket. */
@@ -66,6 +68,8 @@ export function DocketPage({
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The form opens under Workspaces, below the sources: bring it into view.
+  const addForm = useReveal<HTMLDivElement>(adding);
 
   const load = useCallback(() => {
     api.listDockets().then(setDockets);
@@ -118,8 +122,6 @@ export function DocketPage({
         <div className="actions">
           <button onClick={() => onOpen({ kind: "source", docket: w.name, name: null })}>Add source</button>
           <button
-            disabled={!hasEnabled}
-            title={hasEnabled ? "" : "Enable a workspace plugin in Settings first"}
             onClick={() => {
               setError(null);
               setAdding(true);
@@ -142,7 +144,7 @@ export function DocketPage({
           </button>
         </div>
       </div>
-      {error && <p className="error">{error}</p>}
+      {error && !adding && <p className="error">{error}</p>}
       <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to set up its sources and workspaces.</p>
       <div className="stats">
         {stats.map(([label, n]) => (
@@ -196,10 +198,7 @@ export function DocketPage({
                   {s.pluginReady && !s.paused && <button onClick={() => run(api.syncNow(w.name, s.name))}>Sync now</button>}
                   <button onClick={() => run(api.setSourcePaused(w.name, s.name, !s.paused))}>{s.paused ? "Resume" : "Pause"}</button>
                   <button
-                    onClick={async () => {
-                      if (await ask(`Remove source ${s.name} from ${w.name}? Its items stay in the docket.`, "Remove"))
-                        run(api.deleteSource(w.name, s.name));
-                    }}
+                    onClick={() => run(removeSource(w.name, s.name))}
                   >
                     Remove
                   </button>
@@ -212,24 +211,39 @@ export function DocketPage({
         <p className="muted">No sources yet. Add one to fill this docket.</p>
       )}
       <h3>Workspaces</h3>
-      {!hasEnabled && <p className="warn">No workspace plugin is enabled. Review and enable one in Settings to add a repo.</p>}
-      {adding && (
-        <NewFromPlugin
-          title={`Add a workspace to ${w.name}`}
-          plugins={plugins}
-          namePlaceholder="e.g. web, api"
-          submitLabel="Add"
-          onCreate={(n, plugin, config) =>
-            api
-              .addWorkspacePlugin(w.name, n, plugin, config)
-              .then(() => {
-                setAdding(false);
-                load();
-              })
-              .catch(fail)
-          }
-          onCancel={() => setAdding(false)}
-        />
+      {!hasEnabled && !adding && <p className="warn">No workspace plugin is enabled. Review and enable one in Settings to add a repo.</p>}
+      {adding && !hasEnabled && (
+        <div className="review" ref={addForm}>
+          <h3>Add a workspace to {w.name}</h3>
+          <p>No workspace plugin is enabled yet. Review and enable one (such as Git repository) in Settings, then add the workspace here.</p>
+          <div className="review-actions">
+            <button className="primary" onClick={() => onOpen({ kind: "settings" })}>
+              Open Settings
+            </button>
+            <button onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {adding && hasEnabled && (
+        <div ref={addForm}>
+          {error && <p className="error">{error}</p>}
+          <NewFromPlugin
+            title={`Add a workspace to ${w.name}`}
+            plugins={plugins}
+            namePlaceholder="e.g. web, api"
+            submitLabel="Add"
+            onCreate={(n, plugin, config) =>
+              api
+                .addWorkspacePlugin(w.name, n, plugin, config)
+                .then(() => {
+                  setAdding(false);
+                  load();
+                })
+                .catch(fail)
+            }
+            onCancel={() => setAdding(false)}
+          />
+        </div>
       )}
       {w.plugins.length ? (
         <table>

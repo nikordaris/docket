@@ -172,10 +172,25 @@ export function tabsReducer(tabs: FileTab[], a: TabAction): FileTab[] {
   }
 }
 
-/** Files Docket rewrites on every sync; edits there would be lost. */
+/** A docket's `items.json`: an index Docket rebuilds from the item records. */
+export const isDocketIndex = (path: string) => /\/dockets\/[^/]+\/items\.json$/.test(path);
+
+/** Files Docket rewrites (on every sync, or every item change); edits there would be lost. */
 export function isReadOnly(path: string, dataDir: string | null): boolean {
+  if (isDocketIndex(path)) return true;
   if (!dataDir) return false;
   return path === join(dataDir, "doc.md") || path === join(dataDir, "item.json");
+}
+
+/** Why a read-only file can't be edited, and where to make the change instead. */
+export function readOnlyReason(path: string): string {
+  if (isDocketIndex(path)) {
+    return (
+      "Read-only: an index Docket rebuilds from the items whenever one changes. Change items in the queue " +
+      "(status, tags), or ask the docket's Claude session; to stop an item, decline it."
+    );
+  }
+  return "Read-only: Docket rewrites this file from the source on every sync.";
 }
 
 /** The tab label for `path`: the explorer root's label plus the path inside it. */
