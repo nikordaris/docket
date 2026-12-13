@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
+import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { sourceDot } from "./Sidebar";
 import { ask } from "./lib/ask";
 import { ConfigSummary, NAME_RE, NewFromPlugin } from "./Plugins";
@@ -103,10 +103,10 @@ export function DocketPage({
   const here = items.filter((i) => i.docket?.name === w.name);
   const count = (f: (i: Item) => boolean) => here.filter(f).length;
   const stats: [string, number][] = [
-    ["open", count((i) => i.state === "open")],
+    ...STATUSES.map((s): [string, number] => [STATUS_LABEL[s].toLowerCase(), count((i) => i.status === s)]),
     ["with a session", count((i) => !!i.session)],
-    ["closed at source", count((i) => i.state === "closed_at_source")],
-    ["done", count((i) => i.state === "done")],
+    // The source closed these but you haven't settled them yet.
+    ["closed at source", count((i) => i.sourceState === "closed" && isActive(i.status))],
   ];
 
   return (

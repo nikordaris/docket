@@ -159,7 +159,7 @@ mod tests {
         let settings = write_settings(&store, &tools, "s-abc", &[]).unwrap();
         std::fs::write(
             store.item_dir("s-abc").join("item.json"),
-            r#"{"title":"Fix retry loop","source":"github-prs","id":"o/n#1","tags":{"repo":"o/n"},"userTags":{"jira":"X-1"}}"#,
+            r#"{"title":"Fix retry loop","source":"github-prs","id":"o/n#1","tags":{"repo":"o/n"},"userTags":{"jira":"X-1"},"status":"in_progress","sourceState":"closed"}"#,
         )
         .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
@@ -168,6 +168,7 @@ mod tests {
         assert!(out.contains("jira=X-1"));
         assert!(out.contains("doc.md"));
         assert!(out.contains("notes"));
+        assert!(out.contains("closed at the source"), "{out}");
 
         // In a docket: the data folder and each plugin's directories and context.
         let data = t.path().join("ws/items/s-abc");
@@ -178,5 +179,7 @@ mod tests {
         assert!(out.contains("in docket docket"), "{out}");
         assert!(out.contains(&format!("{}/notes", data.display())), "{out}");
         assert!(out.contains("/ws/code/wt") && out.contains("Read its CLAUDE.md."), "{out}");
+        // How to keep the item's Docket status current.
+        assert!(out.contains("`set_item_status`") && out.contains("in_progress"), "{out}");
     }
 }

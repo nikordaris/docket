@@ -52,6 +52,15 @@ def main():
             if p.get("context"):
                 line += f". {p['context']}"
             lines.append(line)
+    status = rec.get("status", "?")
+    lines.append(
+        f"Docket status: {status} (triage → todo → in_progress → done; declined archives it). "
+        "Keep it current as you work with the docket `set_item_status` tool (e.g. `done` when the work is "
+        "finished and the user agrees), and set your own tags with `tag_item`. These statuses never change "
+        "anything at the source."
+    )
+    if rec.get("sourceState") == "closed":
+        lines.append("This item is closed at the source. Tell the user; they decide whether it is done or declined.")
     lines.append("Docket's sources are read-only: do not post, comment, push or merge unless the user asks.")
     print("\n".join(lines))
 

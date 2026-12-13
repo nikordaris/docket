@@ -64,13 +64,31 @@ sessions. When you open an item, the docket's workspace plugins prepare what it 
 starts in the data folder with those directories as additional directories in its settings. Ending the session
 releases them; the item stays in its docket. See `workspace-plugins/README.md`.
 
+Every item has Docket's own **status**, kept apart from the source's:
+
+| Status | Set by |
+| --- | --- |
+| `triage` | sync, when the item first arrives |
+| `todo` | you or Claude, accepting it |
+| `in_progress` | starting its Claude session (ending the session leaves it in progress) |
+| `done` | you or Claude |
+| `declined` | you or Claude: an archive you can look through and revive from |
+
+When the source closes an item, Docket marks it **closed at source** and leaves the status alone, so you decide
+whether it's done or declined. Each docket also has `items.json`, an index of its items (slug, title, status,
+source state, folder, tags), which Docket rewrites on every change.
+
 Each docket has its own **Claude session**, for managing that docket (its items, sources and workspace plugins); it
-runs in the docket's folder and can't reach other dockets. Each item has its own session too. There is no
-app-wide session. Pick a docket in the sidebar or the queue's Docket menu to see its page, queue and session; pick
-**All dockets** to see every docket's queue merged, with the source and tag filters working inside either. Two
-dockets may have sources that list the same issue or PR (one fixes it, another tracks it): each keeps its own copy,
-with its own session. Deleting a docket deletes its items, sources, folder and session; Docket refuses while any of
-its items has a session.
+runs in the docket's folder and can't reach other dockets. It triages new items and settles ones the source closed
+with the MCP tools (see below): `list_items` (filter by status or source state), `set_item_status` and `tag_item`.
+Each item has its own session too, which can set its own item's status and tags. There is no app-wide session.
+
+Pick a docket in the sidebar or the queue's Docket menu to see its page, queue and session; pick **All dockets** to
+see every docket's queue merged. The queue shows active items (triage, todo, in progress) by default; filter by
+status to see done or declined ones. The source and tag filters work inside either. Two dockets may have sources
+that list the same issue or PR (one fixes it, another tracks it): each keeps its own copy, with its own session.
+Deleting a docket deletes its items, sources, folder and session; Docket refuses while any of its items has a
+session.
 
 Before dockets, the same folders were **workspaces** (`~/.docket/workspaces/<name>/workspace.json`), sources were
 global (`~/.docket/sources/<name>/source.json`) and an item only got a workspace when opened. On start, Docket moves
@@ -96,7 +114,7 @@ session's instructions or settings, Docket restarts it the next time you open Se
 
 Claude sessions don't edit `item.json`, `sources.json` or `docket.json` themselves. They call Docket's MCP tools
 (`mcp__docket__*`), which run through the same code and locks as the UI. So each change is checked (only user tags
-and open/done on items; source settings checked against the plugin), two sessions or a session and sync can't
+and Docket's status on items; source settings checked against the plugin), two sessions or a session and sync can't
 overwrite each other, and the UI updates right away. Their settings keep those files read-only to them. Prose
 (`doc.md`, notes) is still edited as files.
 
@@ -105,7 +123,7 @@ each session with `--mcp-config` pointing at a config it writes (`sessions/docke
 `items/<slug>/mcp.json`). That config runs `docket mcp --socket … --as <caller>`, the app's own binary as a small
 stdio MCP server that passes each tool call to the socket. Nothing goes in your global Claude config.
 The caller picks the tools: a docket's session (`--as docket:<name>`) gets that docket's items, sources and workspace plugins, and nothing of other dockets; an item session gets
-`get_item`, `tag_item` and `set_item_state` for its own item only. `delete_source` asks first; through Remote
+`get_item`, `tag_item` and `set_item_status` for its own item only. `delete_source` asks first; through Remote
 Control the prompt reaches your phone. If the app isn't running, calls fail with a message saying so and work
 again once it's back; the session keeps going. Roles keep sessions on their own work; they aren't a security boundary
 against other programs running as you.

@@ -1,6 +1,6 @@
 //! Opening an item: its workspace directory, settings, Herdr workspace and Claude agent.
 use crate::hooks;
-use crate::store::{Store, DocketBinding};
+use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
 use crate::docket::{self, DocketError};
 use serde::Serialize;
@@ -121,11 +121,14 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         ];
         herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
     }
-    if item.session.as_deref() != Some(&name) || item.docket != binding {
+    // Starting work on it puts it in progress, whatever it was (opening a done or declined item
+    // revives it). Ending the session later leaves the status alone.
+    if item.session.as_deref() != Some(&name) || item.docket != binding || item.status != Status::InProgress {
         store.update_item(slug, |now| {
             let mut r = now?;
             r.session = Some(name.clone());
             r.docket = binding.clone();
+            r.status = Status::InProgress;
             Some(r)
         })?;
     }
@@ -274,7 +277,7 @@ impl Herdr for HerdrCli {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::store::{ItemRecord, ItemState};
+    use crate::store::{ItemRecord, SourceState};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -317,7 +320,8 @@ pub(crate) mod tests {
                 tags: Default::default(),
                 user_tags: Default::default(),
                 payload: serde_json::Value::Null,
-                state: ItemState::Open,
+                status: Status::Triage,
+                source_state: SourceState::Open,
                 session: session.map(str::to_string),
                 docket: None,
             })
@@ -396,9 +400,11 @@ pub(crate) mod tests {
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.docket_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
 
+        assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
+        assert_eq!(it.status, Status::InProgress, "ending the session keeps it in progress");
         let b = it.docket.unwrap();
         assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0));
         assert!(herdr.agents.lock().unwrap().is_empty());

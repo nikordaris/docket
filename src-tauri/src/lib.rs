@@ -66,7 +66,7 @@ pub fn run() {
             app::read_docs,
             app::item_roots,
             app::set_user_tags,
-            app::set_done,
+            app::set_status,
             app::save_selection,
             app::read_selection,
             app::clear_selection,

@@ -103,6 +103,11 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .queue li { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .queue li.sel { background: var(--sel); }
 .queue li.done .title { color: var(--muted); text-decoration: line-through; }
+.queue li.declined .title { color: var(--muted); }
+.badge.status.triage { color: var(--accent); border-color: var(--accent); }
+.badge.status.in_progress { color: #2e9e5b; border-color: #2e9e5b; }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+.status-pick { font-size: 11px; padding: 0 2px; }
 .queue li.empty { color: var(--muted); cursor: default; }
 .row1 { display: flex; gap: 8px; justify-content: space-between; }
 .title { font-weight: 500; }

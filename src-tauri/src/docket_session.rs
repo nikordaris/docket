@@ -61,17 +61,25 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          - `sources.json`: what fills the docket, `{{\"sources\": [...]}}`, each with `name`, `plugin` (a folder in \
          `{root}/source-plugins/`), `config`, `paused`.\n\
          - `items/<slug>/`: each item's folder: `item.json` (a copy of the item: `slug`, `source`, `id`, `title`, \
-         `updatedAt`, `tags` from the source, `userTags` (the user's; they win over `tags`), `payload`, `state` \
-         (`open`, `closed_at_source` or `done`), `session`, `docket`), `doc.md` (its document) and `notes/*.md`.\n\
+         `updatedAt`, `tags` from the source, `userTags` (the user's; they win over `tags`), `payload`, `status` \
+         (Docket's own: `triage`, `todo`, `in_progress`, `done`, or `declined`, an archive the user can revive \
+         from), `sourceState` (`open` or `closed`: what the source says, which never changes `status`), \
+         `session`, `docket`), `doc.md` (its document) and `notes/*.md`.\n\
+         - `items.json`: an index of the docket, newest first, each line with `slug`, `title`, `status`, \
+         `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
+         rewrites it on every change; read it, don't edit it.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
          ## Changing the docket\n\n\
          Read the files freely, but make every change with the `docket` MCP tools (`list_items`, `get_item`, \
-         `tag_item`, `set_item_state`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, \
+         `tag_item`, `set_item_status`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, \
          `delete_source`, `get_docket`, `list_plugins`, `add_workspace_plugin`). They only reach this docket, \
          check the change, don't collide with sync or other sessions, and the app shows the result right away. \
          The JSON files are read-only to you. If a tool says Docket isn't running, tell the user; don't edit the \
          files instead.\n\n\
-         - Items: you can change user tags and mark items done or open; sync and sessions own the rest.\n\
+         - Items: you can change user tags and Docket's status (`set_item_status`); sync and sessions own the \
+         rest. New items arrive in `triage`; help the user triage them into `todo` or `declined`. When the \
+         source closes an item (`sourceState: closed`), point it out and let the user decide. Opening a session \
+         puts an item in `in_progress` by itself.\n\
          - Sources: a source only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys. \
          Another docket may have a source listing the same item; each docket keeps its own copy.\n\
          - Workspace plugins: `add_workspace_plugin` runs the plugin's setup (a clone, for example) in the \
@@ -196,6 +204,7 @@ mod tests {
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read the whole docket: {deny:?}");
         assert!(prompt.contains("docket, `web`") && prompt.contains("sources.json") && prompt.contains("items/<slug>/"));
         assert!(prompt.contains("`tag_item`") && prompt.contains("read-only to you") && prompt.contains("Other dockets are not yours"));
+        assert!(prompt.contains("items.json") && prompt.contains("`set_item_status`"), "{prompt}");
     }
 
     #[test]

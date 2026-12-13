@@ -202,7 +202,7 @@ export default function App() {
       {chatHead(
         `Claude · ${item.title}`,
         <>
-          {item.state === "closed_at_source" && <span className="badge">closed at source</span>}
+          {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
           {(item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
             <button className="end-session" onClick={endSession} title="End the session and delete its working folders">
               End session

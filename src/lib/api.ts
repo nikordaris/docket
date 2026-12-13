@@ -2,7 +2,21 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Selection } from "./selection";
 
 export type Tags = Record<string, string>;
-export type ItemState = "open" | "closed_at_source" | "done";
+/** Docket's own status. Sync sets `triage` on new items and opening a session sets `in_progress`; the
+ * rest is up to you or Claude. `declined` is an archive you can revive from. */
+export type Status = "triage" | "todo" | "in_progress" | "done" | "declined";
+export const STATUSES: Status[] = ["triage", "todo", "in_progress", "done", "declined"];
+export const STATUS_LABEL: Record<Status, string> = {
+  triage: "Triage",
+  todo: "Todo",
+  in_progress: "In progress",
+  done: "Done",
+  declined: "Declined",
+};
+/** Shown in the queue unless you ask for done or declined ones. */
+export const isActive = (s: Status) => s !== "done" && s !== "declined";
+/** What the source says. It never changes `status`; you decide what a closed item means. */
+export type SourceState = "open" | "closed";
 
 export interface Item {
   slug: string;
@@ -13,7 +27,8 @@ export interface Item {
   tags: Tags;
   userTags: Tags;
   payload: unknown;
-  state: ItemState;
+  status: Status;
+  sourceState: SourceState;
   session: string | null;
   /** The docket the item is in (its source belongs to that docket). `dirs` are what the docket's
    * workspace plugins prepared when the item was opened; empty until then. `null` only for old items
@@ -119,7 +134,7 @@ export const api = {
   /** Also grants the webview file access to these folders. */
   itemRoots: (slug: string) => invoke<Root[]>("item_roots", { slug }),
   setUserTags: (slug: string, tags: Tags) => invoke<void>("set_user_tags", { slug, tags }),
-  setDone: (slug: string, done: boolean) => invoke<void>("set_done", { slug, done }),
+  setStatus: (slug: string, status: Status) => invoke<void>("set_status", { slug, status }),
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
   readSelection: (slug: string) => invoke<Selection | null>("read_selection", { slug }),
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
