@@ -476,11 +476,12 @@ pub(crate) mod tests {
 
     #[test]
     fn same_item_id_from_two_sources_gets_two_agents() {
-        let a = agent_name("github-prs-62486e508c75");
-        let b = agent_name("study-quest-62486e508c75");
+        let id = "62486e508c75";
+        let a = agent_name(&format!("source-a-{id}"));
+        let b = agent_name(&format!("source-b-{id}"));
         assert_ne!(a, b);
         assert!(a.starts_with("dk-") && a.len() == 15, "{a}");
-        assert_eq!(a, agent_name("github-prs-62486e508c75"));
+        assert_eq!(a, agent_name(&format!("source-a-{id}")));
     }
 
     #[test]
