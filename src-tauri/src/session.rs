@@ -20,6 +20,8 @@ pub enum OpenError {
     Workspace(#[from] DocketError),
     #[error("herdr: {0}")]
     Herdr(String),
+    #[error("{0}")]
+    Sandbox(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -138,6 +140,10 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     if !herdr.agent_alive(&name) {
+        // The settings require the sandbox, so Claude would refuse to start without it. Say why here.
+        if let Some(msg) = hooks::sandbox_missing(tools) {
+            return Err(OpenError::Sandbox(msg));
+        }
         let settings = hooks::write_settings(store, tools, slug, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
