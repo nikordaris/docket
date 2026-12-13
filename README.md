@@ -150,3 +150,21 @@ the shim.
    docket within a minute. The docket's Claude session, in the panel on its page, can do steps 2 and 3 for you.
 4. Pick an item → Start Claude session. It opens in its docket; PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the chat panel.
+
+## License
+
+Docket is source-available under the [PolyForm Shield License 1.0.0](LICENSE). In short, and not as legal
+advice:
+
+- **You can** use Docket for anything, personal or professional (including at your job, for your company's
+  work), read and change the code, and share it with the license attached.
+- **You can't** use it to provide a product that competes with Docket: selling it, rebranding it, or offering
+  it (or something built on it) as a substitute. That holds even if the product is free.
+
+If you want terms that aren't covered, open an issue. The open-source software Docket is built with and runs
+(including Herdr, Apache-2.0) is listed with its licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Support Docket
+
+Docket is maintained in spare time. If it's useful to you, you can [sponsor it on GitHub](https://github.com/sponsors/nikordaris).
