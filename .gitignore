@@ -32,3 +32,8 @@ spike/target/
 # Build and tool caches
 __pycache__/
 *.tsbuildinfo
+
+# Storybook
+storybook-static/
+*storybook.log
+shots/

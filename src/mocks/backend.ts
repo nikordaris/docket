@@ -1,0 +1,296 @@
+/** A fake Docket backend for Storybook: Tauri's IPC is mocked (`@tauri-apps/api/mocks`) and every
+ * command in `src/lib/api.ts` is answered from an in-memory `State`. The real React app runs
+ * unchanged on top of it.
+ *
+ * `handlers` must cover every `api` method (it's typed against `api`), so adding a command without a
+ * mock fails `tsc`. A command nobody mocks (a plugin call, say) throws and is recorded in
+ * `window.__shots.errors`, which fails the screenshot run. */
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import { api, type DocTab, type Docket, type Root } from "../lib/api";
+import { HOME, defaultState, findItem, itemDir, type State } from "./fixtures";
+import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
+
+type Api = typeof api;
+// The invoke arguments are the command's named arguments; handlers read the ones they need.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Args = Record<string, any>;
+type Out<K extends keyof Api> = Awaited<ReturnType<Api[K]>>;
+type Handlers = { [K in keyof Api]: (a: Args, s: State, ctx: Ctx) => Out<K> | Promise<Out<K>> };
+
+interface Ctx {
+  transcripts: Transcripts;
+  ptys: Set<number>;
+  nextPty: { n: number };
+}
+
+const changed = (event: "items-changed" | "dockets-changed" | "sources-changed") => {
+  void emit(event);
+};
+
+const item = (s: State, slug: string) => {
+  const i = findItem(s, slug);
+  if (!i) throw new Error(`no item ${slug}`);
+  return i;
+};
+const docket = (s: State, name: string): Docket => {
+  const d = s.dockets.find((x) => x.name === name);
+  if (!d) throw new Error(`no docket ${name}`);
+  return d;
+};
+const sourceOf = (s: State, docket: string, name: string) => {
+  const x = s.sources.find((y) => y.docket === docket && y.name === name);
+  if (!x) throw new Error(`no source ${docket}/${name}`);
+  return x;
+};
+
+export const handlers = {
+  listItems: (_a, s) => structuredClone(s.items),
+  readDocs: ({ slug }, s) => structuredClone(s.docs[slug] ?? []),
+  itemRoots: ({ slug }, s) => {
+    const i = item(s, slug);
+    const roots: Root[] = [{ label: "Item", path: itemDir(slug) }];
+    for (const d of i.docket?.dirs ?? []) roots.push({ label: d.split("/").slice(-3).join("/"), path: d });
+    return roots;
+  },
+  docketRoots: ({ name }) => [{ label: "Docket", path: name ? `${HOME}/dockets/${name}` : HOME }],
+  setUserTags: ({ slug, tags }, s) => {
+    item(s, slug).userTags = tags;
+    changed("items-changed");
+  },
+  setStatus: ({ slug, status }, s) => {
+    item(s, slug).status = status;
+    changed("items-changed");
+  },
+  saveSelection: ({ slug, selection }, s) => {
+    s.selections[slug] = selection;
+  },
+  readSelection: ({ slug }, s) => s.selections[slug] ?? null,
+  clearSelection: ({ slug }, s) => {
+    s.selections[slug] = null;
+  },
+  openItem: ({ slug }, s) => {
+    const i = item(s, slug);
+    i.session ??= `dk-${slug.slice(-12)}`;
+    if (i.status === "triage" || i.status === "todo") i.status = "in_progress";
+    changed("items-changed");
+    return { agent: i.session, cwd: i.docket?.cwd ?? itemDir(slug) };
+  },
+  closeItem: ({ slug }, s) => {
+    const i = item(s, slug);
+    i.session = null;
+    if (i.docket) i.docket.dirs = [];
+    changed("items-changed");
+    return [];
+  },
+  sessionAlive: ({ slug }, s) => !!findItem(s, slug)?.session,
+  ptySpawn: ({ term, onData }, s, ctx) => {
+    const id = ++ctx.nextPty.n;
+    ctx.ptys.add(id);
+    const key = termKey(term);
+    const steps =
+      ctx.transcripts[key] ??
+      (term.kind === "agent" || term.kind === "chat" ? [welcome()] : [shell(term.kind === "home" ? "~/.docket" : "~")]);
+    // `onData` is the Channel the app created; the mock hands it over as is.
+    void play(key, steps, (out) => onData.onmessage(out), s, () => ctx.ptys.has(id));
+    return id;
+  },
+  ptyWrite: () => undefined,
+  ptyResize: () => undefined,
+  ptyKill: ({ id }, _s, ctx) => {
+    ctx.ptys.delete(id);
+  },
+  listPlugins: ({ kind }, s) => structuredClone(s.plugins[kind as "source" | "workspace"]),
+  pluginFiles: ({ kind, id }, s) => structuredClone(s.pluginFiles[`${kind}:${id}`] ?? ([] as DocTab[])),
+  enablePlugin: ({ kind, id }, s) => {
+    const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
+    if (p) Object.assign(p, { enabled: true, changed: false });
+    changed("sources-changed");
+  },
+  disablePlugin: ({ kind, id }, s) => {
+    const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
+    if (p) p.enabled = false;
+    changed("sources-changed");
+  },
+  listSources: (_a, s) => structuredClone(s.sources),
+  createSource: ({ docket, name, plugin, config }, s) => {
+    s.sources.push({
+      docket,
+      name,
+      plugin,
+      config,
+      paused: false,
+      pluginReady: true,
+      intervalSeconds: 300,
+      status: { lastSync: null, lastError: null, lastReport: null },
+    });
+    changed("sources-changed");
+  },
+  setSourcePaused: ({ docket, name, paused }, s) => {
+    sourceOf(s, docket, name).paused = paused;
+    changed("sources-changed");
+  },
+  deleteSource: ({ docket, name }, s) => {
+    s.sources = s.sources.filter((x) => !(x.docket === docket && x.name === name));
+    changed("sources-changed");
+  },
+  updateSourceConfig: ({ docket, name, config }, s) => {
+    sourceOf(s, docket, name).config = config;
+    changed("sources-changed");
+  },
+  updateWorkspaceConfig: ({ docket: d, name, config }, s) => {
+    const p = docket(s, d).plugins.find((x) => x.name === name);
+    if (p) p.config = config;
+    changed("dockets-changed");
+  },
+  syncNow: ({ docket, name }, s) => {
+    sourceOf(s, docket, name).status.lastError = null;
+    changed("sources-changed");
+  },
+  listDockets: (_a, s) => structuredClone(s.dockets),
+  createDocket: ({ name }, s) => {
+    s.dockets.push({ name, plugins: [] });
+    changed("dockets-changed");
+  },
+  deleteDocket: ({ name }, s) => {
+    s.dockets = s.dockets.filter((d) => d.name !== name);
+    s.items = s.items.filter((i) => i.docket?.name !== name);
+    s.sources = s.sources.filter((x) => x.docket !== name);
+    changed("dockets-changed");
+    changed("items-changed");
+  },
+  addWorkspacePlugin: ({ docket: d, name, plugin, config }, s) => {
+    docket(s, d).plugins.push({ name, plugin, config, status: "creating", error: null });
+    changed("dockets-changed");
+  },
+  retryWorkspacePlugin: ({ docket: d, name }, s) => {
+    const p = docket(s, d).plugins.find((x) => x.name === name);
+    if (p) Object.assign(p, { status: "creating", error: null });
+    changed("dockets-changed");
+  },
+  removeWorkspacePlugin: ({ docket: d, name }, s) => {
+    const k = docket(s, d);
+    k.plugins = k.plugins.filter((x) => x.name !== name);
+    changed("dockets-changed");
+  },
+  openSettingsSession: () => "dk-settings",
+  openDocketSession: ({ name }) => `dk-docket-${name}`,
+} satisfies Handlers;
+
+// ---- Tauri plugin commands the UI uses ----
+
+const isUnder = (path: string, dir: string) => path.startsWith(dir.endsWith("/") ? dir : dir + "/");
+
+function readDir(s: State, dir: string) {
+  const names = new Map<string, boolean>();
+  for (const p of Object.keys(s.files)) {
+    if (!isUnder(p, dir)) continue;
+    const rest = p.slice(dir.length + 1).split("/");
+    names.set(rest[0], names.get(rest[0]) || rest.length > 1);
+  }
+  if (!names.size && !Object.keys(s.files).some((p) => isUnder(p, dir))) throw new Error(`No such file or directory: ${dir}`);
+  return [...names].map(([name, isDirectory]) => ({ name, isDirectory, isFile: !isDirectory, isSymlink: false }));
+}
+
+function stat(s: State, path: string) {
+  const isFile = path in s.files;
+  const isDirectory = !isFile && Object.keys(s.files).some((p) => isUnder(p, path));
+  if (!isFile && !isDirectory) throw new Error(`No such file or directory: ${path}`);
+  return {
+    isFile,
+    isDirectory,
+    isSymlink: false,
+    size: isFile ? new TextEncoder().encode(s.files[path]).length : 0,
+    mtime: null,
+    atime: null,
+    birthtime: null,
+    readonly: false,
+    fileAttributes: null,
+    dev: null,
+    ino: null,
+    mode: null,
+    nlink: null,
+    uid: null,
+    gid: null,
+    rdev: null,
+    blksize: null,
+    blocks: null,
+  };
+}
+
+const plugin: Record<string, (a: Args, s: State) => unknown> = {
+  "plugin:fs|read_dir": ({ path }, s) => readDir(s, path),
+  "plugin:fs|stat": ({ path }, s) => stat(s, path),
+  "plugin:fs|lstat": ({ path }, s) => stat(s, path),
+  "plugin:fs|exists": ({ path }, s) => path in s.files || Object.keys(s.files).some((p) => isUnder(p, path)),
+  "plugin:fs|read_file": ({ path }, s) => {
+    if (!(path in s.files)) throw new Error(`No such file or directory: ${path}`);
+    return [...new TextEncoder().encode(s.files[path])];
+  },
+  // The mock drops the request headers that carry the path, so a save is accepted and forgotten.
+  "plugin:fs|write_text_file": () => null,
+  "plugin:fs|watch": () => 1,
+  "plugin:fs|unwatch": () => null,
+  "plugin:resources|close": () => null,
+  "plugin:dialog|ask": (_a, s) => s.ask,
+  "plugin:dialog|confirm": (_a, s) => s.ask,
+  "plugin:dialog|message": () => null,
+  "plugin:opener|open_url": () => null,
+  "plugin:opener|open_path": () => null,
+  "plugin:opener|reveal_item_in_dir": () => null,
+};
+
+// ---- Command names ----
+
+let commandTable: Map<string, keyof Api> | null = null;
+
+/** Which command each `api` method invokes, found by calling each one under a recording mock. */
+function commands(): Map<string, keyof Api> {
+  if (commandTable) return commandTable;
+  const table = new Map<string, keyof Api>();
+  let current: keyof Api | null = null;
+  mockIPC((cmd) => {
+    if (current && !cmd.startsWith("plugin:")) table.set(cmd, current);
+    return null;
+  });
+  for (const k of Object.keys(api) as (keyof Api)[]) {
+    current = k;
+    // Arguments don't matter: only the command name is recorded.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    void (api[k] as (...a: any[]) => Promise<unknown>)("", "", "", {}, () => {}).catch(() => {});
+  }
+  current = null;
+  clearMocks();
+  commandTable = table;
+  return table;
+}
+
+export interface BackendOptions {
+  transcripts?: Transcripts;
+}
+
+/** Mock Tauri's IPC with `state`. Returns a function that removes the mock. */
+export function installBackend(state: State = defaultState(), opts: BackendOptions = {}): () => void {
+  const table = commands();
+  const ctx: Ctx = { transcripts: opts.transcripts ?? {}, ptys: new Set(), nextPty: { n: 0 } };
+  const errors = progress().errors;
+  progress().expected = Object.keys(ctx.transcripts);
+  mockIPC(
+    (cmd, args) => {
+      const a = (args ?? {}) as Args;
+      const key = table.get(cmd);
+      if (key) return (handlers[key] as (a: Args, s: State, c: Ctx) => unknown)(a, state, ctx);
+      const p = plugin[cmd];
+      if (p) return p(a, state);
+      const msg = `unmocked command: ${cmd}`;
+      errors.push(msg);
+      console.error(`[mock backend] ${msg}`, args);
+      throw new Error(msg);
+    },
+    { shouldMockEvents: true },
+  );
+  return () => {
+    ctx.ptys.clear();
+    clearMocks();
+  };
+}

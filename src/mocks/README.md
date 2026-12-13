@@ -1,0 +1,52 @@
+# Storybook's fake backend
+
+Storybook (`npm run storybook`, published at <https://nikordaris.github.io/docket/>) renders the real React app
+with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Herdr or Claude.
+
+- `fixtures.ts`: the fake Docket that `defaultState()` returns. It has two dockets, items in every
+  status, sources (healthy, paused, failing), workspaces (ready, creating, failed), plugins and a
+  small file tree. It also has mutators (`setStatus`, `addTags`, `slugOf`) for stories and
+  transcripts.
+- `backend.ts`: `installBackend(state, { transcripts })` answers every command in `src/lib/api.ts`
+  from the state, along with the fs, dialog and opener plugin commands the UI uses.
+  - `handlers` is typed against `api`, so a new command without a mock fails `tsc`.
+  - Anything unmocked throws and lands in `window.__shots.errors`, which fails the screenshot run.
+  - Writes change the state and emit `items-changed`, `dockets-changed` or `sources-changed`, as the
+    real backend does.
+- `term.ts`: terminals play scripted transcripts instead of running a pty.
+  - Helpers that look like Claude Code: `welcome`, `you`, `say`, `toolCall`, `result`, `approval`,
+    `prompt`, plus `shell` for a zsh prompt.
+  - A step's `effect` changes the state as the tool call would, then emits the event.
+  - Transcripts are keyed by terminal: `agent:dk-docket-<docket>`, `agent:dk-settings`,
+    `chat:<slug>`, `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`.
+
+## Writing a story
+
+Stories configure the backend with `parameters.demo` (read by `.storybook/preview.tsx`):
+
+```tsx
+export const MyChange: Story = {
+  parameters: {
+    demo: {
+      state: (s) => setStatus(s, slugOf(s, "Dark mode"), "todo"),            // change the fixtures
+      storage: { "docket.docket": "web-app", "docket.files": "1" },          // localStorage: layout, docket
+      transcripts: (s) => ({ "agent:dk-docket-web-app": [welcome(), you("…"), prompt()] }),
+    },
+  },
+  play: async ({ canvasElement }) => { /* click to the screen you want */ },
+};
+```
+
+The full app is in `src/App.stories.tsx` ("Screens"). Components are in `*.stories.tsx` next to them.
+
+## Screenshots
+
+```bash
+npm run build-storybook
+node scripts/storybook-shots.mjs --out shots                    # every story, light and dark
+node scripts/storybook-shots.mjs --out shots --only screens-app # only some
+```
+
+A screenshot waits until every scripted transcript has played and the play function has finished. A
+story fails if it throws, logs an error or hits an unmocked command. In CI, PRs get these shots diffed
+against `main` in a sticky comment (see `.github/workflows/ci.yml`).

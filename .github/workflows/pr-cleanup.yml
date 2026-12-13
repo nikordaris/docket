@@ -1,0 +1,22 @@
+name: PR cleanup
+
+# Removes a closed PR's Storybook preview (pr-<N>/ on the `storybook` branch; see the
+# storybook-preview job in ci.yml).
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  remove-storybook:
+    if: >-
+      github.actor != 'dependabot[bot]' && github.head_ref != 'storybook' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/storybook-publish.sh --remove-pr "${{ github.event.pull_request.number }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
