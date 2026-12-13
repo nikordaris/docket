@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+// These tests click through the whole app. On a busy CI runner a screen can take longer than the
+// default 1 s to appear (one took 1.13 s), so wait longer before calling it missing.
+configure({ asyncUtilTimeout: 5000 });
 
 const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 let dockets = [{ name: "web", plugins: [] }];

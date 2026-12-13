@@ -319,31 +319,63 @@ fn secs(t: SystemTime) -> u64 {
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Run `exe args` with `path`, giving up after `CHECK_TIMEOUT`. Returns (success, stdout, stderr).
-fn run(exe: &Path, args: &[&str], path: &str) -> Result<(bool, String, String), String> {
+/// Run `exe args` with `path`, giving up after `timeout` -- counting the wait for its output too, which
+/// a background process it left behind could hold open. A timeout kills its whole process group.
+/// Returns (success, stdout, stderr).
+fn run_with(exe: &Path, args: &[&str], path: &str, timeout: Duration) -> Result<(bool, String, String), String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(exe)
         .args(args)
         .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    loop {
+    let pgid = child.id() as i32;
+    let read = |mut r: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut r).take(64 * 1024).read_to_end(&mut buf);
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+        rx
+    };
+    let out = read(Box::new(child.stdout.take().unwrap()));
+    let err = read(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + timeout;
+    let too_long = |child: &mut std::process::Child| {
+        unsafe {
+            kill(-pgid, 9);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("`{}` took over {} seconds", args.join(" "), timeout.as_secs_f32())
+    };
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() > CHECK_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("`{}` took over {} seconds", args.join(" "), CHECK_TIMEOUT.as_secs()));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => return Err(too_long(&mut child)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Err(e.to_string()),
         }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into()))
+    };
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (Ok(out), Ok(err)) = (out.recv_timeout(left()), err.recv_timeout(left())) else {
+        return Err(too_long(&mut child));
+    };
+    Ok((status.success(), out, err))
+}
+
+fn run(exe: &Path, args: &[&str], path: &str) -> Result<(bool, String, String), String> {
+    run_with(exe, args, path, CHECK_TIMEOUT)
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 fn first_line(s: &str) -> Option<String> {
@@ -715,6 +747,29 @@ mod tests {
         let cache = CheckCache::default();
         check_each(&s, &tools, &cache, false, |_| {});
         assert!(!locate(&s, &tools, &cache).iter().find(|c| c.name == "git").unwrap().checked);
+    }
+
+    #[test]
+    fn a_program_that_hangs_times_out() {
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("slow");
+        script(&exe, "sleep 30");
+        let start = Instant::now();
+        let e = run_with(&exe, &["--version"], "/usr/bin:/bin", Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("took over"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_held_open_after_exit_times_out() {
+        // Exits at once, but leaves a background process holding stdout open.
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("leaves-a-child");
+        script(&exe, "echo v1; sleep 30 &");
+        let start = Instant::now();
+        let e = run_with(&exe, &["--version"], "/usr/bin:/bin", Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("took over"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(5), "the read must give up too");
     }
 
     #[test]

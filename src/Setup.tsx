@@ -46,10 +46,15 @@ export function refreshChecks(force = false): Promise<void> {
     .catch((e) => set({ error: String(e) }))
     .finally(() => {
       inFlight = null;
-      set({ running: false });
+      set({ running: false, rows: checks.rows && unanswered(checks.rows) });
     });
   return inFlight;
 }
+
+/** When a check is over, a row that never got its result says so instead of spinning forever (the app
+ * restarted mid-check, say). */
+export const NO_RESULT = "No result came back. Check again.";
+const unanswered = (rows: ToolCheck[]) => rows.map((r) => (r.checked ? r : { ...r, checked: true, problem: NO_RESULT }));
 
 /** Show where tools are right away (after a save, say), keeping the last results until they're rechecked. */
 function showLocated(found: ToolCheck[]) {

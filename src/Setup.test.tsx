@@ -194,6 +194,18 @@ describe("ToolsSection", () => {
     await screen.findByText(/use a full path/);
   });
 
+  it("a row whose result never came back says so instead of spinning", async () => {
+    api.locateTools.mockResolvedValue([located(check("git")), located(check("gh", { required: false }))]);
+    const ctl = controlledCheck();
+    render(<ToolsSection />);
+    await waitFor(() => expect(within(row("gh")).getByRole("status")).toBeTruthy());
+    await ctl.send(check("git"));
+    await ctl.done(); // gh's result never arrived
+    expect(within(row("gh")).getByText(/No result came back/)).toBeTruthy();
+    expect(within(row("git")).getByText("Ready")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("shows a check that failed outright", async () => {
     api.locateTools.mockRejectedValue("the app isn't answering");
     render(<ToolsSection />);
