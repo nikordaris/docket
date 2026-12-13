@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { ConfigField, DocTab, Docket, Item, PluginInfo, PluginKind, SourceInfo, Status, ToolCheck, ToolSettings } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 import gitManifest from "../../workspace-plugins/git/plugin.json";
@@ -27,7 +27,14 @@ export interface State {
   toolSettings: ToolSettings;
   /** Tools whose check never finishes, to show a row still checking. */
   toolsPending?: string[];
+  /** Each item's flow (stage, plan, Artifact, threads); items not listed are on the Item step. */
+  flows: Record<string, Flow>;
+  /** What each Claude session is doing. */
+  agents: AgentState[];
 }
+
+/** A flow at the start: nothing planned yet. */
+export const emptyFlow = (): Flow => ({ stage: "read", planLockedAt: null, plan: null, artifact: null, docs: {}, threads: [] });
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -144,6 +151,34 @@ export function defaultState(): State {
   };
   for (const i of items) for (const d of docs[i.slug]) files[`${itemDir(i.slug)}/${d.name}`] = d.content;
 
+  // Checkout is being built (plan locked, Artifact under way, a question from Claude); the rate-limit
+  // item is being planned (a draft and your comment on it).
+  const planning = items[6];
+  const flows: Record<string, Flow> = {
+    [live.slug]: {
+      stage: "build",
+      planLockedAt: NOW / 1000 - 40 * 60,
+      plan: CHECKOUT_PLAN,
+      artifact: CHECKOUT_ARTIFACT,
+      docs: { "plan.md": { seen: CHECKOUT_PLAN, authors: [] }, "artifact.md": { seen: CHECKOUT_ARTIFACT_SEEN, authors: [] } },
+      threads: [CHECKOUT_QUESTION],
+    },
+    [planning.slug]: {
+      stage: "plan",
+      planLockedAt: null,
+      plan: RATE_LIMIT_PLAN,
+      artifact: null,
+      docs: { "plan.md": { seen: RATE_LIMIT_PLAN, authors: [] } },
+      threads: [RATE_LIMIT_THREAD],
+    },
+  };
+  const agents: AgentState[] = [
+    { slug: live.slug, mode: "plan", status: "idle" },
+    { slug: live.slug, mode: "build", status: "working" },
+    { slug: planning.slug, mode: "plan", status: "idle" },
+    { docket: web, status: "idle" },
+  ];
+
   return {
     items,
     dockets: [
@@ -186,8 +221,83 @@ export function defaultState(): State {
     ask: true,
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
+    flows,
+    agents,
   };
 }
+
+const CHECKOUT_PLAN = `# Plan: keep the cart when the session expires
+
+## Approach
+Save the cart per user on every change, and restore it after the user signs in again.
+
+## Decisions
+- **Store it in \`localStorage\`, keyed by user id.** No server change is needed, and the cart is small.
+- **Restore in \`src/cart.ts\` → \`restoreCart()\`**, called from the sign-in callback.
+
+## Files
+- \`src/cart.ts\`: \`restoreCart\`, \`saveCart\`
+- \`src/auth/callback.ts\`: call \`restoreCart\` after sign-in
+`;
+
+const CHECKOUT_ARTIFACT_SEEN = `# Checkout keeps the cart across expired sessions
+
+## What was built
+The cart is saved to \`localStorage\` under \`cart:<user id>\` on every change, and restored by the sign-in callback.
+
+## Decisions
+- **Restore in the sign-in callback, not on page load.** Page load runs before the user id is known.
+`;
+
+const CHECKOUT_ARTIFACT = `${CHECKOUT_ARTIFACT_SEEN}- **Drop carts older than 7 days.** An old cart can hold prices that changed.
+
+## Changed from the plan
+- Restoring merges with any items added while signed out, instead of replacing them.
+`;
+
+const CHECKOUT_QUESTION: Thread = {
+  id: "t1",
+  doc: "artifact.md",
+  quote: "Drop carts older than 7 days.",
+  heading: "Decisions",
+  by: "claude",
+  kind: "question",
+  pick: "7 days: long enough for a weekend, short enough that prices rarely change.",
+  resolved: false,
+  readonly: false,
+  messages: [
+    { id: "m1", author: "claude", body: "How long should a saved cart live? I've gone with 7 days and kept building.", at: NOW / 1000 - 5 * 60, state: "delivered" },
+  ],
+};
+
+const RATE_LIMIT_PLAN = `# Plan: rate-limit the public search endpoint
+
+## Approach
+A token bucket per client IP in front of \`GET /search\`, in the existing middleware chain.
+
+## Decisions
+- **Use middleware, not the route handler.** Every public route can reuse it later.
+- **60 requests a minute, burst of 20.** Matches what the web app sends while typing.
+
+## Files
+- \`src/middleware/rateLimit.ts\` (new)
+- \`src/routes/search.ts\`: add the middleware
+`;
+
+const RATE_LIMIT_THREAD: Thread = {
+  id: "t1",
+  doc: "plan.md",
+  quote: "60 requests a minute, burst of 20.",
+  heading: "Decisions",
+  by: "you",
+  kind: "comment",
+  resolved: false,
+  readonly: false,
+  messages: [
+    { id: "m1", author: "you", body: "Partners call this from servers. Can they get a higher limit?", at: NOW / 1000 - 20 * 60, state: "delivered" },
+    { id: "m2", author: "claude", body: "Yes: an API key raises it to 600 a minute. I've added that to the plan under Decisions.", at: NOW / 1000 - 18 * 60, state: "delivered" },
+  ],
+};
 
 function source(
   docket: string,

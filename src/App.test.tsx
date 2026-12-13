@@ -33,6 +33,7 @@ vi.mock("./lib/api", () => ({
   STATUS_LABEL: {},
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("./ItemTab", () => ({ ItemTab: () => <div>item tab</div> }));
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
 vi.mock("./Viewer", async () => ({
   // Tabs, history buttons and the active fixed tab's view; enough to drive navigation. Loads its file
@@ -336,7 +337,7 @@ describe("tabs and history", () => {
     expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
     for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     await screen.findByText("term:shell");
-    expect(screen.getByTestId("active").textContent).toBe("doc.md");
+    expect(screen.getByTestId("active").textContent).toBe("item");
     expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
   });
 

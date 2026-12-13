@@ -1,0 +1,190 @@
+import { useEffect, useRef, useState } from "react";
+import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type Step } from "./lib/api";
+import type { Selection } from "./lib/selection";
+import { ask } from "./lib/ask";
+import { DocView } from "./Viewer";
+import { DocPane } from "./DocPane";
+import { docOf, docText, modeOf, openQuestions, openThreads, reached, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
+
+/** How long a doc counts as "being written" after it last changed while its session works. */
+const WRITING_MS = 20_000;
+
+const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact" };
+
+/**
+ * The item's pinned tab: a progress flow (the issue or PR → Plan → Artifact) with one action button
+ * that follows the stage (Build plan, then Implement, then none). Pressing it moves you to the next
+ * step; nothing else ever switches the step.
+ */
+export function ItemTab(props: {
+  item: Item;
+  flow: Flow | null;
+  /** The source's doc (`doc.md`). */
+  doc: DocTab | null;
+  step: Step;
+  onStep: (s: Step) => void;
+  states: AgentState[];
+  onChat: () => void;
+  onSelect: (s: Selection) => void;
+}) {
+  const { item, flow, step } = props;
+  const [busy, setBusy] = useState<"plan" | "implement" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const writing = useWriting(flow);
+  const stage = flow?.stage ?? "read";
+  const can = reached(stage);
+  // A step not reached yet (or gone) falls back to the item.
+  const shown: Step = can.includes(step) ? step : "item";
+  const status = stateFor(props.states, item, shown);
+
+  const buildPlan = async () => {
+    setBusy("plan");
+    setError(null);
+    try {
+      await api.buildPlan(item.slug);
+      props.onStep("plan");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const implement = async () => {
+    setBusy("implement");
+    setError(null);
+    try {
+      let left = await api.implement(item.slug);
+      if (left) {
+        const parts = [
+          left.openThreads ? `${left.openThreads} open thread${left.openThreads > 1 ? "s" : ""}` : "",
+          left.unsent ? `${left.unsent} unsent comment${left.unsent > 1 ? "s" : ""}` : "",
+        ].filter(Boolean);
+        const ok = await ask(
+          `The plan has ${parts.join(" and ")}.\n\nImplement anyway? Unsent comments are dropped and open threads become read-only. ` +
+            "The plan locks, and a fresh build session starts that sees only the plan; the planning session stays available.",
+          "Implement",
+        );
+        if (!ok) return;
+        left = await api.implement(item.slug, true);
+      }
+      if (!left) props.onStep("artifact");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const stepState = (s: Step) => {
+    const doc = docOf(s);
+    if (!doc || !flow) return null;
+    const mode = modeOf(s);
+    const working = props.states.some((x) => x.slug === item.slug && x.mode === mode && x.status === "working");
+    return {
+      unread: unread(flow, doc),
+      threads: openThreads(flow, doc),
+      questions: openQuestions(flow, doc),
+      writing: working && writing(doc),
+    };
+  };
+
+  return (
+    <div className="item-tab">
+      <header className="item-head">
+        <span className="item-title" title={item.title}>
+          {item.title}
+        </span>
+        {status && (
+          <span className={`item-status ${status}`}>
+            <span className={`dot ${status === "working" ? "busy pulse" : status === "blocked" ? "err" : "ok"}`} />
+            {statusText(shown, status)}
+          </span>
+        )}
+        <button className="item-chat" onClick={props.onChat} title="Show the Claude chat for this step">
+          Chat
+        </button>
+      </header>
+      <nav className="stepper" aria-label="Item flow">
+        {STEPS.map((s, i) => {
+          const on = can.includes(s);
+          const st = stepState(s);
+          const done = (s === "item" && stage !== "read") || (s === "plan" && stage === "build");
+          return (
+            <span key={s} className="step-wrap">
+              {i > 0 && <span className="step-line" />}
+              <button
+                className={`step ${shown === s ? "on" : ""} ${done ? "done" : ""}`}
+                disabled={!on}
+                aria-current={shown === s ? "step" : undefined}
+                onClick={() => props.onStep(s)}
+                title={s === "plan" && stage === "build" ? "Plan (locked)" : LABEL[s]}
+              >
+                {done && <span className="tick">✓</span>}
+                {s === "item" ? sourceKind(item) : LABEL[s]}
+                {s === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
+                {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
+                {st?.unread && !st.writing && <span className="unread" aria-label="Changed since you looked" />}
+                {!!st?.threads && <span className="count" title="Open threads">💬{st.threads}</span>}
+                {!!st?.questions && <span className="count question" title="Questions from Claude">?{st.questions}</span>}
+              </button>
+            </span>
+          );
+        })}
+        <span className="step-action">
+          {stage === "read" && (
+            <button className="primary" onClick={buildPlan} disabled={!!busy}>
+              {busy === "plan" ? "Starting…" : "Build plan"}
+            </button>
+          )}
+          {stage === "plan" && (
+            <button className="primary" onClick={implement} disabled={!!busy || !flow?.plan} title={flow?.plan ? "" : "Claude is still drafting the plan"}>
+              {busy === "implement" ? "Starting…" : "Implement"}
+            </button>
+          )}
+        </span>
+      </nav>
+      {error && <div className="error item-error">{error}</div>}
+      <div className="step-body">
+        {shown === "item" ? (
+          props.doc ? (
+            <DocView doc={props.doc} onSelect={props.onSelect} />
+          ) : (
+            <div className="doc-empty muted">Loading…</div>
+          )
+        ) : flow ? (
+          <DocPane
+            key={shown}
+            slug={item.slug}
+            doc={docOf(shown)!}
+            text={docText(flow, docOf(shown)!)}
+            editable={shown === "plan" && stage === "plan"}
+            note={shown === "plan" && stage === "build" ? "Locked: the plan is read-only since Implement." : undefined}
+            empty={shown === "plan" ? "Claude is drafting the plan…" : "Claude writes the Artifact as it builds: what was built, and why."}
+            onSelect={props.onSelect}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Whether each doc changed within the last `WRITING_MS`, re-rendering when that runs out. */
+function useWriting(flow: Flow | null): (doc: FlowDoc) => boolean {
+  const last = useRef<Partial<Record<FlowDoc, { text: string | null; at: number }>>>({});
+  const [, tick] = useState(0);
+  const now = Date.now();
+  for (const doc of [PLAN_DOC, ARTIFACT_DOC] as FlowDoc[]) {
+    const text = flow ? docText(flow, doc) : null;
+    const prev = last.current[doc];
+    if (!prev) last.current[doc] = { text, at: 0 };
+    else if (prev.text !== text) last.current[doc] = { text, at: now };
+  }
+  const recent = Object.values(last.current).some((v) => v && now - v.at < WRITING_MS);
+  useEffect(() => {
+    if (!recent) return;
+    const t = window.setTimeout(() => tick((n) => n + 1), WRITING_MS);
+    return () => clearTimeout(t);
+  });
+  return (doc) => now - (last.current[doc]?.at ?? 0) < WRITING_MS;
+}

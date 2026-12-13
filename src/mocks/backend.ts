@@ -8,8 +8,9 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
-import { HOME, defaultState, findItem, itemDir, type State } from "./fixtures";
+import { HOME, defaultState, emptyFlow, findItem, itemDir, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
+import { threadOpen, type AgentState, type Flow, type Mode, type Thread } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -45,6 +46,26 @@ const sourceOf = (s: State, docket: string, name: string) => {
   return x;
 };
 
+const flowOf = (s: State, slug: string): Flow => (s.flows[slug] ??= emptyFlow());
+const threadOf = (s: State, slug: string, id: string): Thread => {
+  const t = flowOf(s, slug).threads.find((x) => x.id === id);
+  if (!t) throw new Error(`no thread ${id}`);
+  return t;
+};
+let nextId = 100;
+const nowSecs = () => Math.floor(Date.now() / 1000);
+
+/** Start (or keep) one of an item's sessions; the fake session is idle at once. */
+function startSession(s: State, slug: string, mode: Mode) {
+  const i = item(s, slug);
+  i.session ??= `dk-${slug.slice(-12)}-${mode}`;
+  if (i.status === "triage" || i.status === "todo") i.status = "in_progress";
+  if (!s.agents.some((a) => a.slug === slug && a.mode === mode)) s.agents.push({ slug, mode, status: "working" });
+  void emit("agent-status", structuredClone(s.agents) as AgentState[]);
+  changed("items-changed");
+  return { agent: `dk-${slug.slice(-12)}-${mode}`, cwd: i.docket?.cwd ?? itemDir(slug) };
+}
+
 export const handlers = {
   listItems: (_a, s) => structuredClone(s.items),
   readDocs: ({ slug }, s) => structuredClone(s.docs[slug] ?? []),
@@ -70,21 +91,99 @@ export const handlers = {
   clearSelection: ({ slug }, s) => {
     s.selections[slug] = null;
   },
-  openItem: ({ slug }, s) => {
-    const i = item(s, slug);
-    i.session ??= `dk-${slug.slice(-12)}`;
-    if (i.status === "triage" || i.status === "todo") i.status = "in_progress";
-    changed("items-changed");
-    return { agent: i.session, cwd: i.docket?.cwd ?? itemDir(slug) };
-  },
+  openItem: ({ slug, mode }, s) => startSession(s, slug, mode ?? (flowOf(s, slug).stage === "build" ? "build" : "plan")),
   closeItem: ({ slug }, s) => {
     const i = item(s, slug);
     i.session = null;
+    s.agents = s.agents.filter((a) => a.slug !== slug);
+    void emit("agent-status", structuredClone(s.agents));
     if (i.docket) i.docket.dirs = [];
     changed("items-changed");
     return [];
   },
-  sessionAlive: ({ slug }, s) => !!findItem(s, slug)?.session,
+  sessionAlive: ({ slug, mode }, s) =>
+    mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
+  readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
+  buildPlan: ({ slug }, s) => {
+    const f = flowOf(s, slug);
+    if (f.stage === "read") f.stage = "plan";
+    return startSession(s, slug, "plan");
+  },
+  implement: ({ slug, force }, s) => {
+    const f = flowOf(s, slug);
+    if (f.stage === "build") return null;
+    const plan = f.threads.filter((t) => t.doc === "plan.md");
+    const left = { openThreads: plan.filter(threadOpen).length, unsent: plan.flatMap((t) => t.messages).filter((m) => m.state === "queued").length };
+    if ((left.openThreads || left.unsent) && !force) return left;
+    for (const t of plan) {
+      t.messages = t.messages.filter((m) => m.state !== "queued");
+      if (!t.resolved) t.readonly = true;
+    }
+    f.threads = f.threads.filter((t) => t.messages.length);
+    f.stage = "build";
+    f.planLockedAt = nowSecs();
+    startSession(s, slug, "build");
+    return null;
+  },
+  saveDoc: ({ slug, text }, s) => {
+    const f = flowOf(s, slug);
+    f.plan = text;
+    f.docs["plan.md"] = { seen: text, authors: f.docs["plan.md"]?.authors ?? [] };
+    changed("items-changed");
+  },
+  markSeen: ({ slug, doc }, s) => {
+    const f = flowOf(s, slug);
+    const text = (doc === "plan.md" ? f.plan : f.artifact) ?? "";
+    if (f.docs[doc as "plan.md"]?.seen === text) return;
+    f.docs[doc as "plan.md"] = { seen: text, authors: f.docs[doc as "plan.md"]?.authors ?? [] };
+  },
+  addComment: ({ slug, comment }, s) => {
+    const t: Thread = {
+      id: `t${++nextId}`,
+      doc: comment.doc,
+      quote: comment.quote,
+      heading: comment.heading ?? undefined,
+      by: "you",
+      kind: "comment",
+      resolved: false,
+      readonly: false,
+      messages: [{ id: `m${++nextId}`, author: "you", body: comment.body, at: nowSecs(), state: "queued" }],
+    };
+    flowOf(s, slug).threads.push(t);
+    changed("items-changed");
+    return structuredClone(t);
+  },
+  replyComment: ({ slug, thread, body }, s) => {
+    const t = threadOf(s, slug, thread);
+    t.resolved = false;
+    t.messages.push({ id: `m${++nextId}`, author: "you", body, at: nowSecs(), state: "queued" });
+    changed("items-changed");
+    return structuredClone(t);
+  },
+  resolveThread: ({ slug, thread }, s) => {
+    const t = threadOf(s, slug, thread);
+    t.resolved = true;
+    changed("items-changed");
+    return structuredClone(t);
+  },
+  discardComment: ({ slug, message }, s) => {
+    const f = flowOf(s, slug);
+    for (const t of f.threads) t.messages = t.messages.filter((m) => m.id !== message);
+    f.threads = f.threads.filter((t) => t.messages.length);
+    changed("items-changed");
+  },
+  submitComments: ({ slug }, s) => {
+    let n = 0;
+    for (const t of flowOf(s, slug).threads)
+      for (const m of t.messages)
+        if (m.state === "queued") {
+          m.state = "submitted";
+          n++;
+        }
+    changed("items-changed");
+    return n;
+  },
+  agentStatuses: (_a, s) => structuredClone(s.agents),
   ptySpawn: ({ term, onData }, s, ctx) => {
     const id = ++ctx.nextPty.n;
     ctx.ptys.add(id);
