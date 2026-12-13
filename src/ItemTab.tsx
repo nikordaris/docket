@@ -4,7 +4,7 @@ import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
-import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
+import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
 
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
@@ -33,8 +33,7 @@ export function ItemTab(props: {
   const writing = useWriting(flow);
   const stage = flow?.stage ?? "read";
   const can = reached(stage);
-  // A step not reached yet (or gone) falls back to the item.
-  const shown: Step = can.includes(step) ? step : "item";
+  const shown = shownStep(flow, step);
   const status = stateFor(props.states, item, shown);
 
   const buildPlan = async () => {
@@ -106,8 +105,12 @@ export function ItemTab(props: {
             {statusText(shown, status)}
           </span>
         )}
-        <button className="item-chat" onClick={props.onChat} title="Show the Claude chat for this step">
-          Chat
+        <button
+          className={`item-chat ${status === "blocked" ? "primary" : ""}`}
+          onClick={props.onChat}
+          title="Show the Claude chat for this step"
+        >
+          {status === "blocked" ? "Open chat" : "Chat"}
         </button>
       </header>
       <nav className="stepper" aria-label="Item flow">
@@ -126,6 +129,11 @@ export function ItemTab(props: {
                 title={s === "plan" && stage === "build" ? "Plan (locked)" : LABEL[s]}
               >
                 {done && <span className="tick">✓</span>}
+                {s !== shown && stateFor(props.states, item, s) === "blocked" && (
+                  <span className="count question" title="Its Claude session is waiting on you in chat">
+                    ⚠
+                  </span>
+                )}
                 {s === "item" ? sourceKind(item) : LABEL[s]}
                 {s === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
                 {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}

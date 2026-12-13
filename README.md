@@ -196,6 +196,11 @@ and Implement send their opening prompts the same way. A background poll of `her
 this and sends the UI each session's state (`agent-status`). `doc_guard.py` (PreToolUse) keeps the locked plan
 read-only for a planning session that was already running when you pressed Implement.
 
+The Claude panel follows the step you're on: the docket's session on Item, the planning session on Plan, the build
+session on Artifact. On an item it starts collapsed (the docs are where you steer; open it with Chat or the footer
+toggle, and it remembers). Each chat stays attached while you switch steps. When a session waits on a permission
+dialog, the item header says so with **Open chat**, and another step's waiting session shows ⚠ on its step.
+
 ## Item sessions run in Claude's sandbox
 
 Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in

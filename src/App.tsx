@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Page, type Step } from "./lib/api";
+import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Mode, type Page, type Step } from "./lib/api";
+import { modeOf, shownStep } from "./lib/flow";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
@@ -27,6 +28,11 @@ function DocketChat({ name }: { name: string }) {
   const s = useAgentSession(true, start);
   return <SettingsChat session={s.session} onRetry={s.open} onExit={s.ended} where={`docket ${name}`} />;
 }
+
+const NO_CHATS: Record<Mode, Chat> = { plan: { state: "none" }, build: { state: "none" } };
+const MODES: Mode[] = ["plan", "build"];
+const errorChats = (msg: string): Record<Mode, Chat> => ({ plan: { state: "error", msg }, build: { state: "error", msg } });
+const SESSION_NAME: Record<Mode, string> = { plan: "planning", build: "build" };
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
 
@@ -127,7 +133,11 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The step each item's tab is on (kept across restarts). */
   const [steps, setSteps] = useState<Record<string, Step>>(() => loadJson("docket.steps", {}));
-  const [chat, setChat] = useState<Chat>({ state: "none" });
+  /** The item's planning and build sessions in the chat panel. */
+  const [chats, setChats] = useState<Record<Mode, Chat>>(NO_CHATS);
+  const setChat = (mode: Mode, c: Chat) => setChats((all) => ({ ...all, [mode]: c }));
+  /** Panes shown for this item so far: they stay mounted (hidden) so switching steps keeps them. */
+  const [mounted, setMounted] = useState<Set<Step>>(new Set());
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
   const dockets = docketList ?? [];
@@ -180,7 +190,11 @@ export default function App() {
   const sessionDocket = !inItem && page.kind !== "settings" ? docketName : null;
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
-  const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
+  // Items have their own Claude panel flag, collapsed by default: you read and steer the docs there.
+  const [pageChatOpen, togglePageChat] = useStoredFlag("docket.chat", true);
+  const [itemChatOpen, toggleItemChat] = useStoredFlag("docket.itemChat", false);
+  const chatOpen = inItem ? itemChatOpen : pageChatOpen;
+  const toggleChat = inItem ? toggleItemChat : togglePageChat;
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
   const [shells, setShells] = useState<Shell[]>([]);
@@ -293,24 +307,37 @@ export default function App() {
   useEffect(loadDockets, [loadDockets]);
   useEvent("dockets-changed", loadDockets);
 
-  // Attach to an existing session when switching items; never start one unasked.
+  // Attach to the item's sessions that are running when switching items; never start one unasked.
   useEffect(() => {
-    setChat({ state: "none" });
+    setChats(NO_CHATS);
+    setMounted(new Set());
     if (!slug) return;
     let live = true;
-    api.sessionAlive(slug).then((alive) => live && alive && setChat({ state: "live", n: Date.now() }));
+    for (const mode of MODES) {
+      api.sessionAlive(slug, mode).then((alive) => live && alive && setChat(mode, { state: "live", n: Date.now() }));
+    }
     return () => {
       live = false;
     };
   }, [slug]);
 
-  const openSession = () => {
+  // A session that starts without the panel (Build plan, Implement) shows up in Herdr's status first.
+  useEffect(() => {
     if (!slug) return;
-    setChat({ state: "opening" });
+    for (const mode of MODES) {
+      if (chats[mode].state === "none" && agentStates.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown")) {
+        setChat(mode, { state: "live", n: Date.now() });
+      }
+    }
+  }, [slug, agentStates, chats]);
+
+  const openSession = (mode: Mode) => {
+    if (!slug) return;
+    setChat(mode, { state: "opening" });
     api
-      .openItem(slug)
-      .then(() => setChat({ state: "live", n: Date.now() }))
-      .catch((e) => setChat({ state: "error", msg: String(e) }));
+      .openItem(slug, mode)
+      .then(() => setChat(mode, { state: "live", n: Date.now() }))
+      .catch((e) => setChat(mode, { state: "error", msg: String(e) }));
   };
 
   // End the session and release what the docket's workspaces prepared; the item stays in its docket.
@@ -318,7 +345,7 @@ export default function App() {
     if (!item) return;
     const b = item.docket;
     const msg =
-      "End this Claude session?\n\n" +
+      "End this item's Claude sessions (planning and build)?\n\n" +
       (b?.dirs.length
         ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
         : "") +
@@ -337,15 +364,15 @@ export default function App() {
         );
         if (force) {
           const left = await api.closeItem(slug, true);
-          setChat(left.length ? { state: "error", msg: `Ended. These were left on disk: ${b.dirs.join(", ")}` } : { state: "none" });
+          setChats(left.length ? errorChats(`Ended. These were left on disk: ${b.dirs.join(", ")}`) : NO_CHATS);
         } else {
-          setChat({ state: "error", msg: `Cleanup failed: ${problems.join("; ")}` });
+          setChats(errorChats(`Cleanup failed: ${problems.join("; ")}`));
         }
       } else {
-        setChat({ state: "none" });
+        setChats(NO_CHATS);
       }
     } catch (e) {
-      setChat({ state: "error", msg: String(e) });
+      setChats(errorChats(String(e)));
     }
     loadItems();
   };
@@ -365,20 +392,72 @@ export default function App() {
     </div>
   );
 
-  const itemChat = item && (
+  // The chat panel follows the item's step: the docket's session on the item, the planning session on
+  // the plan, the build session on the Artifact.
+  const chatStep: Step | null = item ? shownStep(flow, steps[item.slug] ?? "item") : null;
+  if (chatStep && chatOpen && !mounted.has(chatStep)) setMounted(new Set(mounted).add(chatStep));
+  const stepMode = chatStep ? modeOf(chatStep) : null;
+  const anyLive = MODES.some((m) => chats[m].state === "live" || chats[m].state === "opening");
+
+  const sessionPane = (it: Item, mode: Mode) => {
+    const c = chats[mode];
+    const name = SESSION_NAME[mode];
+    const alive = agentStates.some((a) => a.slug === it.slug && a.mode === mode);
+    return c.state === "live" ? (
+      <Term key={`chat-${it.slug}-${mode}-${c.n}`} spec={{ kind: "chat", slug: it.slug, mode }} onExit={() => setChat(mode, { state: "ended" })} />
+    ) : (
+      <div className="chat-empty">
+        {c.state === "opening" && <p>Starting the {name} session…</p>}
+        {c.state === "error" && <p className="error">{c.msg}</p>}
+        {c.state === "ended" && <p>The chat detached or the {name} session ended.</p>}
+        {c.state === "none" && (
+          <p>{mode === "plan" ? "The planning session researches and writes the plan; it changes no code." : "The build session builds the locked plan and writes the Artifact."}</p>
+        )}
+        {c.state !== "opening" && (
+          <div className="start-row">
+            <button className="primary" onClick={() => openSession(mode)}>
+              {c.state === "ended" || alive ? `Reopen ${name} session` : `Start ${name} session`}
+            </button>
+          </div>
+        )}
+        {it.docket ? (
+          <p className="hint">
+            Runs in docket <strong>{it.docket.name}</strong> · <code>{it.docket.cwd}</code>
+            {it.docket.dirs.length === 0 && " · its workspaces prepare what it needs (e.g. a worktree) when the session starts"}
+            {it.docket.dirs.length > 0 && (
+              <>
+                {" "}
+                with access to{" "}
+                {it.docket.dirs.map((d, i) => (
+                  <span key={d}>
+                    {i ? ", " : ""}
+                    <code>{d}</code>
+                  </span>
+                ))}
+              </>
+            )}
+          </p>
+        ) : (
+          <p className="hint">Runs in the item's own folder: it is in no docket (its source is gone).</p>
+        )}
+      </div>
+    );
+  };
+
+  const itemChat = item && chatStep && (
     <>
       {chatHead(
-        `Claude · ${item.title}`,
+        stepMode ? `${stepMode === "plan" ? "Planning" : "Build"} · ${item.title}` : item.docket ? `Docket · ${item.docket.name}` : "Claude",
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
-          {(item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
-            <button className="end-session" onClick={endSession} title="End the session and delete its working folders">
+          {stepMode && (anyLive || item.session || !!item.docket?.dirs.length) && !MODES.some((m) => chats[m].state === "opening") && (
+            <button className="end-session" onClick={endSession} title="End the item's planning and build sessions and delete its working folders">
               End session
             </button>
           )}
         </>,
       )}
-      {selection && (
+      {stepMode && selection && (
         <div className="chip" title={selection.text}>
           <span>
             Highlight
@@ -390,41 +469,25 @@ export default function App() {
           </button>
         </div>
       )}
-      {chat.state === "live" ? (
-        <Term key={`chat-${item.slug}-${chat.n}`} spec={{ kind: "chat", slug: item.slug }} onExit={() => setChat({ state: "ended" })} />
-      ) : (
-        <div className="chat-empty">
-          {chat.state === "opening" && <p>Starting a Claude session…</p>}
-          {chat.state === "error" && <p className="error">{chat.msg}</p>}
-          {chat.state === "ended" && <p>The chat detached or the session ended.</p>}
-          {chat.state !== "opening" && (
-            <div className="start-row">
-              <button className="primary" onClick={openSession}>
-                {chat.state === "ended" || item.session ? "Reopen Claude session" : "Start Claude session"}
-              </button>
+      {/* Each step's pane stays mounted once shown, so switching steps doesn't restart its chat. */}
+      {mounted.has("item") && (
+        <div className="chat-pane" hidden={chatStep !== "item"} data-step="item">
+          {item.docket ? (
+            <DocketChat key={item.docket.name} name={item.docket.name} />
+          ) : (
+            <div className="chat-empty">
+              <p>This item isn't in a docket, so there's no docket session to show. Build a plan to work on it with Claude.</p>
             </div>
           )}
-          {item.docket ? (
-            <p className="hint">
-              Runs in docket <strong>{item.docket.name}</strong> · <code>{item.docket.cwd}</code>
-              {item.docket.dirs.length === 0 && " · its workspaces prepare what it needs (e.g. a worktree) when the session starts"}
-              {item.docket.dirs.length > 0 && (
-                <>
-                  {" "}
-                  with access to{" "}
-                  {item.docket.dirs.map((d, i) => (
-                    <span key={d}>
-                      {i ? ", " : ""}
-                      <code>{d}</code>
-                    </span>
-                  ))}
-                </>
-              )}
-            </p>
-          ) : (
-            <p className="hint">Runs in the item's own folder: it is in no docket (its source is gone).</p>
-          )}
         </div>
+      )}
+      {MODES.map(
+        (mode) =>
+          mounted.has(mode === "plan" ? "plan" : "artifact") && (
+            <div key={mode} className="chat-pane" hidden={stepMode !== mode} data-step={mode === "plan" ? "plan" : "artifact"}>
+              {sessionPane(item, mode)}
+            </div>
+          ),
       )}
     </>
   );

@@ -47,6 +47,11 @@ export function queued(flow: Flow, doc?: FlowDoc): number {
   return flow.threads.filter((t) => !doc || t.doc === doc).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 
+/** The step shown for the one chosen: a step not reached yet (or gone) falls back to the item. */
+export function shownStep(flow: Flow | null, step: Step): Step {
+  return reached(flow?.stage ?? "read").includes(step) ? step : "item";
+}
+
 /** The state of the session behind `step` (the docket's for the item step), if Herdr knows it. */
 export function stateFor(states: AgentState[], item: Item, step: Step): AgentState["status"] | null {
   const mode = modeOf(step);
