@@ -42,10 +42,12 @@ export function DocPane(props: {
 
   // Mark each thread's passage after every render of the doc (React leaves the marks alone until the
   // HTML changes). Threads whose text is gone are listed as "text changed".
-  const anchorKey = JSON.stringify(props.threads.map((t) => [t.id, t.quote, t.heading]));
+  // Resolved threads aren't marked, unless you're looking at one (expanded or reopened).
+  const shownThreads = props.threads.filter((t) => !t.resolved || t.id === active);
+  const anchorKey = JSON.stringify(shownThreads.map((t) => [t.id, t.quote, t.heading]));
   useLayoutEffect(() => {
     if (!body.current) return;
-    const gone = anchor(body.current, props.threads);
+    const gone = anchor(body.current, shownThreads);
     for (const m of Array.from(body.current.querySelectorAll("mark.anchor"))) m.classList.toggle("active", (m as HTMLElement).dataset.thread === active);
     setMissing((was) => ([...was].sort().join() === [...gone].sort().join() ? was : gone));
     // eslint-disable-next-line react-hooks/exhaustive-deps

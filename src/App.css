@@ -325,3 +325,4 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .composer-actions .muted { margin-right: auto; }
 .composer { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px; background: var(--panel); }
 .composer textarea { min-height: 60px; resize: vertical; font: inherit; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+.awaiting { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }

@@ -121,4 +121,46 @@ describe("DocPane threads", () => {
     expect(onSelect).toHaveBeenCalled();
     expect(screen.queryByPlaceholderText("Comment on this passage…")).toBeNull();
   });
+
+  it("says what happens after Submit: sending, then waiting for Claude's reply", () => {
+    const sent = (state: "submitted" | "delivered") => thread({ messages: [{ id: "m1", author: "you", body: "Why three?", at: 0, state }] });
+    pane({ threads: [sent("submitted")] });
+    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the build session…");
+    expect(screen.getByText("sending…")).toBeTruthy();
+    cleanup();
+    pane({ threads: [sent("delivered")] });
+    expect(screen.getByRole("status").textContent).toContain("The build session has your comment; waiting for its reply.");
+    expect(screen.getByText("delivered · waiting for Claude")).toBeTruthy();
+    cleanup();
+    // Once Claude replies, nothing is pending.
+    pane({ threads: [thread({ messages: [...sent("delivered").messages, { id: "m2", author: "claude", body: "Server limit.", at: 1, state: "delivered" }] })] });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("collapses a thread when it's resolved and unmarks its passage, until you open it again", () => {
+    const props = {
+      slug: "s-1",
+      doc: "artifact.md" as const,
+      text: "# Built\n\nThe client retries three times, then gives up.",
+      editable: false,
+      empty: "none",
+      seen: null,
+      authors: [],
+      canComment: true,
+      queued: 0,
+      onSelect: () => {},
+    };
+    const r = render(<DocPane {...props} threads={[thread()]} />);
+    fireEvent.click(screen.getByText("Why three?"));
+    expect(document.querySelector('mark.anchor[data-thread="t1"]')).not.toBeNull();
+    r.rerender(<DocPane {...props} threads={[thread({ resolved: true })]} />);
+    expect(screen.getByText(/✓ Resolved/)).toBeTruthy();
+    expect(screen.queryByText("Why three?")).toBeNull();
+    expect(document.querySelector("mark.anchor")).toBeNull();
+    fireEvent.click(screen.getByText(/✓ Resolved/));
+    expect(screen.getByText("Why three?")).toBeTruthy();
+    expect(document.querySelector('mark.anchor[data-thread="t1"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+    expect(document.querySelector("mark.anchor")).toBeNull();
+  });
 });

@@ -39,6 +39,11 @@ export function Threads(props: {
   };
   const open = threads.filter((t) => !t.resolved);
   const done = threads.filter((t) => t.resolved);
+  // Your sent messages Claude hasn't answered yet: what happens after Submit, at a glance.
+  const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
+  const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
+  const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
+  const session = props.doc === "plan.md" ? "planning session" : "build session";
 
   return (
     <aside className="threads" aria-label="Comments">
@@ -50,6 +55,16 @@ export function Threads(props: {
           <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
             Submit ({props.queued})
           </button>
+        </div>
+      )}
+      {awaiting.length > 0 && (
+        <div className="awaiting" role="status">
+          <span className="dot busy pulse" />
+          <span>
+            {sending
+              ? `Sending ${awaiting.length === 1 ? "your comment" : `${awaiting.length} comments`} to the ${session}…`
+              : `The ${session} has ${awaiting.length === 1 ? "your comment" : `${awaiting.length} comments`}; waiting for ${awaiting.length === 1 ? "its reply" : "replies"}.`}
+          </span>
         </div>
       )}
       {error && <div className="error">{error}</div>}
@@ -74,6 +89,7 @@ export function Threads(props: {
           missing={props.missing.has(t.id)}
           active={props.active === t.id}
           onActive={() => props.onActive(t.id)}
+          onDeactivate={() => props.active === t.id && props.onActive(null)}
           run={run}
           slug={slug}
         />
@@ -88,11 +104,19 @@ function ThreadCard(props: {
   missing: boolean;
   active: boolean;
   onActive: () => void;
+  onDeactivate: () => void;
   run: (f: () => Promise<unknown>) => Promise<boolean>;
 }) {
   const { thread: t, slug, run } = props;
   const [replying, setReplying] = useState(false);
   const [expanded, setExpanded] = useState(!t.resolved);
+  // Resolving collapses the thread (and drops its highlight in the doc); reopening shows it again.
+  const { onDeactivate } = props;
+  useEffect(() => {
+    setExpanded(!t.resolved);
+    if (t.resolved) onDeactivate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.resolved]);
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (props.active) card.current?.scrollIntoView?.({ block: "nearest" });
@@ -103,7 +127,14 @@ function ThreadCard(props: {
   if (t.resolved && !expanded) {
     return (
       <div className="thread resolved" ref={card}>
-        <button className="link" onClick={() => setExpanded(true)}>
+        <button
+          className="link"
+          title="Show the thread and its passage"
+          onClick={() => {
+            setExpanded(true);
+            props.onActive();
+          }}
+        >
           ✓ Resolved: “{t.quote.slice(0, 60)}
           {t.quote.length > 60 ? "…" : ""}”
         </button>
@@ -138,7 +169,10 @@ function ThreadCard(props: {
               </button>
             </span>
           )}
-          {m.state === "submitted" && <span className="draft-tag">sent</span>}
+          {m.state === "submitted" && <span className="draft-tag">sending…</span>}
+          {m.state === "delivered" && m.author === "you" && m === last && !t.resolved && (
+            <span className="draft-tag">delivered · waiting for Claude</span>
+          )}
         </div>
       ))}
       {t.readonly ? (
@@ -160,7 +194,14 @@ function ThreadCard(props: {
           )}
           <button onClick={() => setReplying(true)}>{t.resolved ? "Reopen" : "Reply"}</button>
           {t.resolved && (
-            <button className="link" onClick={() => setExpanded(false)}>
+            <button
+              className="link"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded(false);
+                onDeactivate();
+              }}
+            >
               Collapse
             </button>
           )}
