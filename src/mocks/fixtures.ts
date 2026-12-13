@@ -25,6 +25,8 @@ export interface State {
   /** What Settings → Tools shows (the app runs each tool to find this). */
   tools: ToolCheck[];
   toolSettings: ToolSettings;
+  /** Tools whose check never finishes, to show a row still checking. */
+  toolsPending?: string[];
 }
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
@@ -37,6 +39,7 @@ const tool = (name: string, purpose: string, path: string, version: string, inst
   version,
   problem: null,
   install,
+  checked: true,
   ...o,
 });
 

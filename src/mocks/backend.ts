@@ -175,7 +175,14 @@ export const handlers = {
   },
   openSettingsSession: () => "dk-settings",
   openDocketSession: ({ name }) => `dk-docket-${name}`,
-  checkSetup: (_a, s) => structuredClone(s.tools),
+  // Pending tools come back as found but not yet run.
+  locateTools: (_a, s) =>
+    s.tools.map((t) => (s.toolsPending?.includes(t.name) ? { ...structuredClone(t), version: null, problem: null, checked: false } : structuredClone(t))),
+  // `onResult` is the Channel the app created. Results are sent at once; pending ones never are.
+  checkSetup: ({ onResult }, s) => {
+    for (const t of s.tools) if (!s.toolsPending?.includes(t.name)) onResult.onmessage(structuredClone(t));
+    return s.toolsPending?.length ? new Promise<void>(() => {}) : undefined;
+  },
   getToolSettings: (_a, s) => structuredClone(s.toolSettings),
   saveToolSettings: ({ settings }, s) => {
     s.toolSettings = structuredClone(settings);
