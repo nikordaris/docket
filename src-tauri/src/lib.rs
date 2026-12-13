@@ -1,5 +1,6 @@
 pub mod app;
 pub mod docket_session;
+pub mod flow;
 pub mod plugin;
 pub mod hooks;
 pub mod mcp;
@@ -72,6 +73,16 @@ pub fn run() {
             app::read_selection,
             app::clear_selection,
             app::open_item,
+            app::read_flow,
+            app::build_plan,
+            app::implement,
+            app::save_doc,
+            app::mark_seen,
+            app::add_comment,
+            app::reply_comment,
+            app::resolve_thread,
+            app::discard_comment,
+            app::submit_comments,
             app::close_item,
             app::session_alive,
             app::pty_spawn,

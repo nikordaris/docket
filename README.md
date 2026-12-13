@@ -161,7 +161,8 @@ each session with `--mcp-config` pointing at a config it writes (`sessions/docke
 `items/<slug>/mcp.json`). That config runs `docket mcp --socket … --as <caller>`, the app's own binary as a small
 stdio MCP server that passes each tool call to the socket. Nothing goes in your global Claude config.
 The caller picks the tools: a docket's session (`--as docket:<name>`) gets that docket's items, sources and workspace plugins, and nothing of other dockets; an item session gets
-`get_item`, `tag_item` and `set_item_status` for its own item only. `delete_source` asks first; through Remote
+`get_item`, `tag_item` and `set_item_status` for its own item only, plus `reply_comment` and `add_comment` for the
+comment threads on its plan and Artifact (it can't resolve them; you do). `delete_source` asks first; through Remote
 Control the prompt reaches your phone. If the app isn't running, calls fail with a message saying so and work
 again once it's back; the session keeps going. Roles keep sessions on their own work; they aren't a security boundary
 against other programs running as you.

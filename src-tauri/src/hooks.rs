@@ -159,7 +159,7 @@ pub fn settings_json(tools: &Tools, bin: &Path, item: &Path, dirs: &[PathBuf], l
             "ask": ASK,
             "deny": locked
                 .iter()
-                .map(|p| format!("Edit({})", rule_path(p)))
+                .flat_map(|p| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p))))
                 .chain(SECRET_READS.iter().map(|r| r.to_string()))
                 .collect::<Vec<_>>(),
             "additionalDirectories": dirs,
@@ -179,6 +179,11 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, dirs: &[PathBuf]
         store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
         path.clone(),
         mcp_path(store, slug),
+        // The item's flow: Docket alone writes these (see `flow`).
+        item.join(crate::flow::FLOW_FILE),
+        item.join(crate::flow::COMMENTS_FILE),
+        item.join(crate::flow::OUTBOX).join("**"),
+        item.join(crate::flow::DELIVERED).join("**"),
     ];
     let v = settings_json(tools, &bin, &item, dirs, &locked);
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
@@ -249,7 +254,10 @@ mod tests {
         assert!(ask.contains(&"Bash(git push:*)"));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
-        assert_eq!(v["permissions"]["deny"], json!(["Edit(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"]));
+        assert_eq!(
+            v["permissions"]["deny"],
+            json!(["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"])
+        );
         // Sandboxed, with no way around it, a fixed network list and no GitHub token.
         let sb = &v["sandbox"];
         assert_eq!(sb["enabled"], true);
@@ -276,7 +284,7 @@ mod tests {
         assert_eq!(common_git_dir(&wt), Some(common.clone()));
         assert_eq!(common_git_dir(&repo), None, "a plain clone needs nothing extra");
 
-        let sb = sandbox_json(&[wt.clone()]);
+        let sb = sandbox_json(std::slice::from_ref(&wt));
         let allow: Vec<PathBuf> = serde_json::from_value(sb["filesystem"]["allowWrite"].clone()).unwrap();
         assert_eq!(allow[..2], [wt, common.clone()]);
         // Package installs can write their caches (npm's EPERM on ~/.npm/_cacache), and nothing else of home.

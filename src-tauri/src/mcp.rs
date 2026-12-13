@@ -79,7 +79,8 @@ impl Caller {
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Edit doc.md and notes as files."
+                 Edit doc.md, notes, plan.md and artifact.md as files. Answer the user's comment threads on plan.md \
+                 and artifact.md with reply_comment, and ask with add_comment; comments.json is Docket's."
             }
         }
     }
@@ -129,6 +130,30 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 obj(tag_props(false), &[]),
             ),
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
+            tool(
+                "reply_comment",
+                "Reply in one of the user's comment threads on plan.md or artifact.md (the thread id comes with their \
+                 comments). Always reply, even when you change nothing; change the doc or the code only if you agree \
+                 or the user asks. You can't resolve threads; the user does.",
+                obj(json!({ "thread": { "type": "string" }, "body": { "type": "string" } }), &["thread", "body"]),
+            ),
+            tool(
+                "add_comment",
+                "Start a thread on plan.md (while planning) or artifact.md (once building), attached to a passage of it. \
+                 Use kind `question` only for a real product or design preference, with `pick`: what you would choose \
+                 and why. Then keep working on whatever doesn't depend on the answer.",
+                obj(
+                    json!({
+                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT] },
+                        "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
+                        "heading": { "type": "string", "description": "The heading above the passage." },
+                        "body": { "type": "string" },
+                        "kind": { "type": "string", "enum": ["comment", "question"] },
+                        "pick": { "type": "string" },
+                    }),
+                    &["doc", "quote", "body"],
+                ),
+            ),
         ],
         Caller::Docket(_) => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
@@ -388,6 +413,17 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         "get_docket" => {
             let d = docket()?;
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
+        }
+        "reply_comment" => to_value(crate::flow::reply(
+            &inner.store,
+            &slug()?,
+            &str_arg(args, "thread")?,
+            &str_arg(args, "body")?,
+            crate::flow::Author::Claude,
+        )?),
+        "add_comment" => {
+            let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
         "add_workspace_plugin" => {
             let n = str_arg(args, "name")?;
@@ -654,7 +690,8 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "reply_comment", "add_comment"]);
+        assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
         }
@@ -682,6 +719,31 @@ mod tests {
         assert_eq!(inner.store.read_item("manual-bbbbbbbbbbbb").unwrap().unwrap().status, Status::Triage, "not the other item");
         assert!(call(&inner, &me, "set_item_status", &json!({ "status": "closed" })).unwrap_err().contains("unknown status"));
         assert!(call(&inner, &me, "create_source", &json!({ "name": "x", "plugin": "fake" })).unwrap_err().contains("no tool"));
+    }
+
+    #[test]
+    fn comment_tools_reach_only_the_callers_threads() {
+        let (_t, inner) = setup();
+        let (a, b) = ("manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb");
+        for s in [a, b] {
+            crate::flow::start_plan(&inner.store, s).unwrap();
+        }
+        let theirs = crate::flow::add_comment(
+            &inner.store,
+            b,
+            crate::flow::NewComment { doc: "plan.md".into(), quote: "x".into(), body: "why?".into(), ..Default::default() },
+            crate::flow::Author::You,
+        )
+        .unwrap();
+        let me = Caller::Item(a.into());
+        let e = call(&inner, &me, "reply_comment", &json!({ "thread": theirs.id, "body": "hi" })).unwrap_err();
+        assert!(e.contains("no thread"), "{e}");
+        let t = call(&inner, &me, "add_comment", &json!({ "doc": "plan.md", "quote": "x", "body": "Is X right?" })).unwrap();
+        assert_eq!((t["by"].as_str(), t["messages"][0]["state"].as_str()), (Some("claude"), Some("delivered")));
+        let r = call(&inner, &me, "reply_comment", &json!({ "thread": t["id"], "body": "more" })).unwrap();
+        assert_eq!(r["messages"].as_array().unwrap().len(), 2);
+        assert!(call(&inner, &me, "resolve_thread", &json!({ "thread": t["id"] })).unwrap_err().contains("no tool"));
+        assert_eq!(crate::flow::read_comments(&inner.store, b).threads[0].messages.len(), 1, "not the other item");
     }
 
     #[test]
@@ -782,7 +844,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));
