@@ -14,8 +14,7 @@ env:
   STORYBOOK_URL: https://nikordaris.github.io/docket
 
 jobs:
-  # Type-check and the frontend and plugin tests (`npm test`). The Rust tests need macOS and
-  # Herdr, so they run locally (see README).
+  # Type-check and the frontend and plugin tests (`npm test`).
   check:
     runs-on: ubuntu-latest
     steps:
@@ -27,6 +26,25 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
+
+  # The Rust unit tests (`cargo test --lib`). They use fakes, so they need neither Herdr nor
+  # Claude; the live tests are `#[ignore]`d and run locally (see README). The frontend is built
+  # first because `tauri::generate_context!` reads `dist/` at compile time.
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test --lib
+        working-directory: src-tauri
 
   # Builds the Storybook for the path it'll be published at (`/docket/pr-<N>/` on a PR,
   # `/docket/` on main) and hands it to storybook-preview.
