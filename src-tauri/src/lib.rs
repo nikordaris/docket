@@ -1,4 +1,5 @@
 pub mod app;
+pub mod delivery;
 pub mod docket_session;
 pub mod flow;
 pub mod plugin;
@@ -74,6 +75,7 @@ pub fn run() {
             app::clear_selection,
             app::open_item,
             app::read_flow,
+            app::agent_statuses,
             app::build_plan,
             app::implement,
             app::save_doc,

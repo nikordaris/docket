@@ -44,6 +44,11 @@ pub trait Herdr: Send + Sync {
     /// Returns the root pane id.
     fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String>;
     fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String>;
+    /// Each registered agent's state: `idle`, `working`, `blocked` (on a dialog), `done` or
+    /// `unknown`.
+    fn agent_statuses(&self) -> Result<Vec<(String, String)>, String>;
+    /// Type a prompt into an agent and submit it. Refused (`agent_blocked`) while it's on a dialog.
+    fn prompt(&self, name: &str, text: &str) -> Result<(), String>;
 }
 
 /// Herdr session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
@@ -267,6 +272,16 @@ fn agent_kind(a: &serde_json::Value) -> bool {
     a["agent"].as_str().is_some_and(|k| !k.is_empty())
 }
 
+/// One `agent list` entry's name and state. An agent whose program has exited is `unknown`.
+fn agent_status(a: &serde_json::Value) -> Option<(String, String)> {
+    let name = a["name"].as_str()?.to_string();
+    let status = match a["agent_status"].as_str() {
+        Some(s) if agent_kind(a) => s.to_string(),
+        _ => "unknown".to_string(),
+    };
+    Some((name, status))
+}
+
 /// A Herdr CLI reply. Results come as JSON on stdout; errors as `{"error":{"code","message"}}`,
 /// on stderr. Errors become `"<code>: <message>"` so callers can match on the code.
 fn parse_reply(ok: bool, stdout: &str, stderr: &str) -> Result<serde_json::Value, String> {
@@ -360,6 +375,16 @@ impl Herdr for HerdrCli {
             .collect())
     }
 
+    fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
+        let v = self.run(&["agent", "list"])?;
+        let list = v["result"]["agents"].as_array().cloned().unwrap_or_default();
+        Ok(list.iter().filter_map(agent_status).collect())
+    }
+
+    fn prompt(&self, name: &str, text: &str) -> Result<(), String> {
+        self.run(&["agent", "prompt", name, text]).map(|_| ())
+    }
+
     fn close_agent(&self, name: &str) -> Result<(), String> {
         let v = match self.run(&["agent", "get", name]) {
             Ok(v) => v,
@@ -420,6 +445,8 @@ pub(crate) mod tests {
         /// Each started agent's workspace label, and the label of the workspace made last.
         pub(crate) labels: Mutex<std::collections::HashMap<String, String>>,
         pub(crate) last_label: Mutex<String>,
+        /// Agents' states other than `idle` (live agents default to idle).
+        pub(crate) statuses: Mutex<std::collections::HashMap<String, String>>,
     }
 
     impl Herdr for FakeHerdr {
@@ -459,6 +486,18 @@ pub(crate) mod tests {
             self.calls.lock().unwrap().push(format!("start {name} {pane} {}", args.join(" ")));
             self.labels.lock().unwrap().insert(name.into(), self.last_label.lock().unwrap().clone());
             self.agents.lock().unwrap().push(name.into());
+            Ok(())
+        }
+        fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
+            let st = self.statuses.lock().unwrap();
+            let live = self.agents.lock().unwrap().iter().map(|a| (a.clone(), st.get(a).cloned().unwrap_or_else(|| "idle".into()))).collect::<Vec<_>>();
+            Ok(live.into_iter().chain(self.dead.lock().unwrap().iter().map(|a| (a.clone(), "unknown".into()))).collect())
+        }
+        fn prompt(&self, name: &str, text: &str) -> Result<(), String> {
+            if self.statuses.lock().unwrap().get(name).is_some_and(|s| s == "blocked") {
+                return Err("agent_blocked: on a dialog".into());
+            }
+            self.calls.lock().unwrap().push(format!("prompt {name}: {text}"));
             Ok(())
         }
     }
@@ -570,6 +609,14 @@ pub(crate) mod tests {
         std::fs::write(store.item_dir(slug).join("plan.md"), "# Plan\n").unwrap();
         crate::flow::implement(&store, slug, true).unwrap().unwrap();
         assert_eq!(current_mode(&store, slug), Mode::Build);
+    }
+
+    #[test]
+    fn statuses_come_from_the_agent_list() {
+        let live = serde_json::json!({"name": "dk-x-plan", "agent": "claude", "agent_status": "working"});
+        let gone = serde_json::json!({"name": "dk-y-plan", "agent_status": "idle"});
+        assert_eq!(agent_status(&live), Some(("dk-x-plan".into(), "working".into())));
+        assert_eq!(agent_status(&gone), Some(("dk-y-plan".into(), "unknown".into())), "its program exited");
     }
 
     #[test]

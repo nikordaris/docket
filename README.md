@@ -187,6 +187,15 @@ what you last saw, who wrote each line), `comments.json` (threads; only Docket w
 `outbox/`. You comment in threads; Claude replies with the `reply_comment` tool and asks with `add_comment`, and only
 you resolve a thread.
 
+Comments queue until you press Submit, which writes one batch per session to `outbox/<plan|build>/`. A working
+session picks its batches up through its own hooks (`comments_hook.py`): after each tool call (`PostToolUse`), or when
+it tries to stop (`Stop` sends it back to answer them). For an idle session, Docket types them in with
+`herdr agent prompt`; a session blocked on a dialog is left alone until the dialog is answered. Every deliverer claims
+a batch by renaming it into `delivered/` first, so each comment arrives once; Docket then marks it delivered. Build plan
+and Implement send their opening prompts the same way. A background poll of `herdr agent list` (every 1.5s) drives
+this and sends the UI each session's state (`agent-status`). `doc_guard.py` (PreToolUse) keeps the locked plan
+read-only for a planning session that was already running when you pressed Implement.
+
 ## Item sessions run in Claude's sandbox
 
 Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in

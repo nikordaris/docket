@@ -184,6 +184,15 @@ fn flow_doc(name: &str) -> Option<&'static str> {
     [crate::flow::PLAN, crate::flow::ARTIFACT].into_iter().find(|d| *d == name)
 }
 
+/// The sessions' last known states (see `delivery`), for a UI that just opened.
+static AGENT_STATES: Mutex<Vec<crate::delivery::AgentState>> = Mutex::new(Vec::new());
+
+/// What each Claude session (items' and dockets') is doing. Changes come as `agent-status` events.
+#[tauri::command]
+pub fn agent_statuses() -> Vec<crate::delivery::AgentState> {
+    AGENT_STATES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Background work: sync on a timer, and tell the UI when files under ~/.docket change.
 pub fn start_background(app: &AppHandle, state: AppState) {
     let s = state.clone();
@@ -197,6 +206,20 @@ pub fn start_background(app: &AppHandle, state: AppState) {
             s.0.sync_due();
             let _ = h.emit("sources-changed", ());
             std::thread::sleep(Duration::from_secs(15));
+        }
+    });
+
+    // What each Claude session is doing, for the UI; and comments typed into idle item sessions.
+    let s = state.clone();
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let mut poller = crate::delivery::Poller::default();
+        loop {
+            if let Some(states) = poller.tick(&s.0.store, &s.0.herdr()) {
+                *AGENT_STATES.lock().unwrap_or_else(|e| e.into_inner()) = states.clone();
+                let _ = h.emit("agent-status", states);
+            }
+            std::thread::sleep(Duration::from_millis(1500));
         }
     });
 

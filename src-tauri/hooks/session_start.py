@@ -43,6 +43,11 @@ You have no web access. A separate planning session wrote the plan; you don't sh
   whatever doesn't depend on the answer; stop only when nothing else is left. A reply picks the work
   back up."""
 
+THREAD_RULES = """The user comments on the plan and the Artifact in threads, in Docket. Their comments and replies reach you
+as hook context or a prompt, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
+even when you change nothing; change the doc or the code only if you agree, or the user asks.
+Only the user resolves a thread. A reply to your question means pick that work back up. Never edit comments.json."""
+
 
 def main():
     item = sys.argv[1]
@@ -96,6 +101,8 @@ def main():
             lines.append(PLAN_LOCKED.format(**docs))
     elif mode == "build":
         lines.append(BUILD_RULES.format(**docs))
+    if mode:
+        lines.append(THREAD_RULES)
     print("\n".join(lines))
 
 
