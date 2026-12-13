@@ -119,7 +119,8 @@ export type Page =
   | { kind: "item" }
   | { kind: "settings" }
   | { kind: "new-docket" }
-  | { kind: "source"; docket: string; name: string | null };
+  | { kind: "source"; docket: string; name: string | null }
+  | { kind: "workspace"; docket: string; name: string };
 
 export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
   | { kind: "home" }
@@ -133,6 +134,9 @@ export const api = {
   readDocs: (slug: string) => invoke<DocTab[]>("read_docs", { slug }),
   /** Also grants the webview file access to these folders. */
   itemRoots: (slug: string) => invoke<Root[]>("item_roots", { slug }),
+  /** A docket context's explorer root: the docket's folder, or the Docket folder for every docket
+   * (`null`). Also grants the webview file access to it. */
+  docketRoots: (name: string | null) => invoke<Root[]>("docket_roots", { name }),
   setUserTags: (slug: string, tags: Tags) => invoke<void>("set_user_tags", { slug, tags }),
   setStatus: (slug: string, status: Status) => invoke<void>("set_status", { slug, status }),
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
@@ -161,6 +165,10 @@ export const api = {
     invoke<void>("create_source", { docket, name, plugin, config }),
   setSourcePaused: (docket: string, name: string, paused: boolean) => invoke<void>("set_source_paused", { docket, name, paused }),
   deleteSource: (docket: string, name: string) => invoke<void>("delete_source", { docket, name }),
+  updateSourceConfig: (docket: string, name: string, config: Record<string, string>) =>
+    invoke<void>("update_source_config", { docket, name, config }),
+  updateWorkspaceConfig: (docket: string, name: string, config: Record<string, string>) =>
+    invoke<void>("update_workspace_config", { docket, name, config }),
   syncNow: (docket: string, name: string) => invoke<void>("sync_now", { docket, name }),
   listDockets: () => invoke<Docket[]>("list_dockets"),
   createDocket: (name: string) => invoke<void>("create_docket", { name }),

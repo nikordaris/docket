@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "./lib/ask";
 import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
-import { ConfigSummary, NewFromPlugin } from "./Plugins";
+import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 
 /** One of a docket's sources (`name`), or the form to add one to it (`name: null`). Shown in the queue
  * screen's main area. */
@@ -23,6 +23,7 @@ export function SourcePage({
   const [sources, setSources] = useState<SourceInfo[] | null>(null);
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
 
   const load = useCallback(() => {
     api.listSources().then(setSources);
@@ -35,7 +36,10 @@ export function SourcePage({
       un.then((u) => u());
     };
   }, [load]);
-  useEffect(() => setError(null), [docket, name]);
+  useEffect(() => {
+    setError(null);
+    setEditing(false);
+  }, [docket, name]);
 
   const fail = (e: unknown) => setError(String(e));
   const hasEnabled = plugins.some((p) => p.enabled);
@@ -88,6 +92,9 @@ export function SourcePage({
         <h2>{s.name}</h2>
         <div className="actions">
           {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(docket, s.name).then(load).catch(fail)}>Sync now</button>}
+          <button disabled={editing || !plugin} onClick={() => setEditing(true)}>
+            Edit
+          </button>
           <button onClick={() => api.setSourcePaused(docket, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
           <button
             onClick={async () => {
@@ -100,6 +107,24 @@ export function SourcePage({
         </div>
       </div>
       {error && <p className="error">{error}</p>}
+      {editing && plugin && (
+        <EditConfig
+          title={`Edit ${s.name}`}
+          fields={plugin.config}
+          config={s.config}
+          note={s.paused ? "It stays paused." : "It syncs again with the new settings."}
+          onSave={(config) =>
+            api
+              .updateSourceConfig(docket, s.name, config)
+              .then(() => {
+                setEditing(false);
+                load();
+              })
+              .catch(fail)
+          }
+          onCancel={() => setEditing(false)}
+        />
+      )}
       <dl className="facts">
         <dt>Docket</dt>
         <dd>

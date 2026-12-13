@@ -179,6 +179,49 @@ pub fn begin_retry(store: &Store, ws: &str, name: &str) -> Result<(), DocketErro
     instance(&rec, name).map(|_| ())
 }
 
+/// Give an instance new settings. Its folder was set up from the old ones (a clone, say), so it
+/// is deleted and the instance marked `creating`; call [`add`] next. Refused while it is still
+/// being set up, or while any item in the docket has a Claude session (it may be working in that
+/// folder). Returns `false`, changing nothing, when the settings are the same.
+pub fn begin_reconfigure(
+    store: &Store,
+    ws: &str,
+    name: &str,
+    config: BTreeMap<String, String>,
+) -> Result<bool, DocketError> {
+    let rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
+    let inst = instance(&rec, name)?;
+    let m = load_manifest(&store.workspace_plugin_dir(&inst.plugin))?;
+    let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
+    if config == inst.config {
+        return Ok(false);
+    }
+    if inst.status == WorkspaceStatus::Creating {
+        return Err(DocketError::Busy(format!("{name} is still being set up")));
+    }
+    let live: Vec<String> = store
+        .list_items()?
+        .into_iter()
+        .filter(|i| i.session.is_some() && i.docket.as_ref().is_some_and(|b| b.name == ws))
+        .map(|i| i.title)
+        .collect();
+    if !live.is_empty() {
+        return Err(DocketError::Busy(format!("end the Claude sessions of these items first: {}", live.join(", "))));
+    }
+    let dir = store.docket_dir(ws).join(name);
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    update(store, ws, |rec| {
+        if let Some(p) = rec.plugins.iter_mut().find(|p| p.name == name) {
+            p.config = config.clone();
+            p.status = WorkspaceStatus::Creating;
+            p.error = None;
+        }
+    })?;
+    Ok(true)
+}
+
 /// Take a workspace plugin out of a docket and delete its folder.
 pub fn remove_plugin(store: &Store, ws: &str, name: &str) -> Result<(), DocketError> {
     let rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
@@ -643,6 +686,32 @@ esac
         fs::write(store.root.join("ctl/release.fail"), "").unwrap();
         let errs = release(&store, "docket", &item);
         assert!(errs.len() == 1 && errs[0].contains("worktree busy"), "{errs:?}");
+    }
+
+    #[test]
+    fn new_settings_rebuild_the_folder_unless_a_session_is_live() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        ready_docket(&store, "docket");
+        let same = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
+        assert!(!begin_reconfigure(&store, "docket", "code", same).unwrap());
+
+        let mut item = sample_item(SLUG);
+        item.docket = Some(crate::store::DocketBinding { name: "docket".into(), cwd: store.docket_item_dir("docket", SLUG), dirs: vec![] });
+        item.session = Some("dk-000000000001".into());
+        store.write_item(&item).unwrap();
+        let other = BTreeMap::from([("repo".to_string(), "o/other".to_string())]);
+        let err = begin_reconfigure(&store, "docket", "code", other.clone()).unwrap_err();
+        assert!(matches!(err, DocketError::Busy(_)) && err.to_string().contains("Look at this"), "{err}");
+
+        item.session = None;
+        store.write_item(&item).unwrap();
+        fs::write(store.docket_dir("docket").join("code/old.txt"), "x").unwrap();
+        assert!(begin_reconfigure(&store, "docket", "code", other).unwrap());
+        assert!(!store.docket_dir("docket").join("code/old.txt").exists());
+        assert_eq!(add(&store, "docket", "code").unwrap().status, WorkspaceStatus::Ready);
+        let input = fs::read_to_string(store.docket_dir("docket").join("code/add.in")).unwrap();
+        assert!(input.contains("o/other"), "{input}");
     }
 
     #[test]

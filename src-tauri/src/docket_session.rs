@@ -92,12 +92,12 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
     );
     let mut deny = Vec::new();
     let edit = |deny: &mut Vec<String>, p: String| deny.push(format!("Edit({p})"));
-    for rel in ["source-plugins", "workspace-plugins", "bin", "sessions", "legacy", ".claude"] {
+    // `.internal/` holds hook scripts, session settings (its own too) and plugin enable records;
+    // `run/` the MCP socket.
+    for rel in ["source-plugins", "workspace-plugins", crate::store::INTERNAL, "run", "legacy", ".claude"] {
         edit(&mut deny, format!("{}/**", rule_path(&root.join(rel))));
     }
-    for f in ["enabled-plugins.json", "enabled-source-plugins.json", "enabled.json", "add-source-settings.json", "CLAUDE.md"] {
-        edit(&mut deny, rule_path(&root.join(f)));
-    }
+    edit(&mut deny, rule_path(&root.join("CLAUDE.md")));
     let items = rule_path(&root.join("items"));
     // item.json changes through the MCP tools; the rest belongs to sync and sessions.
     for f in ["item.json", "settings.json", "context.json", "mcp.json", ".claude/**"] {
@@ -190,9 +190,7 @@ mod tests {
         for want in [
             format!("Edit(/{root}/source-plugins/**)"),
             format!("Edit(/{root}/workspace-plugins/**)"),
-            format!("Edit(/{root}/sessions/**)"),
-            format!("Edit(/{root}/enabled-plugins.json)"),
-            format!("Edit(/{root}/enabled-source-plugins.json)"),
+            format!("Edit(/{root}/.internal/**)"),
             format!("Edit(/{root}/items/*/settings.json)"),
             format!("Edit(/{root}/items/*/item.json)"),
             format!("Edit(/{root}/dockets/**)"),

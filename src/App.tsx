@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type DocTab, type Docket, type Item, type Page } from "./lib/api";
+import { api, isActive, type DocTab, type Docket, type Item, type Page } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
-import { Viewer } from "./Viewer";
+import { DocView, Viewer, type FixedTab } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
+import { WorkspacePage } from "./Workspaces";
+import { ChatIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
 import { AllDocketsPage } from "./Home";
-import { Sidebar } from "./Sidebar";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
+import { docketVisible } from "./lib/files";
+import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
 /** A docket's own Claude session in the Claude panel. Keyed by the docket, so switching dockets starts
@@ -40,6 +43,15 @@ function useEvent(name: string, fn: () => void) {
 }
 
 /** An on/off preference kept in localStorage. */
+/** A footer toggle: an icon, its name as the tooltip and label, pressed while its panel shows. */
+function IconToggle({ name, on, onClick, icon, disabled }: { name: string; on: boolean; onClick: () => void; icon: ReactNode; disabled?: boolean }) {
+  return (
+    <button className={`icon-toggle ${on ? "on" : ""}`} onClick={onClick} disabled={disabled} title={name} aria-label={name} aria-pressed={on}>
+      {icon}
+    </button>
+  );
+}
+
 function useStoredFlag(key: string, initial: boolean): [boolean, () => void] {
   const [on, setOn] = useState(() => {
     const v = localStorage.getItem(key);
@@ -51,6 +63,44 @@ function useStoredFlag(key: string, initial: boolean): [boolean, () => void] {
       return !was;
     });
   return [on, toggle];
+}
+
+/** JSON from localStorage, or `fallback`. */
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** A docket context's key: `docket:<name>`, or `docket:` for every docket (`ALL_DOCKETS`). */
+const docketCtxKey = (d: string) => `docket:${d}`;
+
+/** What a docket context's tab shows, as a page: `overview` (and the docket's files) is its page. */
+function tabPage(tab: string, docket: string | null): Page {
+  if (tab === "settings") return { kind: "settings" };
+  if (tab === "new-docket") return { kind: "new-docket" };
+  if (tab.startsWith("source:") && docket) return { kind: "source", docket, name: tab.slice(7) || null };
+  if (tab.startsWith("workspace:") && docket) return { kind: "workspace", docket, name: tab.slice(10) };
+  return { kind: "home" };
+}
+
+/** The tab for a page in a docket context. */
+function pageTab(p: Page): string {
+  if (p.kind === "settings") return "settings";
+  if (p.kind === "new-docket") return "new-docket";
+  if (p.kind === "source") return `source:${p.name ?? ""}`;
+  if (p.kind === "workspace") return `workspace:${p.name}`;
+  return "overview";
+}
+
+function docketTabLabel(id: string): string {
+  if (id === "settings") return "Settings";
+  if (id === "new-docket") return "New docket";
+  if (id.startsWith("source:")) return id.length > 7 ? `Source · ${id.slice(7)}` : "New source";
+  if (id.startsWith("workspace:")) return `Workspace · ${id.slice(10)}`;
+  return id;
 }
 
 /** Panel sizes in px; the middle column takes what's left. */
@@ -70,9 +120,52 @@ export default function App() {
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  const [page, setPage] = useState<Page>({ kind: "home" });
+  const [dockets, setDockets] = useState<Docket[]>([]);
+  /** The current docket (kept across restarts): a name, or old items in none. */
+  const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
+  const pickDocket = (d: string) => {
+    localStorage.setItem("docket.docket", d);
+    setDocketPick(d);
+  };
+  const hasNone = items.some((i) => !i.docket);
+  // None picked, or a deleted one, falls back to the first docket (once dockets have loaded);
+  // `ALL_DOCKETS` is left only when there are none.
+  const firstDocket = [...dockets].sort((a, b) => a.name.localeCompare(b.name))[0]?.name ?? ALL_DOCKETS;
+  const docket =
+    docketPick === NO_DOCKET && hasNone
+      ? NO_DOCKET
+      : !dockets.length
+        ? docketPick === NO_DOCKET
+          ? ALL_DOCKETS
+          : docketPick
+        : dockets.some((d) => d.name === docketPick)
+          ? docketPick
+          : firstDocket;
+  const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
+
+  /** Open tabs per docket context besides Overview: `source:<name>` (`source:` is a new one),
+   * `workspace:<name>`, `settings`, `new-docket`. File tabs are the Viewer's. */
+  const [docketTabs, setDocketTabs] = useState<Record<string, string[]>>(() => loadJson("docket.docketTabs", {}));
+  /** The last tab shown in each context, `docket:<name>` or `item:<slug>`. */
+  const [activeBy, setActiveBy] = useState<Record<string, string>>(() => loadJson("docket.active", {}));
+  /** Where you've been, across contexts and tabs; where you are is its current entry. */
+  const [hist, setHist] = useState<History>(() => {
+    const ctx = docketCtxKey(localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
+    return start({ ctx, tab: loadJson<Record<string, string>>("docket.active", {})[ctx] ?? "overview" });
+  });
+  useEffect(() => localStorage.setItem("docket.docketTabs", JSON.stringify(docketTabs)), [docketTabs]);
+  useEffect(() => localStorage.setItem("docket.active", JSON.stringify(activeBy)), [activeBy]);
+  const nav = currentNav(hist);
+  const inItem = nav.ctx.startsWith("item:");
+  /** The tabs of the docket context shown, and what the main panel shows. Sources, Settings and
+   * the new-docket form are tabs in a docket context. */
+  const ctxKey = docketCtxKey(docket);
+  const openTabs = docketTabs[ctxKey] ?? [];
+  const page: Page = inItem ? { kind: "item" } : tabPage(nav.tab, docketName);
   const settings = useSettingsSession(page.kind === "settings");
-  const onHome = page.kind === "home";
+  /** The docket whose Claude session the panel shows: a docket's context, except its Settings tab. */
+  const sessionDocket = !inItem && page.kind !== "settings" ? docketName : null;
+  const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -80,30 +173,79 @@ export default function App() {
   const [sizes, setSizes] = useState<Sizes>(loadSizes);
   const resize = (k: keyof Sizes) => (px: number) => setSizes((s) => ({ ...s, [k]: px }));
   const saveSizes = () => setSizes((s) => (localStorage.setItem("docket.layout", JSON.stringify(s)), s));
-  const backToItem = () => setPage({ kind: "item" });
-  /** Leave a page: back to the selected item, or home if there is none. */
-  const back = () => setPage(slug ? { kind: "item" } : { kind: "home" });
-  const [dockets, setDockets] = useState<Docket[]>([]);
-  /** The current docket (kept across restarts): a name, or every docket, or old items in none. */
-  const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
-  const pickDocket = (d: string) => {
-    localStorage.setItem("docket.docket", d);
-    setDocketPick(d);
+
+  /** Show `n`'s context and tab. */
+  const enter = (n: Nav) => {
+    if (n.ctx.startsWith("item:")) setSlug(n.ctx.slice(5));
+    if (n.ctx.startsWith("docket:")) {
+      pickDocket(n.ctx.slice(7));
+      if (n.tab !== "overview" && !n.tab.startsWith("/")) {
+        setDocketTabs((all) => {
+          const t = all[n.ctx] ?? [];
+          return t.includes(n.tab) ? all : { ...all, [n.ctx]: [...t, n.tab] };
+        });
+      }
+    }
+    setActiveBy((a) => (a[n.ctx] === n.tab ? a : { ...a, [n.ctx]: n.tab }));
   };
-  /** Clicking a docket: make it current and show its page and session. */
+  /** Go somewhere new (a history step), or stand in for where you are (`replace`). */
+  const go = (n: Nav, replace = false) => {
+    enter(n);
+    setHist((h) => (replace ? histReplace(h, n) : visit(h, n)));
+  };
+  const step = (move: (h: History) => History) => {
+    const h = move(hist);
+    if (h === hist) return;
+    enter(currentNav(h));
+    setHist(h);
+  };
+  const goBack = () => step(histBack);
+  const goForward = () => step(histForward);
+  const openItemCtx = (s: string) => go({ ctx: `item:${s}`, tab: activeBy[`item:${s}`] ?? "doc.md" });
+  /** Make a docket current and show its context, on the tab it was last on. */
   const openDocket = (d: string) => {
-    pickDocket(d);
-    setPage({ kind: "home" });
+    const ctx = docketCtxKey(d);
+    go({ ctx, tab: activeBy[ctx] ?? "overview" });
   };
-  const hasNone = items.some((i) => !i.docket);
-  // A deleted docket falls back to all (once dockets have loaded).
-  const docket =
-    docketPick === NO_DOCKET ? (hasNone ? NO_DOCKET : ALL_DOCKETS) : !dockets.length || dockets.some((d) => d.name === docketPick) ? docketPick : ALL_DOCKETS;
-  const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
-  /** The docket whose Claude session the panel shows: on its page, or one of its sources' pages. */
-  const sessionDocket = page.kind === "source" ? page.docket : onHome ? docketName : null;
+  /** Open a page as a tab: a source or workspace in its docket's context, anything else in the current one. */
+  const setPage = (p: Page) => {
+    if (p.kind === "item") return slug ? openItemCtx(slug) : undefined;
+    const ctx = p.kind === "source" || p.kind === "workspace" ? docketCtxKey(p.docket) : ctxKey;
+    go({ ctx, tab: pageTab(p) });
+  };
+  const closeDocketTab = (id: string, ctx = ctxKey) => {
+    setDocketTabs((all) => ({ ...all, [ctx]: (all[ctx] ?? []).filter((x) => x !== id) }));
+    if (!inItem && nav.ctx === ctx && nav.tab === id) go({ ctx, tab: "overview" });
+  };
+  /** From a source page: once a new one is made, its page replaces the "new" tab. */
+  const openFromPage = (p: Page) => {
+    if (p.kind === "source" && p.name && nav.tab === "source:") closeDocketTab("source:", docketCtxKey(p.docket));
+    setPage(p);
+  };
+  // A docket context that resolved to another docket (none picked, or a deleted one) stands for
+  // the one shown, so its tabs and history line up.
+  useEffect(() => {
+    if (!inItem && nav.ctx !== ctxKey) go({ ctx: ctxKey, tab: activeBy[ctxKey] ?? "overview" }, true);
+  });
+  // ⌘[ and ⌘] (Ctrl on other systems) step back and forward.
+  const keys = { goBack, goForward };
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key === "[") keysRef.current.goBack();
+      else if (e.key === "]") keysRef.current.goForward();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const item = items.find((i) => i.slug === slug) ?? null;
   const [showFiles, toggleFiles] = useStoredFlag("docket.files", false);
+  /** The docket context's file tree root, once fetched: the docket's folder, or the Docket folder. */
+  const docketRoot = useRef<string | null>(null);
 
   const loadItems = useCallback(() => {
     api.listItems().then(setItems);
@@ -115,6 +257,8 @@ export default function App() {
   }, [slug]);
 
   useEffect(loadItems, [loadItems]);
+  // The last item's docs would stand in for this one's until they load (and its tab would look gone).
+  useEffect(() => setTabs([]), [slug]);
   useEffect(loadItem, [loadItem]);
   useEvent("items-changed", loadItems);
   useEvent("items-changed", loadItem);
@@ -145,7 +289,7 @@ export default function App() {
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
-  // End the session and release what the docket's workspace plugins prepared; the item stays in its docket.
+  // End the session and release what the docket's workspaces prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
     const b = item.docket;
@@ -192,7 +336,7 @@ export default function App() {
       <span className="chat-title">{title}</span>
       {extra}
       <button className="link hide-chat" onClick={toggleChat} title="Hide the Claude panel" aria-label="Hide the Claude panel">
-        »
+        «
       </button>
     </div>
   );
@@ -239,7 +383,7 @@ export default function App() {
           {item.docket ? (
             <p className="hint">
               Runs in docket <strong>{item.docket.name}</strong> · <code>{item.docket.cwd}</code>
-              {item.docket.dirs.length === 0 && " · its workspace plugins prepare what it needs (e.g. a worktree) when the session starts"}
+              {item.docket.dirs.length === 0 && " · its workspaces prepare what it needs (e.g. a worktree) when the session starts"}
               {item.docket.dirs.length > 0 && (
                 <>
                   {" "}
@@ -262,18 +406,19 @@ export default function App() {
   );
 
   const onSettings = page.kind === "settings";
-  const onItem = page.kind === "item" && !!item;
+  const onItem = inItem && !!item;
   // The terminal follows the selection. Start (or bring forward) its shell once it's shown.
   const current = shellFor(page, item, docketName);
   if (shellOpen && shells[0]?.key !== current.key) setShells(remember(shells, current));
-  const filesOn = showFiles && onItem;
+  const filesOn = showFiles && (onItem || !inItem);
   // The terminal row shows on every page: the item's shell when an item is open, else a home shell.
   const shellOn = shellOpen;
-  // Columns left to right, by grid area; the middle (viewer) takes what's left.
-  const cols: [string, string][] = [["queue", `${sizes.queue}px`]];
-  if (filesOn) cols.push(["files", `${sizes.files}px`]);
-  cols.push(["viewer", "minmax(0, 1fr)"]);
+  // The main panel's columns left to right, by grid area: Claude, the viewer (takes what's left),
+  // then its file tree. The docket panel sits outside this grid, to the left.
+  const cols: [string, string][] = [];
   if (chatOpen) cols.push(["chat", `${sizes.chat}px`]);
+  cols.push(["viewer", "minmax(0, 1fr)"]);
+  if (filesOn) cols.push(["files", `${sizes.files}px`]);
   // The shell sits under the middle column only; side panels run full height.
   const row = (mid: string) => `"${cols.map(([a]) => (a === "viewer" ? mid : a)).join(" ")}"`;
   const grid = {
@@ -282,139 +427,193 @@ export default function App() {
     gridTemplateAreas: shellOn ? `${row("viewer")} ${row("shell")}` : row("viewer"),
   };
   const maxSide = Math.max(240, Math.round(window.innerWidth * 0.6));
+  const title = inItem ? (item?.title ?? "") : (docketName ?? (docket === NO_DOCKET ? "No docket" : "All dockets"));
+  const navProps = { canBack: canBack(hist), canForward: canForward(hist), back: goBack, forward: goForward };
+  const docketFixed: FixedTab[] = [
+    {
+      id: "overview",
+      label: docketName ? "Overview" : "All dockets",
+      render: () => (
+        <div className="page-area">
+          {docketName ? (
+            <DocketPage key={docketName} name={docketName} items={items} onOpen={setPage} onGone={() => openDocket(ALL_DOCKETS)} />
+          ) : (
+            <AllDocketsPage items={items} onDocket={openDocket} onOpen={setPage} />
+          )}
+        </div>
+      ),
+    },
+    ...openTabs.map((id) => ({
+      id,
+      label: docketTabLabel(id),
+      closable: true,
+      render: () => {
+        const p = tabPage(id, docketName);
+        return (
+          <div className="page-area">
+            {p.kind === "settings" ? (
+              <SettingsPage />
+            ) : p.kind === "new-docket" ? (
+              <NewDocketPage
+                onCreated={(name) => {
+                  closeDocketTab(id);
+                  openDocket(name);
+                }}
+                onCancel={() => closeDocketTab(id)}
+              />
+            ) : p.kind === "source" ? (
+              <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
+            ) : p.kind === "workspace" ? (
+              <WorkspacePage docket={p.docket} name={p.name} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
+            ) : null}
+          </div>
+        );
+      },
+    })),
+  ];
+  const triageCount = items.filter((i) => i.status === "triage").length;
+  const activeCount = items.filter((i) => isActive(i.status)).length;
 
   return (
-    <div className="app">
-      <header>
-        <strong>Docket</strong>
-        <div className="header-actions">
-          <button className={onSettings ? "on" : ""} onClick={() => (onSettings ? back() : setPage({ kind: "settings" }))}>
-            ⚙ Settings
-          </button>
+    <div className="app" style={{ gridTemplateColumns: queueOpen ? `${sizes.queue}px minmax(0, 1fr)` : "0 minmax(0, 1fr)" }}>
+      {/* Left: the docket panel, with its own top and bottom bars around the queue. Hidden, not
+          unmounted, when folded away, so its filters and folded groups stay as they were. */}
+      <div className="docket-panel" hidden={!queueOpen}>
+        <div className="bar top">
+          <strong>Docket</strong>
+          <div className="bar-actions">
+            <button className="link new-docket" aria-label="New docket" title="New docket" onClick={() => setPage({ kind: "new-docket" })}>
+              +
+            </button>
+          </div>
         </div>
-      </header>
-      <main className="work" style={grid}>
-        <Queue
-          items={items}
-          dockets={dockets.map((d) => d.name)}
-          docket={docket}
-          onDocket={pickDocket}
-          home={onHome}
-          onHome={() => setPage({ kind: "home" })}
-          selected={page.kind === "item" ? slug : null}
-          onSelect={(s) => {
-            setSlug(s);
-            backToItem();
-          }}
-        >
-          <Sidebar current={page} docket={docketName} onDocket={openDocket} onOpen={setPage} />
-        </Queue>
-        {onHome ? (
-          <div className="page-area">
-            {docketName ? (
-              <DocketPage key={docketName} name={docketName} items={items} onOpen={setPage} onGone={() => pickDocket(ALL_DOCKETS)} />
-            ) : (
-              <AllDocketsPage items={items} onDocket={openDocket} onOpen={setPage} />
-            )}
+        <Queue items={items} dockets={dockets} docket={docket} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
+        <div className="bar bottom">
+          <span className="muted">
+            {triageCount} to triage · {activeCount} active
+          </span>
+        </div>
+      </div>
+      {queueOpen && (
+        <Splitter area="docket" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
+      )}
+      {/* Right: everything else, with its own top and bottom bars. */}
+      <div className="main-panel">
+        <div className="bar top">
+          <span className="bar-title" title={title}>
+            {title}
+          </span>
+          <div className="bar-actions">
+            <button className={onSettings ? "on" : ""} onClick={() => setPage({ kind: "settings" })}>
+              ⚙ Settings
+            </button>
           </div>
-        ) : page.kind === "settings" ? (
-          <div className="page-area">
-            <SettingsPage />
-          </div>
-        ) : page.kind === "source" ? (
-          <div className="page-area">
-            <SourcePage docket={page.docket} name={page.name} onOpen={setPage} onDocket={openDocket} onGone={back} />
-          </div>
-        ) : page.kind === "new-docket" ? (
-          <div className="page-area">
-            <NewDocketPage onCreated={openDocket} onCancel={back} />
-          </div>
-        ) : item ? (
-          <>
+        </div>
+        <main className="work" style={grid}>
+          {!inItem ? (
+            <Viewer
+              key={ctxKey}
+              ctx={ctxKey}
+              fixed={docketFixed}
+              defaultTab="overview"
+              active={nav.ctx === ctxKey ? nav.tab : "overview"}
+              onActivate={(id, replace) => go({ ctx: ctxKey, tab: id }, replace)}
+              onCloseFixed={(id) => closeDocketTab(id)}
+              loadRoots={() => api.docketRoots(docketName).then((r) => ((docketRoot.current = r[0]?.path ?? null), r))}
+              rootsKey={ctxKey}
+              showInTree={(p) => !!docketRoot.current && docketVisible(docketRoot.current, p, docketName ? "docket" : "all")}
+              guardDataDir={false}
+              bound
+              showFiles={showFiles}
+              nav={navProps}
+              onSelect={() => {}}
+            />
+          ) : item ? (
             <Viewer
               key={item.slug}
-              slug={item.slug}
-              tabs={tabs}
-              bindingKey={JSON.stringify(item.docket)}
+              ctx={nav.ctx}
+              fixed={tabs.map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> }))}
+              defaultTab="doc.md"
+              active={nav.tab}
+              onActivate={(id, replace) => go({ ctx: nav.ctx, tab: id }, replace)}
+              loadRoots={() => api.itemRoots(item.slug)}
+              rootsKey={JSON.stringify(item.docket)}
+              guardDataDir
+              bound={!!item.docket}
               showFiles={showFiles}
-              onToggleFiles={toggleFiles}
+              nav={navProps}
               onSelect={onSelect}
             />
-          </>
-        ) : (
-          <div className="placeholder">Pick an item from the queue.</div>
-        )}
-        {/* One shell per context; the others are hidden, not removed, so they keep running. */}
-        {shells.map((sh) => (
-          <section key={sh.key} className="shell" data-shell={sh.key} hidden={!shellOpen || sh.key !== current.key}>
-            <Term spec={sh.spec} />
-          </section>
-        ))}
-        <Splitter area="queue" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
-        {filesOn && (
-          <Splitter area="files" edge="right" label="Resize files" size={sizes.files} min={140} max={maxSide} onResize={resize("files")} onDone={saveSizes} />
-        )}
-        {shellOn && (
-          <Splitter
-            area="shell"
-            edge="top"
-            label="Resize terminal"
-            size={sizes.shell}
-            min={80}
-            max={Math.max(120, window.innerHeight - 240)}
-            onResize={resize("shell")}
-            onDone={saveSizes}
-          />
-        )}
-        {chatOpen && (
-          <Splitter area="chat" edge="left" label="Resize Claude panel" size={sizes.chat} min={280} max={maxSide} onResize={resize("chat")} onDone={saveSizes} />
-        )}
-        {chatOpen && (
-          <section className="chat">
-            {onSettings ? (
-              <>
-                {chatHead("Claude · writes and edits plugins")}
-                <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
-              </>
-            ) : sessionDocket ? (
-              <>
-                {chatHead(`Claude · ${sessionDocket}`)}
-                <DocketChat key={sessionDocket} name={sessionDocket} />
-              </>
-            ) : onHome ? (
-              <>
-                {chatHead("Claude")}
-                <div className="chat-empty">
-                  <p>Pick a docket to manage it with its own Claude session, or an item to work on it.</p>
-                </div>
-              </>
-            ) : (
-              itemChat || (
+          ) : (
+            <div className="placeholder">This item is no longer in the queue. Use ‹ to go back.</div>
+          )}
+          {/* One shell per context; the others are hidden, not removed, so they keep running. */}
+          {shells.map((sh) => (
+            <section key={sh.key} className="shell" data-shell={sh.key} hidden={!shellOpen || sh.key !== current.key}>
+              <Term spec={sh.spec} />
+            </section>
+          ))}
+          {filesOn && (
+            <Splitter area="files" edge="left" label="Resize files" size={sizes.files} min={140} max={maxSide} onResize={resize("files")} onDone={saveSizes} />
+          )}
+          {shellOn && (
+            <Splitter
+              area="shell"
+              edge="top"
+              label="Resize terminal"
+              size={sizes.shell}
+              min={80}
+              max={Math.max(120, window.innerHeight - 240)}
+              onResize={resize("shell")}
+              onDone={saveSizes}
+            />
+          )}
+          {chatOpen && (
+            <Splitter area="chat" edge="right" label="Resize Claude panel" size={sizes.chat} min={280} max={maxSide} onResize={resize("chat")} onDone={saveSizes} />
+          )}
+          {chatOpen && (
+            <section className="chat">
+              {onSettings ? (
+                <>
+                  {chatHead("Claude · writes and edits plugins")}
+                  <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
+                </>
+              ) : sessionDocket ? (
+                <>
+                  {chatHead(`Claude · ${sessionDocket}`)}
+                  <DocketChat key={sessionDocket} name={sessionDocket} />
+                </>
+              ) : !inItem ? (
                 <>
                   {chatHead("Claude")}
                   <div className="chat-empty">
-                    <p>Pick an item from the queue to work on it with Claude.</p>
+                    <p>Pick a docket to manage it with its own Claude session, or an item to work on it.</p>
                   </div>
                 </>
-              )
-            )}
-          </section>
-        )}
-      </main>
-      <footer>
-        <div className="footer-actions">
-          <button
-            className={shellOpen ? "on" : ""}
-            onClick={toggleShell}
-            title={shellOpen ? "Hide the terminal" : "Show the terminal"}
-          >
-            Terminal
-          </button>
-          <button className={chatOpen ? "on" : ""} onClick={toggleChat} title={chatOpen ? "Hide the Claude panel" : "Show the Claude panel"}>
-            Claude
-          </button>
+              ) : (
+                itemChat || (
+                  <>
+                    {chatHead("Claude")}
+                    <div className="chat-empty">
+                      <p>Pick an item from the queue to work on it with Claude.</p>
+                    </div>
+                  </>
+                )
+              )}
+            </section>
+          )}
+        </main>
+        <div className="bar bottom">
+          <div className="bar-actions">
+            <IconToggle name="Docket" on={queueOpen} onClick={toggleQueue} icon={<PanelLeftIcon />} />
+            <IconToggle name="Claude" on={chatOpen} onClick={toggleChat} icon={<ChatIcon />} />
+          </div>
+          <div className="bar-actions">
+            <IconToggle name="Files" on={filesOn} onClick={toggleFiles} disabled={inItem && !item} icon={<FolderIcon />} />
+            <IconToggle name="Terminal" on={shellOpen} onClick={toggleShell} icon={<TerminalIcon />} />
+          </div>
         </div>
-      </footer>
+      </div>
     </div>
   );
 }

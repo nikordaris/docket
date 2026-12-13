@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub type Tags = BTreeMap<String, String>;
 
+/// The folder under the root for Docket's own files.
+pub const INTERNAL: &str = ".internal";
+
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Docket's own status for an item, kept apart from the source's. Sync sets `triage` on a new item
@@ -372,9 +375,10 @@ impl Store {
     }
 
     pub fn init(&self) -> io::Result<()> {
-        for d in ["source-plugins", "items", "workspace-plugins"] {
+        for d in ["source-plugins", "items", "workspace-plugins", INTERNAL] {
             fs::create_dir_all(self.root.join(d))?;
         }
+        self.move_internal_files()?;
         self.move_legacy_sources()?;
         self.move_legacy_workspaces()?;
         self.move_workspaces_to_dockets()?;
@@ -544,6 +548,38 @@ impl Store {
         Ok(())
     }
 
+    /// Docket's own files used to sit at the top of the root, next to the user's. Move the plugin
+    /// enable records into `.internal/` (so enabled plugins stay enabled), drop `sessions/` (Docket
+    /// writes it again when needed), and set aside files older versions left. The old `bin/` goes
+    /// once no item's Claude settings use it: a running session read its hooks at start, and a
+    /// missing hook script would block every prompt (exit 2). Opening an item rewrites its settings.
+    fn move_internal_files(&self) -> io::Result<()> {
+        for kind in [PluginKind::Source, PluginKind::Workspace] {
+            let to = self.enabled_file(kind);
+            let from = self.root.join(to.file_name().expect("file name"));
+            if from.is_file() && !to.exists() {
+                fs::rename(&from, &to)?;
+            }
+        }
+        let sessions = self.root.join("sessions");
+        if sessions.is_dir() {
+            fs::remove_dir_all(sessions)?;
+        }
+        let bin = self.root.join("bin");
+        if bin.is_dir() && !self.item_settings_mention(&bin)? {
+            fs::remove_dir_all(bin)?;
+        }
+        for f in ["enabled.json", "add-source-settings.json", "enabled-plugins.json", "enabled-source-plugins.json"] {
+            let p = self.root.join(f);
+            if p.is_file() {
+                let to = self.internal_dir().join("old").join(f);
+                fs::create_dir_all(to.parent().unwrap())?;
+                fs::rename(p, to)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Before workspaces held plugin instances, a workspace was one plugin (`workspace.json` had a
     /// `plugin` key). Move those to `legacy/workspaces/` and unbind the items that used them.
     fn move_legacy_workspaces(&self) -> io::Result<()> {
@@ -602,6 +638,32 @@ impl Store {
         Ok(())
     }
 
+    /// Docket's own files, hidden from the user: hook scripts, session settings, plugin enable
+    /// records. Inside the root (not the app's data folder) so `DOCKET_HOME` keeps a dev store apart.
+    pub fn internal_dir(&self) -> PathBuf {
+        self.root.join(INTERNAL)
+    }
+    /// Hook scripts that item sessions run.
+    pub fn bin_dir(&self) -> PathBuf {
+        self.internal_dir().join("bin")
+    }
+    /// The Settings and Docket sessions' folders and Claude settings.
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.internal_dir().join("sessions")
+    }
+
+    /// Whether any item's Claude settings (`items/<slug>/settings.json`) mention `path`.
+    fn item_settings_mention(&self, path: &Path) -> io::Result<bool> {
+        let needle = path.display().to_string();
+        let Ok(rd) = fs::read_dir(self.root.join("items")) else { return Ok(false) };
+        for e in rd.flatten() {
+            if fs::read_to_string(e.path().join("settings.json")).is_ok_and(|s| s.contains(&needle)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn source_plugins_dir(&self) -> PathBuf {
         self.root.join("source-plugins")
     }
@@ -634,8 +696,8 @@ impl Store {
             PluginKind::Workspace => self.workspace_plugin_dir(id),
         }
     }
-    fn enabled_file(&self, kind: PluginKind) -> PathBuf {
-        self.root.join(match kind {
+    pub fn enabled_file(&self, kind: PluginKind) -> PathBuf {
+        self.internal_dir().join(match kind {
             PluginKind::Source => "enabled-source-plugins.json",
             PluginKind::Workspace => "enabled-plugins.json",
         })
@@ -769,5 +831,73 @@ impl Store {
         }
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_moves_docket_files_out_of_the_users_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/session_start.py"), "old").unwrap();
+        fs::create_dir_all(root.join("sessions/settings")).unwrap();
+        fs::write(root.join("sessions/settings.json"), "{}").unwrap();
+        fs::write(root.join("enabled-plugins.json"), r#"{"git":"abc"}"#).unwrap();
+        fs::write(root.join("enabled-source-plugins.json"), r#"{"github":"def"}"#).unwrap();
+        fs::write(root.join("enabled.json"), "{}").unwrap();
+        fs::write(root.join("add-source-settings.json"), "{}").unwrap();
+
+        let store = Store::new(root);
+        store.init().unwrap();
+
+        // Enabled plugins stay enabled.
+        assert_eq!(store.enabled_of(PluginKind::Workspace).unwrap().get("git").map(String::as_str), Some("abc"));
+        assert_eq!(store.enabled_of(PluginKind::Source).unwrap().get("github").map(String::as_str), Some("def"));
+        assert!(store.enabled_file(PluginKind::Source).starts_with(root.join(".internal")));
+        for gone in ["bin", "sessions", "enabled-plugins.json", "enabled-source-plugins.json", "enabled.json", "add-source-settings.json"] {
+            assert!(!root.join(gone).exists(), "{gone} still at the top");
+        }
+        assert!(root.join(".internal/old/enabled.json").exists());
+        let mut top: Vec<String> = fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        top.sort();
+        assert_eq!(top, [".internal", "dockets", "items", "source-plugins", "workspace-plugins"]);
+
+        // Running again is harmless.
+        store.init().unwrap();
+        assert_eq!(store.enabled_of(PluginKind::Workspace).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_newer_record_in_internal_wins_over_a_stale_top_level_one() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        store.enable(PluginKind::Workspace, "git").unwrap_or(());
+        fs::write(store.enabled_file(PluginKind::Workspace), r#"{"git":"new"}"#).unwrap();
+        fs::write(t.path().join("enabled-plugins.json"), r#"{"git":"stale"}"#).unwrap();
+        store.init().unwrap();
+        assert_eq!(store.enabled_of(PluginKind::Workspace).unwrap()["git"], "new");
+        assert!(t.path().join(".internal/old/enabled-plugins.json").exists());
+    }
+
+    #[test]
+    fn old_bin_stays_while_an_item_session_still_uses_it() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("items/s-1")).unwrap();
+        let old = root.join("bin/selection_hook.py").display().to_string();
+        fs::write(root.join("items/s-1/settings.json"), format!(r#"{{"hooks":{{"command":"python3 {old}"}}}}"#)).unwrap();
+        let store = Store::new(root);
+        store.init().unwrap();
+        assert!(root.join("bin").is_dir(), "a running session's hooks still point here");
+        // Reopening the item rewrites its settings with the new path; then the old folder goes.
+        fs::write(root.join("items/s-1/settings.json"), "{}").unwrap();
+        store.init().unwrap();
+        assert!(!root.join("bin").exists());
     }
 }

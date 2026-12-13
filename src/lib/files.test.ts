@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  revealStep,
+  docketVisible,
   inGitDir,
   isDirty,
   isProbablyBinary,
@@ -117,5 +119,44 @@ describe("file helpers", () => {
     expect(labelFor("/w/items/s/notes/a.md", roots)).toBe("notes/a.md");
     expect(labelFor("/w/code/worktrees/s/src/a.rs", roots)).toBe("code/worktrees/s/src/a.rs");
     expect(labelFor("/elsewhere/x.txt", roots)).toBe("x.txt");
+  });
+});
+
+describe("revealStep", () => {
+  const f = (id: string): FileNode => ({ id, name: id.split("/").pop()!, children: null });
+  const d = (id: string, children: FileNode[] | null = null): FileNode => ({
+    id,
+    name: id.split("/").pop()!,
+    children: children ?? [],
+    loaded: children !== null,
+  });
+  it("loads each folder on the way, then is ready", () => {
+    expect(revealStep([d("/r")], "/r/a/b.md")).toEqual({ kind: "load", dir: "/r" });
+    expect(revealStep([d("/r", [d("/r/a")])], "/r/a/b.md")).toEqual({ kind: "load", dir: "/r/a" });
+    expect(revealStep([d("/r", [d("/r/a", [f("/r/a/b.md")])])], "/r/a/b.md")).toEqual({ kind: "ready" });
+  });
+  it("picks the innermost root, and says when the file isn't there", () => {
+    const roots = [d("/r", []), d("/r/wt", [f("/r/wt/x.ts")])];
+    expect(revealStep(roots, "/r/wt/x.ts")).toEqual({ kind: "ready" });
+    expect(revealStep([d("/r", [f("/r/other.md")])], "/r/gone.md")).toEqual({ kind: "missing" });
+    expect(revealStep([d("/r", [])], "/elsewhere/x")).toEqual({ kind: "missing" });
+  });
+});
+
+describe("docketVisible", () => {
+  it("in a docket, shows its own files only", () => {
+    const v = (rel: string) => docketVisible("/dk/dockets/web", `/dk/dockets/web/${rel}`, "docket");
+    for (const p of ["docket.json", "sources.json", "items.json"]) expect(v(p), p).toBe(true);
+    for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md"]) expect(v(p), p).toBe(false);
+  });
+  it("for every docket, shows plugins and each docket's files", () => {
+    const v = (rel: string) => docketVisible("/dk", `/dk/${rel}`, "all");
+    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json"]) {
+      expect(v(p), p).toBe(true);
+    }
+    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code"]) {
+      expect(v(p), p).toBe(false);
+    }
+    expect(docketVisible("/dk", "/other/sources", "all")).toBe(false);
   });
 });

@@ -16,7 +16,7 @@ pub const AGENT: &str = "dk-settings";
 const LABEL: &str = "settings";
 
 pub fn sessions_dir(store: &Store) -> PathBuf {
-    store.root.join("sessions")
+    store.sessions_dir()
 }
 pub fn work_dir(store: &Store) -> PathBuf {
     sessions_dir(store).join("settings")
@@ -54,16 +54,16 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     let root = &store.root;
     let mut deny = Vec::new();
     // Dockets hold their sources (`sources.json`), so the dockets rule covers them.
-    for rel in ["items", "dockets", "bin"] {
-        let p = rule_path(&root.join(rel));
+    for dir in [root.join("items"), root.join("dockets"), store.bin_dir()] {
+        let p = rule_path(&dir);
         // Claude Code's Edit rules cover Write too; a Write rule only draws a "never matches" warning.
         for tool in ["Read", "Edit"] {
             deny.push(format!("{tool}({p}/**)"));
         }
     }
     for f in [
-        root.join("enabled-plugins.json"),
-        root.join("enabled-source-plugins.json"),
+        store.enabled_file(crate::store::PluginKind::Workspace),
+        store.enabled_file(crate::store::PluginKind::Source),
         settings_path(store),
         hash_path(store),
     ] {
@@ -119,7 +119,7 @@ pub fn open_fixed(herdr: &dyn Herdr, f: &Fixed, v: &serde_json::Value) -> Result
     let hash = hash_of(md, v, &f.args);
     herdr.ensure_server()?;
     let current = std::fs::read_to_string(&f.hash).unwrap_or_default();
-    if herdr.agent_exists(&f.agent) && current.trim() == hash {
+    if herdr.agent_alive(&f.agent) && current.trim() == hash {
         return Ok(f.agent.clone());
     }
     let io = |e: std::io::Error| e.to_string();
@@ -127,6 +127,7 @@ pub fn open_fixed(herdr: &dyn Herdr, f: &Fixed, v: &serde_json::Value) -> Result
         write_atomic(path, md.as_bytes()).map_err(io)?;
     }
     write_atomic(&f.settings, &serde_json::to_vec_pretty(v).expect("serializable")).map_err(io)?;
+    herdr.close_agent(&f.agent)?;
     herdr.close_workspaces_labeled(&f.label)?;
     let pane = herdr.create_workspace(&f.cwd, &f.label, &[("DOCKET_SESSION".into(), f.label.clone())])?;
     herdr.start_agent(&f.agent, &pane, &f.args)?;
@@ -191,10 +192,11 @@ mod tests {
         for want in [
             format!("Read(/{root}/items/**)"),
             format!("Edit(/{root}/dockets/**)"),
-            format!("Edit(/{root}/enabled-plugins.json)"),
-            format!("Edit(/{root}/enabled-source-plugins.json)"),
-            format!("Edit(/{root}/sessions/settings.json)"),
-            format!("Edit(/{root}/sessions/settings/.claude/**)"),
+            format!("Edit(/{root}/.internal/enabled-plugins.json)"),
+            format!("Edit(/{root}/.internal/enabled-source-plugins.json)"),
+            format!("Read(/{root}/.internal/bin/**)"),
+            format!("Edit(/{root}/.internal/sessions/settings.json)"),
+            format!("Edit(/{root}/.internal/sessions/settings/.claude/**)"),
         ] {
             assert!(deny.contains(&want), "missing {want}");
         }

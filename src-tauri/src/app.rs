@@ -163,6 +163,10 @@ pub fn start_background(app: &AppHandle, state: AppState) {
     let s = state.clone();
     let h = app.clone();
     std::thread::spawn(move || {
+        // Clear out sessions that ended and that no item uses any more (e.g. its source was renamed).
+        if let Err(e) = session::sweep_ended(&s.0.store, &s.0.herdr()) {
+            eprintln!("docket: sweeping ended sessions: {e}");
+        }
         loop {
             s.0.sync_due();
             let _ = h.emit("sources-changed", ());
@@ -183,8 +187,14 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                 let mut comps = rel.components().map(|c| c.as_os_str().to_str().unwrap_or(""));
                 match comps.next() {
                     Some("items") => items = true,
-                    Some("source-plugins") | Some("enabled-source-plugins.json") => sources = true,
-                    Some("workspace-plugins") | Some("enabled-plugins.json") => dockets = true,
+                    Some("source-plugins") => sources = true,
+                    Some("workspace-plugins") => dockets = true,
+                    // Plugin enable records.
+                    Some(crate::store::INTERNAL) => match comps.next() {
+                        Some("enabled-source-plugins.json") => sources = true,
+                        Some("enabled-plugins.json") => dockets = true,
+                        _ => {}
+                    },
                     // docket.json, sources.json, and notes in item folders (the viewer shows
                     // them). The rest is clones and worktrees, which change a lot.
                     Some("dockets") => match comps.nth(1) {
@@ -212,6 +222,7 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         let _ = watcher.watch(&state.0.store.root.join(d), RecursiveMode::Recursive);
     }
     let _ = watcher.watch(&state.0.store.root, RecursiveMode::NonRecursive);
+    let _ = watcher.watch(&state.0.store.internal_dir(), RecursiveMode::NonRecursive);
     app.manage(Mutex::new(Some(watcher)));
 
     // Claude sessions change the docket through this (see `mcp`).
@@ -473,7 +484,7 @@ pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<b
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use crate::session::Herdr;
-        s.herdr().agent_exists(&session::agent_name(&slug))
+        s.herdr().agent_alive(&session::agent_name(&slug))
     })
     .await
     .map_err(err)
@@ -520,6 +531,20 @@ pub fn item_roots(app: AppHandle, state: State<AppState>, slug: String) -> Resul
         app.fs_scope().allow_directory(&r.path, true).map_err(err)?;
     }
     Ok(roots)
+}
+
+/// The explorer's root for a docket context: the docket's folder, or for every docket (`name`
+/// unset) the Docket folder itself (dockets and plugins). Also lets the webview's file access reach it.
+#[tauri::command]
+pub fn docket_roots(app: AppHandle, state: State<AppState>, name: Option<String>) -> Result<Vec<Root>, String> {
+    use tauri_plugin_fs::FsExt;
+    let path = match &name {
+        Some(n) if docket::valid_name(n) => state.0.store.docket_dir(n),
+        Some(n) => return Err(format!("invalid docket `{n}`")),
+        None => state.0.store.root.clone(),
+    };
+    app.fs_scope().allow_directory(&path, true).map_err(err)?;
+    Ok(vec![Root { label: "Docket".into(), path }])
 }
 
 #[derive(Deserialize)]
@@ -831,6 +856,41 @@ pub fn retry_workspace_plugin(state: State<AppState>, docket: String, name: Stri
     std::thread::spawn(move || {
         let _ = docket::add(&s.store, &docket, &name);
     });
+    Ok(())
+}
+
+/// New settings for a workspace: its folder is deleted and set up again from them in the
+/// background. Same settings change nothing.
+#[tauri::command]
+pub fn update_workspace_config(
+    state: State<AppState>,
+    docket: String,
+    name: String,
+    config: BTreeMap<String, String>,
+) -> Result<(), String> {
+    check_names(&docket, &name)?;
+    let s = state.0.clone();
+    if docket::begin_reconfigure(&s.store, &docket, &name, config).map_err(err)? {
+        std::thread::spawn(move || {
+            let _ = docket::add(&s.store, &docket, &name);
+        });
+    }
+    Ok(())
+}
+
+/// New settings for a source, then a sync with them in the background.
+#[tauri::command]
+pub fn update_source_config(
+    state: State<AppState>,
+    docket: String,
+    name: String,
+    config: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let rec = state.0.update_source_config(&docket, &name, &config)?;
+    if !rec.paused {
+        let s = state.0.clone();
+        std::thread::spawn(move || s.sync_one(&docket, &name));
+    }
     Ok(())
 }
 

@@ -11,7 +11,7 @@ export const MAX_SHELLS = 8;
 export function shellFor(page: Page, item: Item | null, docket: string | null = null): Shell {
   if (page.kind === "settings") return { key: "settings", spec: { kind: "settings-shell" } };
   const docketShell = (name: string): Shell => ({ key: `docket:${name}`, spec: { kind: "docket-shell", name } });
-  if (page.kind === "source") return docketShell(page.docket);
+  if (page.kind === "source" || page.kind === "workspace") return docketShell(page.docket);
   if (page.kind === "home" && docket) return docketShell(docket);
   if (page.kind === "item" && item) {
     // An item's shell runs in its folder in its docket, so a different folder is a new shell.
