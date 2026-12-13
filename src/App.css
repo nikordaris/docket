@@ -226,6 +226,10 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .tools .field { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; }
 .tools .field textarea { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .tools .actions { display: flex; gap: 8px; }
+.checking { display: inline-flex; align-items: center; gap: 6px; }
+.spinner { width: 10px; height: 10px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 .setup-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; font-size: 12px; color: var(--err); background: color-mix(in srgb, var(--err) 10%, var(--panel)); border-bottom: 1px solid var(--line); }
 .setup-banner button { flex: none; }
 .review { margin-top: 16px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }

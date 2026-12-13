@@ -48,3 +48,10 @@ export const SettingsToolProblems: Story = {
     },
   },
 };
+
+/** Settings → Tools mid-check: every row is listed, and gh's GitHub login check (a network call) is
+ * still running. */
+export const SettingsToolsChecking: Story = {
+  render: () => <SettingsPage />,
+  parameters: { demo: { state: (s: State) => void (s.toolsPending = ["gh"]) } },
+};

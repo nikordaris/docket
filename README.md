@@ -130,7 +130,9 @@ session's instructions or settings, Docket restarts it the next time you open Se
 
 Settings → Tools checks each program Docket needs (`herdr`, `claude`, `git`, `python3`, and `gh` for the GitHub
 plugin): where it was found, its version, and whether `gh` is logged in. A banner across the app says when a
-required one is missing. Docket looks for them on your login shell's PATH. Like an IDE's "path to git", you can
+required one is missing. Finding them is instant; running them isn't (`gh auth status` asks GitHub), so results are
+reused while they're good: a version until the program file changes, the GitHub login for 15 minutes. Check again
+runs everything. Docket looks for them on your login shell's PATH. Like an IDE's "path to git", you can
 point a tool at a specific program, and add folders to search first, in `~/.docket/settings.json` (Settings
 edits it; so can you, and Docket picks up the change):
 

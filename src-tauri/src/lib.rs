@@ -98,6 +98,7 @@ pub fn run() {
             app::open_settings_session,
             app::open_docket_session,
             app::docket_roots,
+            app::locate_tools,
             app::check_setup,
             app::get_tool_settings,
             app::save_tool_settings,

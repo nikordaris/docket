@@ -1,23 +1,83 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ToolCheck, type ToolSettings } from "./lib/api";
 
-/** Every tool check, run on mount and again whenever `settings.json` changes. */
+// ---- Tool checks, shared by the banner and Settings → Tools ----
+//
+// A check has two steps: where each tool is (from disk, instant) and then running it (version, the
+// GitHub login), whose results arrive one by one. The app keeps results while they're good (a version
+// until the program changes, the GitHub login for 15 minutes), so opening Settings usually runs
+// nothing; Check again runs everything.
+
+interface Checks {
+  rows: ToolCheck[] | null;
+  running: boolean;
+  error: string | null;
+}
+
+let checks: Checks = { rows: null, running: false, error: null };
+const subscribers = new Set<() => void>();
+const set = (next: Partial<Checks>) => {
+  checks = { ...checks, ...next };
+  subscribers.forEach((f) => f());
+};
+let inFlight: Promise<void> | null = null;
+
+/** While a row is being checked again, show what it said last time (if it's the same program). */
+const keepLast = (found: ToolCheck[], last: ToolCheck[] | null) =>
+  found.map((f) => {
+    const old = last?.find((o) => o.name === f.name);
+    return !f.checked && old?.checked && old.path === f.path ? { ...old, configured: f.configured, checked: false } : f;
+  });
+
+/** Locate every tool, then check what isn't known yet (everything, with `force`). Calls made while
+ * one is running share it. */
+export function refreshChecks(force = false): Promise<void> {
+  if (inFlight) return inFlight;
+  set({ running: true, error: null });
+  inFlight = api
+    .locateTools()
+    .then((found) => {
+      const rows = force ? found.map((f) => (f.path ? { ...f, checked: false } : f)) : found;
+      set({ rows: keepLast(rows, checks.rows) });
+      if (rows.every((r) => r.checked)) return;
+      return api.checkSetup((c) => set({ rows: (checks.rows ?? []).map((r) => (r.name === c.name ? c : r)) }), force);
+    })
+    .catch((e) => set({ error: String(e) }))
+    .finally(() => {
+      inFlight = null;
+      set({ running: false, rows: checks.rows && unanswered(checks.rows) });
+    });
+  return inFlight;
+}
+
+/** When a check is over, a row that never got its result says so instead of spinning forever (the app
+ * restarted mid-check, say). */
+export const NO_RESULT = "No result came back. Check again.";
+const unanswered = (rows: ToolCheck[]) => rows.map((r) => (r.checked ? r : { ...r, checked: true, problem: NO_RESULT }));
+
+/** Show where tools are right away (after a save, say), keeping the last results until they're rechecked. */
+function showLocated(found: ToolCheck[]) {
+  set({ rows: keepLast(found, checks.rows) });
+}
+
+/** For tests: forget every result. */
+export function resetChecks() {
+  inFlight = null;
+  checks = { rows: null, running: false, error: null };
+}
+
+const subscribe = (f: () => void) => (subscribers.add(f), () => void subscribers.delete(f));
+
+/** The shared checks. Starts one on mount and whenever `settings.json` changes. */
 function useChecks() {
-  const [checks, setChecks] = useState<ToolCheck[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const run = useCallback(() => {
-    api
-      .checkSetup()
-      .then((c) => (setChecks(c), setError(null)))
-      .catch((e) => setError(String(e)));
-  }, []);
+  const c = useSyncExternalStore(subscribe, () => checks);
   useEffect(() => {
-    run();
-    const un = listen("setup-changed", run);
+    void refreshChecks();
+    const un = listen("setup-changed", () => void refreshChecks());
     return () => void un.then((f) => f());
-  }, [run]);
-  return { checks, setChecks, error, run };
+  }, []);
+  return c;
 }
 
 /** Required tools with a problem: what stops sessions from opening. */
@@ -25,8 +85,8 @@ export const blocking = (checks: ToolCheck[]) => checks.filter((c) => c.required
 
 /** Across the top of the main panel when a required tool is missing or broken. */
 export function SetupBanner({ onOpen }: { onOpen: () => void }) {
-  const { checks } = useChecks();
-  const missing = checks ? blocking(checks) : [];
+  const { rows } = useChecks();
+  const missing = rows ? blocking(rows) : [];
   if (!missing.length) return null;
   return (
     <div className="setup-banner" role="alert">
@@ -42,7 +102,7 @@ const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
 
 /** Settings → Tools: what Docket found, and where to look instead. */
 export function ToolsSection() {
-  const { checks, setChecks, error: checkError, run } = useChecks();
+  const { rows, running, error: checkError } = useChecks();
   const [saved, setSaved] = useState<ToolSettings | null>(null);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [extra, setExtra] = useState("");
@@ -52,7 +112,9 @@ export function ToolsSection() {
   const load = useCallback(() => {
     api
       .getToolSettings()
-      .then((s) => {
+      .then((raw) => {
+        // Older builds left out empty keys; don't trust the shape.
+        const s: ToolSettings = { tools: raw?.tools ?? {}, extraPath: raw?.extraPath ?? [] };
         setSaved(s);
         setPaths(s.tools);
         setExtra(s.extraPath.join("\n"));
@@ -76,9 +138,10 @@ export function ToolsSection() {
     setError(null);
     api
       .saveToolSettings(form)
-      .then((c) => {
-        setChecks(c);
+      .then((found) => {
+        showLocated(found);
         setSaved(form);
+        void refreshChecks();
       })
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
@@ -100,21 +163,24 @@ export function ToolsSection() {
           </tr>
         </thead>
         <tbody>
-          {(checks ?? []).map((c) => (
+          {(rows ?? []).map((c) => (
             <tr key={c.name}>
               <td>
                 <strong>{c.name}</strong>
                 {!c.required && <span className="muted"> (optional)</span>}
                 <div className="muted">{c.purpose}</div>
               </td>
-              <td>
+              <td aria-busy={!c.checked}>
                 {c.path && (
                   <div>
                     <code>{c.path}</code>
                     {c.version && <div className="muted">{c.version}</div>}
                   </div>
                 )}
-                {c.problem ? (
+                {c.checked && c.path && c.checkedAt && <div className="muted small">{checkedAgo(c.checkedAt)}</div>}
+                {!c.checked ? (
+                  <Checking />
+                ) : c.problem ? (
                   <div className={c.required ? "error" : "warn"}>
                     {c.problem}
                     {!c.path && !c.configured && (
@@ -142,10 +208,10 @@ export function ToolsSection() {
               </td>
             </tr>
           ))}
-          {!checks && !checkError && (
+          {!rows && !checkError && (
             <tr>
-              <td colSpan={3} className="muted">
-                Checking…
+              <td colSpan={3}>
+                <Checking />
               </td>
             </tr>
           )}
@@ -167,13 +233,33 @@ export function ToolsSection() {
         <button disabled={busy || !dirty} onClick={save}>
           Save
         </button>
-        <button disabled={busy} onClick={run}>
+        <button disabled={busy || running} onClick={() => void refreshChecks(true)}>
           Check again
         </button>
+        {running && rows && <Checking />}
       </div>
       <p className="muted">
         The first time Claude opens in a folder, it asks whether to trust it. Answer in the Claude panel; it asks once per folder.
       </p>
     </section>
+  );
+}
+
+/** "checked just now", "checked 4 min ago": how old a reused result is. */
+export function checkedAgo(at: number, now = Date.now() / 1000) {
+  const min = Math.floor((now - at) / 60);
+  if (min < 1) return "checked just now";
+  if (min < 60) return `checked ${min} min ago`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `checked ${h} h ago` : `checked ${Math.floor(h / 24)} d ago`;
+}
+
+/** A small spinner with its label, for a row (or the table) still being checked. */
+function Checking() {
+  return (
+    <span className="checking muted" role="status">
+      <span className="spinner" aria-hidden="true" />
+      Checking…
+    </span>
   );
 }
