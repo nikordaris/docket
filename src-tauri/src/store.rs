@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 pub type Tags = BTreeMap<String, String>;
 
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static SOURCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,17 +39,18 @@ pub struct ItemRecord {
     /// Herdr agent name once a session has been opened for this item.
     #[serde(default)]
     pub session: Option<String>,
-    /// The workspace this item is worked in, chosen the first time it is opened.
-    #[serde(default)]
-    pub workspace: Option<WorkspaceBinding>,
+    /// The docket the item is in: set when its source (which belongs to that docket) first syncs
+    /// it. `dirs` stay empty until the item is opened. Called `workspace` before dockets.
+    #[serde(default, alias = "workspace")]
+    pub docket: Option<DocketBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkspaceBinding {
+pub struct DocketBinding {
     pub name: String,
-    /// The item's data folder in the workspace, `workspaces/<name>/items/<slug>/`, where Claude starts.
+    /// The item's data folder in the docket, `dockets/<name>/items/<slug>/`, where Claude starts.
     pub cwd: PathBuf,
-    /// Directories the workspace's plugins prepared for this item (e.g. a git worktree). Claude gets
+    /// Directories the docket's workspace plugins prepared for this item (e.g. a git worktree). Claude gets
     /// file access to them through `permissions.additionalDirectories`.
     #[serde(default)]
     pub dirs: Vec<PathBuf>,
@@ -73,13 +73,22 @@ pub enum WorkspaceStatus {
     Error,
 }
 
-/// A workspace: a project folder, `workspaces/<name>/`, with plugin instances added to it.
-/// Stored as `workspaces/<name>/workspace.json`.
+/// A docket: a queue of work items and the folder they are worked in, `dockets/<name>/`, with
+/// workspace plugin instances added to it.
+/// Stored as `workspaces/<name>/workspace.json`. The sources that fill its docket are in
+/// `sources.json` next to it ([`SourcesFile`]), so editing sources never races with plugin status.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkspaceRecord {
+pub struct DocketRecord {
     pub name: String,
     #[serde(default)]
     pub plugins: Vec<PluginInstance>,
+}
+
+/// `dockets/<name>/sources.json`: what fills the docket. Names are unique within it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourcesFile {
+    #[serde(default)]
+    pub sources: Vec<SourceRecord>,
 }
 
 /// One use of a workspace plugin inside a workspace. It owns `workspaces/<ws>/<name>/`.
@@ -94,7 +103,8 @@ pub struct PluginInstance {
     pub error: Option<String>,
 }
 
-/// A queue source: one use of a source plugin, with settings. `sources/<name>/source.json`.
+/// A queue source: one use of a source plugin, with settings. It belongs to one docket and is kept
+/// in that docket's `sources.json`; its items go in that docket.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRecord {
     pub name: String,
@@ -204,18 +214,146 @@ impl Store {
     }
 
     pub fn init(&self) -> io::Result<()> {
-        for d in ["source-plugins", "sources", "items", "workspace-plugins", "workspaces"] {
+        for d in ["source-plugins", "items", "workspace-plugins"] {
             fs::create_dir_all(self.root.join(d))?;
         }
         self.move_legacy_sources()?;
-        self.move_legacy_workspaces()
+        self.move_legacy_workspaces()?;
+        self.move_workspaces_to_dockets()?;
+        fs::create_dir_all(self.dockets_dir())?;
+        self.move_global_sources()
+    }
+
+    /// Before dockets, the same folders were `workspaces/<name>/` with a `workspace.json`. Move the
+    /// folder to `dockets/`, rename each record to `docket.json` and rewrite the paths items keep.
+    /// `workspaces` stays behind as a link to `dockets`, so absolute paths recorded outside Docket
+    /// (git's worktree links, the folders of Claude sessions already running) still resolve.
+    fn move_workspaces_to_dockets(&self) -> io::Result<()> {
+        let old = self.root.join("workspaces");
+        let new = self.dockets_dir();
+        match fs::symlink_metadata(&old) {
+            Ok(m) if m.is_dir() => {}
+            _ => return Ok(()), // nothing to move, or already the link
+        }
+        if new.exists() {
+            if fs::read_dir(&new)?.next().is_some() {
+                return Ok(()); // both hold dockets: leave them for the user rather than merge
+            }
+            fs::remove_dir(&new)?;
+        }
+        fs::rename(&old, &new)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dockets", &old)?;
+        for e in fs::read_dir(&new)?.flatten() {
+            let (from, to) = (e.path().join("workspace.json"), e.path().join("docket.json"));
+            if from.is_file() && !to.exists() {
+                fs::rename(from, to)?;
+            }
+        }
+        // Items keep absolute paths (some canonicalized); point them at `dockets/`.
+        let olds: Vec<PathBuf> = [Some(old.clone()), self.root.canonicalize().ok().map(|r| r.join("workspaces"))]
+            .into_iter()
+            .flatten()
+            .collect();
+        let moved = |p: &Path| -> Option<PathBuf> {
+            olds.iter().find_map(|o| p.strip_prefix(o).ok()).map(|rel| new.join(rel))
+        };
+        for item in self.list_items()? {
+            let Some(b) = &item.docket else { continue };
+            if moved(&b.cwd).is_none() && !b.dirs.iter().any(|d| moved(d).is_some()) {
+                continue;
+            }
+            self.update_item(&item.slug, |now| {
+                let mut r = now?;
+                if let Some(b) = &mut r.docket {
+                    b.cwd = moved(&b.cwd).unwrap_or(b.cwd.clone());
+                    b.dirs = b.dirs.iter().map(|d| moved(d).unwrap_or(d.clone())).collect();
+                }
+                Some(r)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Docket a source moves to when none of its items are in a docket yet.
+    pub const DEFAULT_DOCKET: &'static str = "default";
+
+    /// Before dockets owned sources, a source was `sources/<name>/source.json` and an item only
+    /// got a workspace when it was opened. Move each source into the docket most of its items are
+    /// bound to (else [`Self::DEFAULT_DOCKET`]) and put its unbound items in that docket. Items
+    /// bound to other dockets stay there, and each of those dockets gets its own
+    /// copy of the source, so every item keeps being synced. The old folder goes to `legacy/sources/`.
+    fn move_global_sources(&self) -> io::Result<()> {
+        let dir = self.root.join("sources");
+        let Ok(rd) = fs::read_dir(&dir) else { return Ok(()) };
+        let mut records: Vec<(PathBuf, SourceRecord)> = Vec::new();
+        for e in rd.flatten() {
+            if let Ok(Some(r)) = read_opt::<SourceRecord>(&e.path().join("source.json")) {
+                records.push((e.path(), r));
+            }
+        }
+        records.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        let items = self.list_items()?;
+        for (path, rec) in records {
+            let mine: Vec<&ItemRecord> = items.iter().filter(|i| i.source == rec.name).collect();
+            let bound_to = |i: &ItemRecord| {
+                i.docket.as_ref().map(|b| b.name.clone()).filter(|w| self.read_docket(w).ok().flatten().is_some())
+            };
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for i in &mine {
+                if let Some(w) = bound_to(i) {
+                    *counts.entry(w).or_default() += 1;
+                }
+            }
+            // Most bound items wins; ties go to the first name.
+            let primary = counts
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(w, _)| w.clone())
+                .unwrap_or_else(|| Self::DEFAULT_DOCKET.to_string());
+            let mut targets: Vec<String> = counts.keys().cloned().collect();
+            if !targets.contains(&primary) {
+                targets.push(primary.clone());
+            }
+            for ws in &targets {
+                if self.read_docket(ws)?.is_none() {
+                    self.write_docket(&DocketRecord { name: ws.clone(), plugins: vec![] })?;
+                }
+                let mut f = self.read_sources(ws)?;
+                if !f.sources.iter().any(|s| s.name == rec.name) {
+                    f.sources.push(rec.clone());
+                    self.write_sources(ws, &f)?;
+                }
+            }
+            for i in mine.iter().filter(|i| bound_to(i).is_none()) {
+                self.update_item(&i.slug, |now| {
+                    let mut r = now?;
+                    r.docket = Some(DocketBinding {
+                        name: primary.clone(),
+                        cwd: self.docket_item_dir(&primary, &r.slug),
+                        dirs: vec![],
+                    });
+                    Some(r)
+                })?;
+            }
+            let to = self.root.join("legacy").join("sources").join(path.file_name().unwrap());
+            fs::create_dir_all(to.parent().unwrap())?;
+            if to.exists() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::rename(&path, &to)?;
+            }
+        }
+        let _ = fs::remove_dir(&dir); // only if empty
+        Ok(())
     }
 
     /// Before workspaces held plugin instances, a workspace was one plugin (`workspace.json` had a
     /// `plugin` key). Move those to `legacy/workspaces/` and unbind the items that used them.
     fn move_legacy_workspaces(&self) -> io::Result<()> {
         let mut moved = Vec::new();
-        for e in fs::read_dir(self.workspaces_dir())?.flatten() {
+        let Ok(rd) = fs::read_dir(self.root.join("workspaces")) else { return Ok(()) };
+        for e in rd.flatten() {
             let p = e.path();
             let legacy = fs::read(p.join("workspace.json"))
                 .ok()
@@ -234,10 +372,10 @@ impl Store {
             return Ok(());
         }
         for item in self.list_items()? {
-            if item.workspace.as_ref().is_some_and(|b| moved.contains(&b.name)) {
+            if item.docket.as_ref().is_some_and(|b| moved.contains(&b.name)) {
                 self.update_item(&item.slug, |now| {
                     let mut r = now?;
-                    r.workspace = None;
+                    r.docket = None;
                     Some(r)
                 })?;
             }
@@ -248,8 +386,10 @@ impl Store {
     /// Before source plugins, `sources/<id>/` held a source's program. Move such folders to
     /// `legacy/sources/` so `sources/` only holds source records.
     fn move_legacy_sources(&self) -> io::Result<()> {
-        let _ = fs::remove_file(self.sources_dir().join("README.md"));
-        for e in fs::read_dir(self.sources_dir())?.flatten() {
+        let dir = self.root.join("sources");
+        let _ = fs::remove_file(dir.join("README.md"));
+        let Ok(rd) = fs::read_dir(&dir) else { return Ok(()) };
+        for e in rd.flatten() {
             let p = e.path();
             let is_record = fs::read(p.join("source.json"))
                 .ok()
@@ -266,12 +406,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn sources_dir(&self) -> PathBuf {
-        self.root.join("sources")
-    }
-    pub fn source_dir(&self, name: &str) -> PathBuf {
-        self.sources_dir().join(name)
-    }
     pub fn source_plugins_dir(&self) -> PathBuf {
         self.root.join("source-plugins")
     }
@@ -287,15 +421,15 @@ impl Store {
     pub fn workspace_plugin_dir(&self, id: &str) -> PathBuf {
         self.workspace_plugins_dir().join(id)
     }
-    pub fn workspaces_dir(&self) -> PathBuf {
-        self.root.join("workspaces")
+    pub fn dockets_dir(&self) -> PathBuf {
+        self.root.join("dockets")
     }
-    pub fn workspace_dir(&self, name: &str) -> PathBuf {
-        self.workspaces_dir().join(name)
+    pub fn docket_dir(&self, name: &str) -> PathBuf {
+        self.dockets_dir().join(name)
     }
-    /// The item's data folder inside a workspace.
-    pub fn workspace_item_dir(&self, ws: &str, slug: &str) -> PathBuf {
-        self.workspace_dir(ws).join("items").join(slug)
+    /// The item's data folder inside a docket.
+    pub fn docket_item_dir(&self, ws: &str, slug: &str) -> PathBuf {
+        self.docket_dir(ws).join("items").join(slug)
     }
 
     pub fn plugin_dir(&self, kind: PluginKind, id: &str) -> PathBuf {
@@ -336,73 +470,48 @@ impl Store {
         Ok(hash_dir(&self.plugin_dir(kind, id))? == want)
     }
 
-    pub fn read_source(&self, name: &str) -> io::Result<Option<SourceRecord>> {
-        read_opt(&self.source_dir(name).join("source.json"))
+    /// Workspace `ws`'s `sources.json` (empty if missing).
+    pub fn read_sources(&self, ws: &str) -> io::Result<SourcesFile> {
+        read_json(&self.docket_dir(ws).join("sources.json"))
     }
 
-    pub fn write_source(&self, r: &SourceRecord) -> io::Result<()> {
-        write_json(&self.source_dir(&r.name).join("source.json"), r)
+    pub fn write_sources(&self, ws: &str, f: &SourcesFile) -> io::Result<()> {
+        write_json(&self.docket_dir(ws).join("sources.json"), f)
     }
 
-    /// Read-modify-write one source under a process-wide lock, so the UI and Claude sessions never
-    /// lose each other's changes. `f` gets the current record (if any) and returns what to store
-    /// (`None` leaves the file alone). Returns what was stored.
-    pub fn update_source(
-        &self,
-        name: &str,
-        f: impl FnOnce(Option<SourceRecord>) -> Option<SourceRecord>,
-    ) -> io::Result<Option<SourceRecord>> {
-        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let next = f(self.read_source(name)?);
-        if let Some(n) = &next {
-            self.write_source(n)?;
-        }
-        Ok(next)
+    /// Source `name` in docket `ws`.
+    pub fn read_source(&self, ws: &str, name: &str) -> io::Result<Option<SourceRecord>> {
+        Ok(self.read_sources(ws)?.sources.into_iter().find(|s| s.name == name))
     }
 
-    /// Remove a source's folder under the source lock, so an update can't bring it back.
-    /// `false` if there was no such source.
-    pub fn delete_source(&self, name: &str) -> io::Result<bool> {
-        let _g = SOURCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = self.source_dir(name);
-        if !dir.join("source.json").exists() {
-            return Ok(false);
-        }
-        fs::remove_dir_all(dir)?;
-        Ok(true)
-    }
-
-    /// Every readable source, by name.
-    pub fn list_sources(&self) -> io::Result<Vec<SourceRecord>> {
+    /// Every source of every readable docket, as (docket, source), by docket then name.
+    /// An unreadable `sources.json` counts as no sources.
+    pub fn list_sources(&self) -> io::Result<Vec<(String, SourceRecord)>> {
         let mut out = Vec::new();
-        let Ok(rd) = fs::read_dir(self.sources_dir()) else {
-            return Ok(out);
-        };
-        for e in rd.flatten() {
-            if let Ok(Some(r)) = self.read_source(&e.file_name().to_string_lossy()) {
-                out.push(r);
-            }
+        for w in self.list_dockets()? {
+            let mut s = self.read_sources(&w.name).map(|f| f.sources).unwrap_or_default();
+            s.sort_by(|a, b| a.name.cmp(&b.name));
+            out.extend(s.into_iter().map(|s| (w.name.clone(), s)));
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 
-    pub fn read_workspace(&self, name: &str) -> io::Result<Option<WorkspaceRecord>> {
-        read_opt(&self.workspace_dir(name).join("workspace.json"))
+    pub fn read_docket(&self, name: &str) -> io::Result<Option<DocketRecord>> {
+        read_opt(&self.docket_dir(name).join("docket.json"))
     }
 
-    pub fn write_workspace(&self, w: &WorkspaceRecord) -> io::Result<()> {
-        write_json(&self.workspace_dir(&w.name).join("workspace.json"), w)
+    pub fn write_docket(&self, w: &DocketRecord) -> io::Result<()> {
+        write_json(&self.docket_dir(&w.name).join("docket.json"), w)
     }
 
-    /// Every readable workspace, by name.
-    pub fn list_workspaces(&self) -> io::Result<Vec<WorkspaceRecord>> {
+    /// Every readable docket, by name.
+    pub fn list_dockets(&self) -> io::Result<Vec<DocketRecord>> {
         let mut out = Vec::new();
-        let Ok(rd) = fs::read_dir(self.workspaces_dir()) else {
+        let Ok(rd) = fs::read_dir(self.dockets_dir()) else {
             return Ok(out);
         };
         for e in rd.flatten() {
-            if let Ok(Some(w)) = self.read_workspace(&e.file_name().to_string_lossy()) {
+            if let Ok(Some(w)) = self.read_docket(&e.file_name().to_string_lossy()) {
                 out.push(w);
             }
         }
@@ -421,7 +530,7 @@ impl Store {
         }
     }
 
-    /// Read-modify-write one item under a process-wide lock (and refresh its copy in its workspace), so sync and the UI never lose
+    /// Read-modify-write one item under a process-wide lock (and refresh its copy in its docket), so sync and the UI never lose
     /// each other's changes. `f` gets the current record (if any) and returns what to store
     /// (`None` leaves the file alone). Returns what was stored.
     pub fn update_item(
@@ -433,11 +542,11 @@ impl Store {
         let next = f(self.read_item(slug)?);
         if let Some(n) = &next {
             self.write_item(n)?;
-            // Keep the copy in the item's workspace in step. A failure here must not lose the
+            // Keep the copy in the item's docket in step. A failure here must not lose the
             // update itself; the next open mirrors again.
-            if let Some(b) = &n.workspace {
-                if self.workspace_dir(&b.name).is_dir() {
-                    let _ = crate::workspace::mirror(self, &b.name, n);
+            if let Some(b) = &n.docket {
+                if self.docket_dir(&b.name).is_dir() {
+                    let _ = crate::docket::mirror(self, &b.name, n);
                 }
             }
         }

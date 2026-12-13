@@ -48,8 +48,8 @@ pub fn socket_path(store: &Store) -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Caller {
-    /// The Docket session: items, sources and workspaces.
-    Docket,
+    /// A docket's session: that docket's items, sources and workspace plugins, and nothing else.
+    Docket(String),
     /// An item's session: that item only.
     Item(String),
 }
@@ -57,7 +57,7 @@ pub enum Caller {
 impl Caller {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.split_once(':') {
-            None if s == "docket" => Ok(Caller::Docket),
+            Some(("docket", name)) if crate::docket::valid_name(name) => Ok(Caller::Docket(name.into())),
             Some(("item", slug)) => check_slug(slug).map(|_| Caller::Item(slug.into())),
             _ => Err(format!("unknown caller `{s}`")),
         }
@@ -65,17 +65,17 @@ impl Caller {
 
     pub fn id(&self) -> String {
         match self {
-            Caller::Docket => "docket".into(),
+            Caller::Docket(n) => format!("docket:{n}"),
             Caller::Item(s) => format!("item:{s}"),
         }
     }
 
     fn instructions(&self) -> &'static str {
         match self {
-            Caller::Docket => {
-                "Change Docket's items, sources and workspaces with these tools, not by editing their JSON files: \
-                 the tools check each change, take the same locks as the app and sync, and the app shows the result \
-                 right away. Read the files freely."
+            Caller::Docket(_) => {
+                "Change this docket's items, sources and workspace plugins with these tools, not by editing their JSON \
+                 files: the tools check each change, take the same locks as the app and sync, and the app shows the \
+                 result right away. They only reach this docket. Read the files freely."
             }
             Caller::Item(_) => {
                 "Tag this work item or mark it done with these tools, not by editing item.json. Edit doc.md and notes \
@@ -113,7 +113,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
     let state = json!({ "type": "string", "enum": ["open", "done"] });
     match caller {
         Caller::Item(_) => vec![
-            tool("get_item", "This work item's record: title, source, state, tags and workspace.", obj(json!({}), &[])),
+            tool("get_item", "This work item's record: title, source, state, tags and docket.", obj(json!({}), &[])),
             tool(
                 "tag_item",
                 "Add, change or remove this item's user tags. Tags not named are left alone.",
@@ -125,13 +125,13 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 obj(json!({ "state": state }), &["state"]),
             ),
         ],
-        Caller::Docket => {
+        Caller::Docket(_) => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
             let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
             vec![
                 tool(
                     "list_items",
-                    "Queue items, newest first, without their payloads.",
+                    "This docket's items, newest first, without their payloads.",
                     obj(
                         json!({
                             "state": { "type": "string", "enum": ["open", "done", "closed_at_source", "all"], "description": "Default open." },
@@ -141,7 +141,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         &[],
                     ),
                 ),
-                tool("get_item", "One item's whole record, payload included.", obj(json!({ "slug": slug }), &["slug"])),
+                tool("get_item", "One of this docket's items, payload included.", obj(json!({ "slug": slug }), &["slug"])),
                 tool(
                     "tag_item",
                     "Add, change or remove an item's user tags. Tags not named are left alone.",
@@ -152,7 +152,11 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     "Mark an item done, or open again.",
                     obj(json!({ "slug": slug, "state": state }), &["slug", "state"]),
                 ),
-                tool("list_sources", "Sources, with whether their plugin is ready and their last sync error.", obj(json!({}), &[])),
+                tool(
+                    "list_sources",
+                    "The sources that fill this docket, with whether their plugin is ready and their last sync error.",
+                    obj(json!({}), &[]),
+                ),
                 tool(
                     "list_plugins",
                     "Installed plugins of one kind: whether each is enabled and the config keys it takes.",
@@ -160,7 +164,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "create_source",
-                    "Make a source from an enabled source plugin; it syncs right away. Config keys come from list_plugins.",
+                    "Add a source to this docket from an enabled source plugin; it syncs right away. Names are unique \
+                     within the docket. Config keys come from list_plugins.",
                     obj(
                         json!({ "name": name, "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
                         &["name", "plugin"],
@@ -178,23 +183,21 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "delete_source",
-                    "Delete a source. Its items stay in the queue.",
+                    "Delete a source. Its items stay in the docket.",
                     obj(json!({ "name": { "type": "string" } }), &["name"]),
                 ),
-                tool("list_workspaces", "Workspaces and their plugin instances, with status and errors.", obj(json!({}), &[])),
-                tool("create_workspace", "Make an empty workspace.", obj(json!({ "name": name }), &["name"])),
+                tool("get_docket", "This docket and its workspace plugin instances, with status and errors.", obj(json!({}), &[])),
                 tool(
                     "add_workspace_plugin",
-                    "Add an enabled workspace plugin to a workspace (a git clone, for example). Returns once it is recorded; \
-                     the plugin's setup runs in the background, so check list_workspaces for `ready` or `error`.",
+                    "Add an enabled workspace plugin to this docket (a git clone, for example). Returns once it is \
+                     recorded; the plugin's setup runs in the background, so check get_docket for `ready` or `error`.",
                     obj(
                         json!({
-                            "workspace": { "type": "string" },
                             "name": name,
                             "plugin": { "type": "string" },
                             "config": string_map("Settings, key to value. Keys come from list_plugins."),
                         }),
-                        &["workspace", "name", "plugin"],
+                        &["name", "plugin"],
                     ),
                 ),
             ]
@@ -249,7 +252,7 @@ struct ItemSummary {
     state: ItemState,
     updated_at: String,
     tags: Tags,
-    workspace: Option<String>,
+    docket: Option<String>,
 }
 
 impl From<&ItemRecord> for ItemSummary {
@@ -261,7 +264,7 @@ impl From<&ItemRecord> for ItemSummary {
             state: r.state,
             updated_at: r.updated_at.clone(),
             tags: r.effective_tags(),
-            workspace: r.workspace.as_ref().map(|b| b.name.clone()),
+            docket: r.docket.as_ref().map(|b| b.name.clone()),
         }
     }
 }
@@ -276,7 +279,7 @@ fn get_item(inner: &Inner, slug: &str) -> Result<Value, String> {
     to_value(r)
 }
 
-fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
+fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String> {
     let state = opt_str(args, "state").unwrap_or_else(|| "open".into());
     let want: Option<ItemState> = match state.as_str() {
         "all" => None,
@@ -294,6 +297,7 @@ fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
         .iter()
         .filter(|r| want.is_none_or(|s| r.state == s))
         .filter(|r| source.as_ref().is_none_or(|s| &r.source == s))
+        .filter(|r| in_docket(r, docket))
         .filter(|r| {
             tag.as_ref().is_none_or(|(k, v)| {
                 let t = r.effective_tags();
@@ -305,20 +309,36 @@ fn list_items(inner: &Inner, args: &Value) -> Result<Value, String> {
     to_value(items)
 }
 
+fn in_docket(r: &ItemRecord, docket: &str) -> bool {
+    r.docket.as_ref().is_some_and(|b| b.name == docket)
+}
+
 /// Run one tool for `caller`.
 pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Result<Value, String> {
     if !tools(caller).iter().any(|t| t["name"] == name) {
         return Err(format!("no tool `{name}` for this session"));
     }
     let args = if args.is_null() { &json!({}) } else { args };
-    // An item session's tools act on its own item; the Docket session names one.
+    // An item session's tools act on its own item; a docket session names one of its own items.
     let slug = || match caller {
         Caller::Item(s) => Ok(s.clone()),
-        Caller::Docket => str_arg(args, "slug"),
+        Caller::Docket(d) => {
+            let s = str_arg(args, "slug")?;
+            check_slug(&s)?;
+            match inner.store.read_item(&s).map_err(|e| e.to_string())? {
+                Some(r) if in_docket(&r, d) => Ok(s),
+                _ => Err(format!("no item `{s}` in docket `{d}`")),
+            }
+        }
+    };
+    // Item sessions have no docket tools, so this is only reached by a docket session.
+    let docket = || match caller {
+        Caller::Docket(d) => Ok(d.clone()),
+        Caller::Item(_) => Err("no docket for this session".to_string()),
     };
     match name {
         "get_item" => get_item(inner, &slug()?),
-        "list_items" => list_items(inner, args),
+        "list_items" => list_items(inner, &docket()?, args),
         "tag_item" => {
             let r = inner.patch_user_tags(&slug()?, &map_arg(args, "set")?, &list_arg(args, "remove")?)?;
             to_value(ItemSummary::from(&r))
@@ -327,28 +347,35 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let r = inner.set_done(&slug()?, state_arg(args)?)?;
             to_value(ItemSummary::from(&r))
         }
-        "list_sources" => to_value(inner.source_infos()?),
+        "list_sources" => {
+            let d = docket()?;
+            to_value(inner.source_infos()?.into_iter().filter(|s| s.docket == d).collect::<Vec<_>>())
+        }
         "list_plugins" => {
             let kind: PluginKind = serde_json::from_value(json!(str_arg(args, "kind")?)).map_err(|_| "kind must be `source` or `workspace`")?;
             to_value(inner.plugin_infos(kind)?)
         }
-        "create_source" => to_value(inner.create_source(&str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?),
-        "update_source" => to_value(inner.update_source_config(&str_arg(args, "name")?, &map_arg(args, "config")?)?),
+        "create_source" => {
+            to_value(inner.create_source(&docket()?, &str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?)
+        }
+        "update_source" => to_value(inner.update_source_config(&docket()?, &str_arg(args, "name")?, &map_arg(args, "config")?)?),
         "set_source_paused" => {
             let paused = args.get("paused").and_then(Value::as_bool).ok_or("`paused` is required")?;
-            to_value(inner.set_source_paused(&str_arg(args, "name")?, paused)?)
+            to_value(inner.set_source_paused(&docket()?, &str_arg(args, "name")?, paused)?)
         }
         "delete_source" => {
             let n = str_arg(args, "name")?;
-            inner.delete_source(&n)?;
+            inner.delete_source(&docket()?, &n)?;
             Ok(json!({ "deleted": n }))
         }
-        "list_workspaces" => to_value(inner.store.list_workspaces().map_err(|e| e.to_string())?),
-        "create_workspace" => to_value(crate::workspace::create(&inner.store, &str_arg(args, "name")?).map_err(|e| e.to_string())?),
+        "get_docket" => {
+            let d = docket()?;
+            to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
+        }
         "add_workspace_plugin" => {
-            let (ws, n) = (str_arg(args, "workspace")?, str_arg(args, "name")?);
-            inner.add_workspace_plugin(&ws, &n, &str_arg(args, "plugin")?, map_arg(args, "config")?)?;
-            Ok(json!({ "workspace": ws, "name": n, "status": "creating" }))
+            let n = str_arg(args, "name")?;
+            inner.add_workspace_plugin(&docket()?, &n, &str_arg(args, "plugin")?, map_arg(args, "config")?)?;
+            Ok(json!({ "name": n, "status": "creating" }))
         }
         _ => Err(format!("no tool `{name}`")),
     }
@@ -565,7 +592,7 @@ pub fn shim_main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::tools::Tools;
-    use crate::workspace::tests::sample_item;
+    use crate::docket::tests::sample_item;
 
     fn setup() -> (tempfile::TempDir, Arc<Inner>) {
         let t = tempfile::tempdir().unwrap();
@@ -581,8 +608,12 @@ mod tests {
                           {"key":"kind","label":"Kind","type":"choices","default":"pr","options":[{"value":"pr","label":"PR"},{"value":"issue","label":"Issue"}]}]}"#,
         )
         .unwrap();
-        for slug in ["manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb"] {
-            store.write_item(&sample_item(slug)).unwrap();
+        crate::docket::create(&store, "web").unwrap();
+        crate::docket::create(&store, "ops").unwrap();
+        for (slug, ws) in [("manual-aaaaaaaaaaaa", Some("web")), ("manual-bbbbbbbbbbbb", Some("web")), ("manual-cccccccccccc", Some("ops"))] {
+            let mut i = sample_item(slug);
+            i.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: store.docket_item_dir(w, slug), dirs: vec![] });
+            store.write_item(&i).unwrap();
         }
         (t, Arc::new(Inner::new(store, Tools::current())))
     }
@@ -593,11 +624,12 @@ mod tests {
 
     #[test]
     fn callers_parse_and_round_trip() {
-        assert_eq!(Caller::parse("docket").unwrap(), Caller::Docket);
+        assert_eq!(Caller::parse("docket:web").unwrap(), Caller::Docket("web".into()));
+        assert_eq!(Caller::parse(&Caller::Docket("web".into()).id()).unwrap(), Caller::Docket("web".into()));
         let c = Caller::parse("item:github-prs-0123456789ab").unwrap();
         assert_eq!(c, Caller::Item("github-prs-0123456789ab".into()));
         assert_eq!(Caller::parse(&c.id()).unwrap(), c);
-        for bad in ["", "item:", "item:../x", "settings", "docket:x"] {
+        for bad in ["", "item:", "item:../x", "settings", "docket", "docket:", "docket:../x", "docket:Web"] {
             assert!(Caller::parse(bad).is_err(), "{bad}");
         }
     }
@@ -609,8 +641,9 @@ mod tests {
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
         }
-        let docket = names(&Caller::Docket);
+        let docket = names(&Caller::Docket("web".into()));
         assert!(docket.contains(&"create_source".to_string()) && docket.contains(&"add_workspace_plugin".to_string()));
+        assert!(!docket.iter().any(|t| t.contains("dockets") || t == "create_docket"), "one docket only: {docket:?}");
     }
 
     #[test]
@@ -655,38 +688,62 @@ mod tests {
     #[test]
     fn list_items_filters() {
         let (_t, inner) = setup();
+        let web = Caller::Docket("web".into());
         inner.set_done("manual-bbbbbbbbbbbb", true).unwrap();
-        let open = call(&inner, &Caller::Docket, "list_items", &json!({})).unwrap();
+        let open = call(&inner, &web, "list_items", &json!({})).unwrap();
         assert_eq!(open.as_array().unwrap().len(), 1);
         assert!(open[0].get("payload").is_none());
-        let all = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "tag": "pr=7" })).unwrap();
-        assert_eq!(all.as_array().unwrap().len(), 2);
-        let none = call(&inner, &Caller::Docket, "list_items", &json!({ "state": "all", "tag": "pr=8" })).unwrap();
+        assert_eq!((open[0]["slug"].as_str(), open[0]["docket"].as_str()), (Some("manual-aaaaaaaaaaaa"), Some("web")));
+        let all = call(&inner, &web, "list_items", &json!({ "state": "all", "tag": "pr=7" })).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2, "ops's item is not listed");
+        let none = call(&inner, &web, "list_items", &json!({ "state": "all", "tag": "pr=8" })).unwrap();
         assert!(none.as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_docket_session_only_reaches_its_own_docket() {
+        let (_t, inner) = setup();
+        let web = Caller::Docket("web".into());
+        let other = json!({ "slug": "manual-cccccccccccc", "set": { "x": "y" } });
+        assert!(call(&inner, &web, "tag_item", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
+        assert!(call(&inner, &web, "get_item", &json!({ "slug": "manual-cccccccccccc" })).is_err());
+        assert!(call(&inner, &web, "set_item_state", &json!({ "slug": "manual-cccccccccccc", "state": "done" })).is_err());
+        assert!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags.get("x").is_none());
+        call(&inner, &web, "tag_item", &json!({ "slug": "manual-aaaaaaaaaaaa", "set": { "x": "y" } })).unwrap();
+        assert_eq!(call(&inner, &web, "get_docket", &json!({})).unwrap()["name"], "web");
+
+        inner.store.enable(PluginKind::Source, "fake").unwrap();
+        let ops = Caller::Docket("ops".into());
+        call(&inner, &ops, "create_source", &json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
+        assert!(call(&inner, &web, "list_sources", &json!({})).unwrap().as_array().unwrap().is_empty());
+        assert!(call(&inner, &web, "delete_source", &json!({ "name": "prs" })).unwrap_err().contains("no source"));
+        assert!(inner.store.read_source("ops", "prs").unwrap().is_some());
     }
 
     #[test]
     fn sources_are_checked_against_their_plugin() {
         let (_t, inner) = setup();
-        let d = Caller::Docket;
+        let d = Caller::Docket("web".into());
         let make = json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("not enabled"));
         inner.store.enable(PluginKind::Source, "fake").unwrap();
         let r = call(&inner, &d, "create_source", &make).unwrap();
         assert_eq!(r["config"]["kind"], "pr", "defaults filled in");
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("already exists"));
+        let listed = call(&inner, &d, "list_sources", &json!({})).unwrap();
+        assert_eq!((listed[0]["docket"].as_str(), listed[0]["name"].as_str()), (Some("web"), Some("prs")));
 
         let bad = call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "nope" } }));
         assert!(bad.unwrap_err().contains("nope"));
-        assert_eq!(inner.store.read_source("prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
+        assert_eq!(inner.store.read_source("web", "prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
         call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "issue" } })).unwrap();
-        let s = inner.store.read_source("prs").unwrap().unwrap();
+        let s = inner.store.read_source("web", "prs").unwrap().unwrap();
         assert_eq!((s.config["repo"].as_str(), s.config["kind"].as_str()), ("o/n", "issue"));
 
         call(&inner, &d, "set_source_paused", &json!({ "name": "prs", "paused": true })).unwrap();
-        assert!(inner.store.read_source("prs").unwrap().unwrap().paused);
+        assert!(inner.store.read_source("web", "prs").unwrap().unwrap().paused);
         call(&inner, &d, "delete_source", &json!({ "name": "prs" })).unwrap();
-        assert!(inner.store.read_source("prs").unwrap().is_none());
+        assert!(inner.store.read_source("web", "prs").unwrap().is_none());
     }
 
     #[test]
@@ -763,9 +820,9 @@ mod tests {
 
     #[test]
     fn config_runs_the_shim() {
-        let v = config(Path::new("/A/docket"), Path::new("/r/run/mcp.sock"), &Caller::Docket);
+        let v = config(Path::new("/A/docket"), Path::new("/r/run/mcp.sock"), &Caller::Docket("web".into()));
         let s = &v["mcpServers"]["docket"];
         assert_eq!(s["command"], "/A/docket");
-        assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "docket"]));
+        assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "docket:web"]));
     }
 }

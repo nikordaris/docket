@@ -11,7 +11,7 @@ pub mod source;
 pub mod store;
 pub mod sync;
 pub mod tools;
-pub mod workspace;
+pub mod docket;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -86,8 +86,9 @@ pub fn run() {
             app::set_source_paused,
             app::delete_source,
             app::sync_now,
-            app::list_workspaces,
-            app::create_workspace,
+            app::list_dockets,
+            app::create_docket,
+            app::delete_docket,
             app::add_workspace_plugin,
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   listSources: vi.fn(),
-  listWorkspaces: vi.fn(),
+  listDockets: vi.fn(),
   listPlugins: vi.fn(),
 }));
 vi.mock("./lib/api", () => ({ api }));
@@ -16,6 +16,7 @@ import { SourcePage } from "./Sources";
 
 const status = (lastError: string | null = null) => ({ lastSync: null, lastError, lastReport: null });
 const source = (name: string, extra = {}) => ({
+  docket: "docket",
   name,
   plugin: "github",
   config: {},
@@ -33,32 +34,41 @@ afterEach(() => {
 
 describe("Sidebar", () => {
   const setup = () => {
-    api.listSources.mockResolvedValue([source("gh"), source("broken", { status: status("boom") })]);
-    api.listWorkspaces.mockResolvedValue([{ name: "docket", plugins: [{ name: "code", plugin: "git", config: {}, status: "creating", error: null }] }]);
+    api.listSources.mockResolvedValue([source("gh"), source("broken", { status: status("boom") }), source("ops-gh", { docket: "ops" })]);
+    api.listDockets.mockResolvedValue([
+      { name: "docket", plugins: [{ name: "code", plugin: "git", config: {}, status: "creating", error: null }] },
+      { name: "ops", plugins: [] },
+    ]);
     const onOpen = vi.fn();
-    render(<Sidebar current={{ kind: "item" }} onOpen={onOpen} />);
-    return onOpen;
+    const onDocket = vi.fn();
+    render(<Sidebar current={{ kind: "item" }} docket={null} onDocket={onDocket} onOpen={onOpen} />);
+    return Object.assign(onOpen, { onDocket });
   };
 
-  it("lists sources and workspaces with status", async () => {
+  it("lists dockets with their sources under them, with status", async () => {
     setup();
-    expect((await screen.findByTestId("dot-gh")).className).toContain("ok");
-    expect(screen.getByTestId("dot-broken").className).toContain("err");
-    expect((await screen.findByTestId("dot-docket")).className).toContain("busy");
+    expect((await screen.findByTestId("dot-docket/gh")).className).toContain("ok");
+    expect(screen.getByTestId("dot-docket/broken").className).toContain("err");
+    expect(screen.getByTestId("dot-docket").className).toContain("busy");
+    const rows = screen.getAllByRole("listitem").map((li) => li.textContent?.replace("+", ""));
+    expect(rows).toEqual(["docket", "gh", "broken", "ops", "ops-gh"]);
   });
 
-  it("+ opens the new pages", async () => {
+  it("+ opens the new pages; a new source goes in its docket", async () => {
     const onOpen = setup();
-    fireEvent.click(screen.getByLabelText("New source"));
-    expect(onOpen).toHaveBeenCalledWith({ kind: "source", name: null });
-    fireEvent.click(screen.getByLabelText("New workspace"));
-    expect(onOpen).toHaveBeenCalledWith({ kind: "workspace", name: null });
+    fireEvent.click(await screen.findByLabelText("New source in ops"));
+    expect(onOpen).toHaveBeenCalledWith({ kind: "source", docket: "ops", name: null });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByLabelText("New docket"));
+    expect(onOpen).toHaveBeenCalledWith({ kind: "new-docket" });
   });
 
-  it("clicking an entry opens its page", async () => {
+  it("clicking a docket makes it current; a source opens its page", async () => {
     const onOpen = setup();
     fireEvent.click(await screen.findByText("docket"));
-    expect(onOpen).toHaveBeenCalledWith({ kind: "workspace", name: "docket" });
+    expect(onOpen.onDocket).toHaveBeenCalledWith("docket");
+    fireEvent.click(screen.getByText("ops-gh"));
+    expect(onOpen).toHaveBeenCalledWith({ kind: "source", docket: "ops", name: "ops-gh" });
   });
 });
 
@@ -67,16 +77,23 @@ describe("SourcePage", () => {
     api.listSources.mockResolvedValue([]);
     api.listPlugins.mockResolvedValue([]);
     const onGone = vi.fn();
-    render(<SourcePage name="gone" onOpen={vi.fn()} onGone={onGone} />);
+    render(<SourcePage docket="docket" name="gone" onOpen={vi.fn()} onDocket={vi.fn()} onGone={onGone} />);
     await screen.findByText("This source no longer exists.");
     fireEvent.click(screen.getByText("Back to queue"));
     expect(onGone).toHaveBeenCalled();
   });
 
+  it("only shows the source of its own docket", async () => {
+    api.listSources.mockResolvedValue([source("gh", { docket: "ops" })]);
+    api.listPlugins.mockResolvedValue([]);
+    render(<SourcePage docket="docket" name="gh" onOpen={vi.fn()} onDocket={vi.fn()} onGone={vi.fn()} />);
+    await screen.findByText("This source no longer exists.");
+  });
+
   it("points to Settings when no source plugin is enabled", async () => {
     api.listSources.mockResolvedValue([]);
     api.listPlugins.mockResolvedValue([{ id: "github", name: "GitHub", enabled: false, config: [] }]);
-    render(<SourcePage name={null} onOpen={vi.fn()} onGone={vi.fn()} />);
+    render(<SourcePage docket="docket" name={null} onOpen={vi.fn()} onDocket={vi.fn()} onGone={vi.fn()} />);
     expect((await screen.findByText(/No source plugin is enabled/)).textContent).toContain("Settings");
   });
 });

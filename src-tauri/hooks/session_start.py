@@ -30,9 +30,9 @@ def main():
         f"This session is for the Docket item \"{rec.get('title', '?')}\" (source: {rec.get('source', '?')}, id: {rec.get('id', '?')}).",
         "Tags: " + (", ".join(f"{k}={v}" for k, v in sorted(tags.items())) or "none"),
     ]
-    if ctx.get("workspace"):
+    if ctx.get("docket"):
         lines.append(
-            f"You are in the item's folder in workspace {ctx['workspace']}: {data}. "
+            f"You are in the item's folder in docket {ctx['docket']}: {data}. "
             "Docket keeps item.json and doc.md there up to date from the source; don't edit them."
         )
     lines += [
@@ -42,7 +42,7 @@ def main():
     plugins = [p for p in ctx.get("plugins") or [] if p.get("dirs") or p.get("context")]
     if plugins:
         lines.append(
-            "The workspace prepared these directories for this item. They are outside your working directory, so "
+            "The docket's workspace plugins prepared these directories for this item. They are outside your working directory, so "
             "their CLAUDE.md, AGENTS.md and .claude settings are not loaded automatically: read those files yourself "
             "before working in a directory."
         )

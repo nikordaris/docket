@@ -2,23 +2,41 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, state: "open", session: null, workspace: null };
+const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, state: "open", session: null, docket: null };
+let dockets = [{ name: "web", plugins: [] }];
 vi.mock("./lib/api", () => ({
-  api: new Proxy({}, { get: (_t, k) => (k === "listItems" ? async () => [item] : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null)) }),
+  api: new Proxy(
+    {},
+    {
+      get: (_t, k) =>
+        k === "listItems"
+          ? async () => [item]
+          : k === "listDockets"
+            ? async () => dockets
+            : k === "openDocketSession"
+              ? async (name: string) => `dk-docket-${name}`
+              : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
+    },
+  ),
   effectiveTags: () => ({}),
-  workspaceReady: () => true,
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
 vi.mock("./Viewer", () => ({ Viewer: () => <div className="viewer">viewer</div> }));
 vi.mock("./Queue", () => ({
+  ALL_DOCKETS: "",
+  NO_DOCKET: "\u0000none",
   Queue: ({
     items,
+    docket,
+    onDocket,
     onSelect,
     onHome,
     children,
   }: {
     items: { slug: string; title: string }[];
+    docket: string;
+    onDocket: (d: string) => void;
     onSelect: (s: string) => void;
     onHome: () => void;
     children?: React.ReactNode;
@@ -26,6 +44,8 @@ vi.mock("./Queue", () => ({
     <ul>
       {children}
       <li onClick={onHome}>Docket home</li>
+      <li onClick={() => onDocket("")}>All dockets</li>
+      <li>current:{docket || "all"}</li>
       {items.map((i) => (
         <li key={i.slug} onClick={() => onSelect(i.slug)}>
           {i.title}
@@ -35,23 +55,25 @@ vi.mock("./Queue", () => ({
   ),
 }));
 vi.mock("./Sidebar", () => ({
-  Sidebar: ({ onOpen }: { onOpen: (p: { kind: string; name: string }) => void }) => (
+  Sidebar: ({ onOpen, onDocket }: { onOpen: (p: { kind: string; docket: string; name: string }) => void; onDocket: (d: string) => void }) => (
     <>
-      <button onClick={() => onOpen({ kind: "source", name: "gh" })}>Open source gh</button>
-      <button onClick={() => onOpen({ kind: "workspace", name: "web" })}>Open workspace web</button>
+      <button onClick={() => onOpen({ kind: "source", docket: "web", name: "gh" })}>Open source gh</button>
+      <button onClick={() => onDocket("web")}>Open docket web</button>
     </>
   ),
   sourceDot: () => "ok",
-  workspaceDot: () => "ok",
+  docketDot: () => "ok",
 }));
 vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div> }));
-vi.mock("./Workspaces", () => ({ WorkspacePage: () => <div>workspace page</div> }));
+vi.mock("./Dockets", () => ({ DocketPage: ({ name }: { name: string }) => <div>docket page {name}</div>, NewDocketPage: () => <div>new docket</div> }));
+vi.mock("./Home", () => ({ AllDocketsPage: () => <div>all dockets page</div> }));
 
 import App from "./App";
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  dockets = [{ name: "web", plugins: [] }];
 });
 
 const shell = () => screen.getByText("term:shell").closest("section") as HTMLElement;
@@ -114,32 +136,53 @@ describe("terminal toggle", () => {
   });
 });
 
-describe("docket home", () => {
-  it("is the default context and can be reached again from a selected item", async () => {
+describe("dockets", () => {
+  it("starts on every docket at a glance, with no Claude session", async () => {
     render(<App />);
-    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Docket" })).toBeTruthy();
-    const home = () => screen.getByText("term:home").closest("section") as HTMLElement;
-    expect(home().hidden).toBe(false);
+    expect(await screen.findByText("all dockets page")).toBeTruthy();
+    expect(screen.getByText(/Pick a docket to manage it/)).toBeTruthy();
+    expect(screen.queryByText("term:agent")).toBeNull();
+    expect((screen.getByText("term:home").closest("section") as HTMLElement).hidden).toBe(false);
+  });
+
+  it("a docket has its own page, Claude session and shell, and can be reached again from an item", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByText("Open docket web"));
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    expect(screen.getByText("Claude · web")).toBeTruthy();
+    expect(await screen.findByText("term:agent")).toBeTruthy();
+    expect(screen.getByText("current:web")).toBeTruthy();
+    const docketShell = () => screen.getByText("term:docket-shell").closest("section") as HTMLElement;
+    await waitFor(() => expect(docketShell().hidden).toBe(false));
 
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("term:shell");
-    expect(screen.queryByText("Claude · Docket")).toBeNull();
-    expect(home().hidden).toBe(true);
+    expect(screen.queryByText("Claude · web")).toBeNull();
+    expect(docketShell().hidden).toBe(true);
 
     fireEvent.click(screen.getByText("Docket home"));
-    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
-    await waitFor(() => expect(home().hidden).toBe(false));
+    expect(await screen.findByText("Claude · web")).toBeTruthy();
+    await waitFor(() => expect(docketShell().hidden).toBe(false));
     expect(shell().hidden).toBe(true);
   });
 
-  it("keeps the Docket session on source and workspace pages", async () => {
+  it("keeps the docket's session on its source pages", async () => {
     render(<App />);
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("term:shell");
     fireEvent.click(screen.getByText("Open source gh"));
-    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
-    fireEvent.click(screen.getByText("Open workspace web"));
-    expect(await screen.findByText("Claude · Docket")).toBeTruthy();
+    expect(await screen.findByText("Claude · web")).toBeTruthy();
+    expect(await screen.findByText("source page")).toBeTruthy();
+  });
+
+  it("remembers the current docket, and falls back to all when it's gone", async () => {
+    localStorage.setItem("docket.docket", "web");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    unmount();
+    dockets = [{ name: "ops", plugins: [] }];
+    render(<App />);
+    expect(await screen.findByText("all dockets page")).toBeTruthy();
+    expect(screen.getByText("current:all")).toBeTruthy();
   });
 });

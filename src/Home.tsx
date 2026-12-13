@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type Item, type Page, type SourceInfo, type Workspace } from "./lib/api";
-import { sourceDot, workspaceDot } from "./Sidebar";
+import { api, type Docket, type Item, type Page, type SourceInfo } from "./lib/api";
+import { docketDot, sourceDot } from "./Sidebar";
 
-/** The docket home: what's in the queue and how its sources and workspaces are doing. The Claude
- * panel next to it runs the Docket session, which manages all of this. */
-export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) => void }) {
+/** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it with
+ * its own Claude session. */
+export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onDocket: (name: string) => void; onOpen: (p: Page) => void }) {
   const [sources, setSources] = useState<SourceInfo[]>([]);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [dockets, setDockets] = useState<Docket[]>([]);
   const load = useCallback(() => {
     api.listSources().then(setSources);
-    api.listWorkspaces().then(setWorkspaces);
+    api.listDockets().then(setDockets);
   }, []);
   useEffect(() => {
     load();
-    const uns = [listen("sources-changed", load), listen("workspaces-changed", load)];
+    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
     return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
 
@@ -28,9 +28,10 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
 
   return (
     <div className="page home">
-      <h2>Docket</h2>
+      <h2>All dockets</h2>
       <p className="muted">
-        Ask Claude to sort, tag or close out items, or to set up sources and workspaces. Pick an item in the queue to work on it.
+        Each docket is a queue filled by its sources, with workspace plugins for where its items are worked on. Pick a docket to manage it with
+        its own Claude session, or an item in the queue to work on it.
       </p>
       <div className="stats">
         {stats.map(([label, n]) => (
@@ -40,38 +41,38 @@ export function HomePage({ items, onOpen }: { items: Item[]; onOpen: (p: Page) =
           </div>
         ))}
       </div>
-      <h3>Sources</h3>
-      {sources.length ? (
-        <ul className="home-list">
-          {sources.map((s) => (
-            <li key={s.name} onClick={() => onOpen({ kind: "source", name: s.name })}>
-              <span className={`dot ${sourceDot(s)}`} />
-              {s.name}
+      {dockets.length ? (
+        dockets.map((d) => (
+          <section key={d.name} className="docket-summary">
+            <h3 className="link-head" onClick={() => onDocket(d.name)}>
+              <span className={`dot ${docketDot(d)}`} />
+              {d.name}
               <span className="muted">
                 {" "}
-                · {s.plugin}
-                {s.paused ? " · paused" : ""}
-                {s.status.lastError ? ` · ${s.status.lastError}` : ""}
+                · {count((i) => i.docket?.name === d.name && i.state === "open")} open ·{" "}
+                {d.plugins.map((p) => p.name).join(", ") || "no workspace plugins"}
               </span>
-            </li>
-          ))}
-        </ul>
+            </h3>
+            <ul className="home-list">
+              {sources
+                .filter((s) => s.docket === d.name)
+                .map((s) => (
+                  <li key={s.name} onClick={() => onOpen({ kind: "source", docket: d.name, name: s.name })}>
+                    <span className={`dot ${sourceDot(s)}`} />
+                    {s.name}
+                    <span className="muted">
+                      {" "}
+                      · {s.plugin}
+                      {s.paused ? " · paused" : ""}
+                      {s.status.lastError ? ` · ${s.status.lastError}` : ""}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+          </section>
+        ))
       ) : (
-        <p className="muted">No sources yet. Add one with + under Sources, or ask Claude.</p>
-      )}
-      <h3>Workspaces</h3>
-      {workspaces.length ? (
-        <ul className="home-list">
-          {workspaces.map((w) => (
-            <li key={w.name} onClick={() => onOpen({ kind: "workspace", name: w.name })}>
-              <span className={`dot ${workspaceDot(w)}`} />
-              {w.name}
-              <span className="muted"> · {w.plugins.map((p) => p.name).join(", ") || "no plugins"}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="muted">No workspaces yet. Add one with + under Workspaces, or ask Claude.</p>
+        <p className="muted">No dockets yet. Make one with + under Dockets.</p>
       )}
     </div>
   );

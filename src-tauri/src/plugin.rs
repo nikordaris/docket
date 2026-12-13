@@ -1,5 +1,5 @@
 //! What source plugins and workspace plugins share: the manifest, its settings fields, and
-//! checking the settings a user enters when making a source or workspace from a plugin.
+//! checking the settings a user enters when making a source or workspace plugin instance from a plugin.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,7 +23,7 @@ fn yes() -> bool {
     true
 }
 
-/// One setting the user fills in when making a source or workspace from the plugin.
+/// One setting the user fills in when making a source or workspace plugin instance from the plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigField {

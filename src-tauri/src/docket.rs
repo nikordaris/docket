@@ -1,12 +1,16 @@
-//! Workspaces: project folders that you add workspace plugins to.
+//! Dockets: a queue of work items filled by its sources, and the folder they're worked in, which you
+//! add workspace plugins to.
 //!
-//! A workspace is `workspaces/<ws>/`. Docket keeps `workspace.json` there and each item's data folder,
-//! `items/<slug>/` (a copy of the item kept in step with its source, plus notes). Each plugin instance
-//! added to the workspace owns `workspaces/<ws>/<instance>/`: `add` sets it up once (e.g. clones a
-//! repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
+//! A docket is `dockets/<name>/`. Docket keeps `docket.json` there (its workspace plugin instances),
+//! `sources.json` (the sources that fill it) and each item's data folder, `items/<slug>/` (a copy of
+//! the item kept in step with its source, plus notes), made when the item is synced. Each workspace
+//! plugin instance added to the docket owns `dockets/<name>/<instance>/`: `add` sets it up once (e.g.
+//! clones a repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
+//! `prepare` only runs when an item is opened, never on sync. The plugin API still calls the docket
+//! "the workspace" (`"workspace"` on stdin, `DOCKET_WORKSPACE`): it is the plugin's work area.
 use crate::plugin;
 use crate::source::{self, Limits, Program, SourceError};
-use crate::store::{ItemRecord, PluginInstance, PluginKind, Store, WorkspaceRecord, WorkspaceStatus, write_atomic};
+use crate::store::{ItemRecord, PluginInstance, PluginKind, SourceRecord, Store, DocketRecord, WorkspaceStatus, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,24 +20,29 @@ use std::time::Duration;
 pub const ADD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const PREPARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Folder names in a workspace that Docket keeps for itself.
+/// Folder names in a docket that Docket keeps for itself.
 const RESERVED: &[&str] = &["items"];
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, thiserror::Error)]
-pub enum WorkspaceError {
+pub enum DocketError {
     #[error("plugin manifest: {0}")]
     Manifest(String),
     #[error("invalid name `{0}` (lowercase letters, digits and dashes, up to 32)")]
     BadName(String),
     #[error("`{0}` already exists")]
     Exists(String),
-    #[error("no workspace `{0}`")]
-    NoWorkspace(String),
-    #[error("workspace `{0}` has no plugin `{1}`")]
+    #[error("no docket `{0}`")]
+    NoDocket(String),
+    #[error("docket `{0}` has no source `{1}`")]
+    NoSource(String, String),
+    #[error("{0}")]
+    Busy(String),
+    #[error("docket `{0}` has no workspace plugin `{1}`")]
     NoInstance(String, String),
-    #[error("plugin `{0}` in this workspace is not ready (still being added, or adding it failed)")]
+    #[error("workspace plugin `{0}` in this docket is not ready (still being added, or adding it failed)")]
     NotReady(String),
     #[error("workspace plugin `{0}` is not enabled (new or changed since it was enabled); review it in Settings")]
     Disabled(String),
@@ -49,36 +58,36 @@ pub enum WorkspaceError {
 
 pub use crate::plugin::valid_id as valid_name;
 
-pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, WorkspaceError> {
-    plugin::load_manifest(dir).map_err(WorkspaceError::Manifest)
+pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, DocketError> {
+    plugin::load_manifest(dir).map_err(DocketError::Manifest)
 }
 
-/// Read-modify-write one workspace record under a lock, so instances being added at the same time
+/// Read-modify-write one docket record under a lock, so instances being added at the same time
 /// don't lose each other's status.
-fn update(store: &Store, ws: &str, f: impl FnOnce(&mut WorkspaceRecord)) -> Result<WorkspaceRecord, WorkspaceError> {
+fn update(store: &Store, ws: &str, f: impl FnOnce(&mut DocketRecord)) -> Result<DocketRecord, DocketError> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut rec = store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+    let mut rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
     f(&mut rec);
-    store.write_workspace(&rec)?;
+    store.write_docket(&rec)?;
     Ok(rec)
 }
 
-fn instance(rec: &WorkspaceRecord, name: &str) -> Result<PluginInstance, WorkspaceError> {
+fn instance(rec: &DocketRecord, name: &str) -> Result<PluginInstance, DocketError> {
     rec.plugins
         .iter()
         .find(|p| p.name == name)
         .cloned()
-        .ok_or_else(|| WorkspaceError::NoInstance(rec.name.clone(), name.into()))
+        .ok_or_else(|| DocketError::NoInstance(rec.name.clone(), name.into()))
 }
 
 /// The plugin's program, set up to run in its instance folder.
-fn program(store: &Store, ws: &str, inst: &PluginInstance) -> Result<Program, WorkspaceError> {
+fn program(store: &Store, ws: &str, inst: &PluginInstance) -> Result<Program, DocketError> {
     let dir = store.workspace_plugin_dir(&inst.plugin);
     let m = load_manifest(&dir)?;
     if !store.is_enabled_of(PluginKind::Workspace, &inst.plugin)? {
-        return Err(WorkspaceError::Disabled(inst.plugin.clone()));
+        return Err(DocketError::Disabled(inst.plugin.clone()));
     }
-    let root = store.workspace_dir(ws);
+    let root = store.docket_dir(ws);
     let own = root.join(&inst.name);
     fs::create_dir_all(&own)?;
     Ok(Program {
@@ -96,16 +105,16 @@ fn limits(timeout: Duration) -> Limits {
     Limits { timeout, ..Limits::default() }
 }
 
-/// Make an empty workspace.
-pub fn create(store: &Store, name: &str) -> Result<WorkspaceRecord, WorkspaceError> {
+/// Make an empty docket.
+pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
     if !valid_name(name) {
-        return Err(WorkspaceError::BadName(name.into()));
+        return Err(DocketError::BadName(name.into()));
     }
-    if store.workspace_dir(name).exists() {
-        return Err(WorkspaceError::Exists(format!("workspace {name}")));
+    if store.docket_dir(name).exists() {
+        return Err(DocketError::Exists(format!("docket {name}")));
     }
-    let rec = WorkspaceRecord { name: name.into(), plugins: vec![] };
-    store.write_workspace(&rec)?;
+    let rec = DocketRecord { name: name.into(), plugins: vec![] };
+    store.write_docket(&rec)?;
     Ok(rec)
 }
 
@@ -116,32 +125,32 @@ pub fn begin_add(
     name: &str,
     plugin: &str,
     config: BTreeMap<String, String>,
-) -> Result<PluginInstance, WorkspaceError> {
+) -> Result<PluginInstance, DocketError> {
     if !valid_name(name) || RESERVED.contains(&name) {
-        return Err(WorkspaceError::BadName(name.into()));
+        return Err(DocketError::BadName(name.into()));
     }
     let m = load_manifest(&store.workspace_plugin_dir(plugin))?;
     if !store.is_enabled_of(PluginKind::Workspace, plugin)? {
-        return Err(WorkspaceError::Disabled(plugin.into()));
+        return Err(DocketError::Disabled(plugin.into()));
     }
-    let config = plugin::normalize_config(&m, &config).map_err(WorkspaceError::Config)?;
+    let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
     let inst = PluginInstance { name: name.into(), plugin: plugin.into(), config, status: WorkspaceStatus::Creating, error: None };
     let mut taken = false;
     update(store, ws, |rec| {
-        taken = rec.plugins.iter().any(|p| p.name == name) || store.workspace_dir(ws).join(name).exists();
+        taken = rec.plugins.iter().any(|p| p.name == name) || store.docket_dir(ws).join(name).exists();
         if !taken {
             rec.plugins.push(inst.clone());
         }
     })?;
     if taken {
-        return Err(WorkspaceError::Exists(format!("{name} in workspace {ws}")));
+        return Err(DocketError::Exists(format!("{name} in docket {ws}")));
     }
     Ok(inst)
 }
 
 /// Run the instance's `add` and record `ready` or `error`. Slow (clones and the like).
-pub fn add(store: &Store, ws: &str, name: &str) -> Result<PluginInstance, WorkspaceError> {
-    let rec = store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+pub fn add(store: &Store, ws: &str, name: &str) -> Result<PluginInstance, DocketError> {
+    let rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
     let inst = instance(&rec, name)?;
     let input = serde_json::json!({ "workspace": ws, "name": name, "config": inst.config });
     let input = serde_json::to_vec(&input).expect("serializable");
@@ -160,7 +169,7 @@ pub fn add(store: &Store, ws: &str, name: &str) -> Result<PluginInstance, Worksp
 }
 
 /// Mark an instance `creating` again so [`add`] can rerun it.
-pub fn begin_retry(store: &Store, ws: &str, name: &str) -> Result<(), WorkspaceError> {
+pub fn begin_retry(store: &Store, ws: &str, name: &str) -> Result<(), DocketError> {
     let rec = update(store, ws, |rec| {
         if let Some(p) = rec.plugins.iter_mut().find(|p| p.name == name) {
             p.status = WorkspaceStatus::Creating;
@@ -170,22 +179,127 @@ pub fn begin_retry(store: &Store, ws: &str, name: &str) -> Result<(), WorkspaceE
     instance(&rec, name).map(|_| ())
 }
 
-/// Take a plugin out of a workspace and delete its folder.
-pub fn remove_plugin(store: &Store, ws: &str, name: &str) -> Result<(), WorkspaceError> {
-    let rec = store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+/// Take a workspace plugin out of a docket and delete its folder.
+pub fn remove_plugin(store: &Store, ws: &str, name: &str) -> Result<(), DocketError> {
+    let rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
     instance(&rec, name)?;
     update(store, ws, |rec| rec.plugins.retain(|p| p.name != name))?;
-    let dir = store.workspace_dir(ws).join(name);
+    let dir = store.docket_dir(ws).join(name);
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
     Ok(())
 }
 
-/// Copy the item's record and document into its data folder in the workspace. The first time, also
+/// Read-modify-write a docket's `sources.json` under a lock. The docket must exist. The file
+/// is only written if `f` changed it, so a failed change writes nothing.
+fn update_sources<T>(store: &Store, ws: &str, f: impl FnOnce(&mut Vec<SourceRecord>) -> T) -> Result<T, DocketError> {
+    let _g = SOURCES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
+    let mut file = store.read_sources(ws)?;
+    let before = file.clone();
+    let out = f(&mut file.sources);
+    if file != before {
+        store.write_sources(ws, &file)?;
+    }
+    Ok(out)
+}
+
+/// Add a source to a docket. Checks the name, that the plugin is enabled, and the settings.
+pub fn add_source(
+    store: &Store,
+    ws: &str,
+    name: &str,
+    plugin: &str,
+    config: BTreeMap<String, String>,
+) -> Result<SourceRecord, DocketError> {
+    if !valid_name(name) {
+        return Err(DocketError::BadName(name.into()));
+    }
+    let m = source::load_manifest(&store.source_plugin_dir(plugin)).map_err(|e| DocketError::Manifest(e.to_string()))?;
+    if !store.is_enabled_of(PluginKind::Source, plugin)? {
+        return Err(DocketError::Disabled(plugin.into()));
+    }
+    let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
+    let rec = SourceRecord { name: name.into(), plugin: plugin.into(), config, paused: false };
+    let taken = update_sources(store, ws, |list| {
+        let taken = list.iter().any(|s| s.name == name);
+        if !taken {
+            list.push(rec.clone());
+        }
+        taken
+    })?;
+    if taken {
+        return Err(DocketError::Exists(format!("source {name} in docket {ws}")));
+    }
+    Ok(rec)
+}
+
+/// Pause or resume a docket's source.
+pub fn set_source_paused(store: &Store, ws: &str, name: &str, paused: bool) -> Result<SourceRecord, DocketError> {
+    let found = update_sources(store, ws, |list| {
+        list.iter_mut().find(|s| s.name == name).map(|s| {
+            s.paused = paused;
+            s.clone()
+        })
+    })?;
+    found.ok_or_else(|| DocketError::NoSource(ws.into(), name.into()))
+}
+
+/// Change some of a source's settings; keys not named keep their values. The whole result is
+/// checked against the plugin, and a bad change writes nothing.
+pub fn update_source_config(
+    store: &Store,
+    ws: &str,
+    name: &str,
+    set: &BTreeMap<String, String>,
+) -> Result<SourceRecord, DocketError> {
+    let res = update_sources(store, ws, |list| {
+        let s = list.iter_mut().find(|s| s.name == name).ok_or_else(|| DocketError::NoSource(ws.into(), name.into()))?;
+        let mut config = s.config.clone();
+        config.extend(set.clone());
+        let m = source::load_manifest(&store.source_plugin_dir(&s.plugin)).map_err(|e| DocketError::Manifest(e.to_string()))?;
+        s.config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
+        Ok(s.clone())
+    })?;
+    res
+}
+
+/// Take a source out of a docket. Its items stay in the docket; nothing syncs them.
+pub fn remove_source(store: &Store, ws: &str, name: &str) -> Result<(), DocketError> {
+    let found = update_sources(store, ws, |list| {
+        let n = list.len();
+        list.retain(|s| s.name != name);
+        list.len() != n
+    })?;
+    if found { Ok(()) } else { Err(DocketError::NoSource(ws.into(), name.into())) }
+}
+
+/// Delete a docket: its docket (the items in it), its sources, and its folder with every clone
+/// and worktree. Refused while any of its items has a Claude session; end those first.
+pub fn delete(store: &Store, ws: &str) -> Result<(), DocketError> {
+    store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
+    let items: Vec<ItemRecord> =
+        store.list_items()?.into_iter().filter(|i| i.docket.as_ref().is_some_and(|b| b.name == ws)).collect();
+    let live: Vec<&str> = items.iter().filter(|i| i.session.is_some()).map(|i| i.title.as_str()).collect();
+    if !live.is_empty() {
+        return Err(DocketError::Busy(format!(
+            "end the Claude sessions of these items first: {}",
+            live.join(", ")
+        )));
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fs::remove_dir_all(store.docket_dir(ws))?;
+    for i in items {
+        let _ = fs::remove_dir_all(store.item_dir(&i.slug));
+    }
+    Ok(())
+}
+
+/// Copy the item's record and document into its data folder in the docket. The first time, also
 /// copy any notes from Docket's own item folder. Other files there (notes, downloads) are left alone.
 pub fn mirror(store: &Store, ws: &str, item: &ItemRecord) -> std::io::Result<PathBuf> {
-    let dir = store.workspace_item_dir(ws, &item.slug);
+    let dir = store.docket_item_dir(ws, &item.slug);
     let first = !dir.exists();
     fs::create_dir_all(dir.join("notes"))?;
     write_atomic(&dir.join("item.json"), &serde_json::to_vec_pretty(item).expect("serializable"))?;
@@ -235,11 +349,11 @@ struct PrepareOutput {
     context: Option<String>,
 }
 
-/// Mirror the item into the workspace and run every plugin's `prepare` for it.
-pub fn attach(store: &Store, ws: &str, item: &ItemRecord) -> Result<Attached, WorkspaceError> {
-    let rec = store.read_workspace(ws)?.ok_or_else(|| WorkspaceError::NoWorkspace(ws.into()))?;
+/// Mirror the item into its docket and run every workspace plugin's `prepare` for it.
+pub fn attach(store: &Store, ws: &str, item: &ItemRecord) -> Result<Attached, DocketError> {
+    let rec = store.read_docket(ws)?.ok_or_else(|| DocketError::NoDocket(ws.into()))?;
     if let Some(p) = rec.plugins.iter().find(|p| p.status != WorkspaceStatus::Ready) {
-        return Err(WorkspaceError::NotReady(p.name.clone()));
+        return Err(DocketError::NotReady(p.name.clone()));
     }
     let cwd = mirror(store, ws, item)?.canonicalize()?;
     let mut prepared = Vec::new();
@@ -272,10 +386,10 @@ fn item_input(ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Pat
 /// item (the git plugin removes its worktree). Docket's item folder, with its notes, stays.
 /// Returns one message per plugin that failed; the rest still run.
 pub fn release(store: &Store, ws: &str, item: &ItemRecord) -> Vec<String> {
-    let Ok(Some(rec)) = store.read_workspace(ws) else {
+    let Ok(Some(rec)) = store.read_docket(ws) else {
         return vec![];
     };
-    let item_dir = store.workspace_item_dir(ws, &item.slug);
+    let item_dir = store.docket_item_dir(ws, &item.slug);
     let mut errors = Vec::new();
     for inst in rec.plugins.iter().filter(|p| p.status == WorkspaceStatus::Ready) {
         let input = item_input(ws, inst, item, &item_dir);
@@ -288,16 +402,16 @@ pub fn release(store: &Store, ws: &str, item: &ItemRecord) -> Vec<String> {
     errors
 }
 
-fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Path) -> Result<Prepared, WorkspaceError> {
+fn prepare(store: &Store, ws: &str, inst: &PluginInstance, item: &ItemRecord, item_dir: &Path) -> Result<Prepared, DocketError> {
     let input = item_input(ws, inst, item, item_dir);
     let out = source::run_program(&program(store, ws, inst)?, "prepare", Some(&input), limits(PREPARE_TIMEOUT))?;
-    let bad = |msg: String| WorkspaceError::BadDir(inst.name.clone(), msg);
+    let bad = |msg: String| DocketError::BadDir(inst.name.clone(), msg);
     let out: PrepareOutput = if out.trim().is_empty() {
         PrepareOutput { dirs: vec![], context: None }
     } else {
         serde_json::from_str(&out).map_err(|e| bad(e.to_string()))?
     };
-    let own = store.workspace_dir(ws).join(&inst.name).canonicalize()?;
+    let own = store.docket_dir(ws).join(&inst.name).canonicalize()?;
     let mut dirs = Vec::new();
     for d in out.dirs {
         let p = if d.is_absolute() { d.clone() } else { own.join(&d) };
@@ -353,7 +467,7 @@ esac
     }
 
     /// Workspace `ws` with one ready `fake` instance named `code`.
-    pub fn ready_workspace(store: &Store, ws: &str) {
+    pub fn ready_docket(store: &Store, ws: &str) {
         fake_plugin(store);
         create(store, ws).unwrap();
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
@@ -373,7 +487,7 @@ esac
             payload: serde_json::Value::Null,
             state: ItemState::Open,
             session: None,
-            workspace: None,
+            docket: None,
         }
     }
 
@@ -383,10 +497,10 @@ esac
     fn add_runs_in_the_instance_folder_and_becomes_ready() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
-        let input = fs::read_to_string(store.workspace_dir("docket").join("code/add.in")).unwrap();
+        ready_docket(&store, "docket");
+        let input = fs::read_to_string(store.docket_dir("docket").join("code/add.in")).unwrap();
         assert!(input.contains(r#""repo":"o/n""#), "{input}");
-        let ws = store.list_workspaces().unwrap();
+        let ws = store.list_dockets().unwrap();
         assert_eq!(ws.len(), 1);
         assert_eq!(ws[0].plugins[0].status, WorkspaceStatus::Ready);
     }
@@ -395,10 +509,10 @@ esac
     fn same_plugin_twice_gets_separate_folders() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
+        ready_docket(&store, "docket");
         begin_add(&store, "docket", "api", "fake", BTreeMap::from([("repo".into(), "o/api".into())])).unwrap();
         add(&store, "docket", "api").unwrap();
-        let api = fs::read_to_string(store.workspace_dir("docket").join("api/add.in")).unwrap();
+        let api = fs::read_to_string(store.docket_dir("docket").join("api/add.in")).unwrap();
         assert!(api.contains("o/api"), "{api}");
         let a = attach(&store, "docket", &sample_item(SLUG)).unwrap();
         assert_eq!(a.dirs().len(), 2);
@@ -417,7 +531,7 @@ esac
         assert_eq!(inst.status, WorkspaceStatus::Error);
         assert!(inst.error.unwrap().contains("clone failed"));
         let err = attach(&store, "w", &sample_item(SLUG)).unwrap_err();
-        assert!(matches!(err, WorkspaceError::NotReady(_)));
+        assert!(matches!(err, DocketError::NotReady(_)));
         // Retry after the cause is fixed.
         fs::remove_file(store.root.join("ctl/add.fail")).unwrap();
         begin_retry(&store, "w", "code").unwrap();
@@ -429,25 +543,25 @@ esac
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         fake_plugin(&store);
-        assert!(matches!(create(&store, "Bad/Name"), Err(WorkspaceError::BadName(_))));
+        assert!(matches!(create(&store, "Bad/Name"), Err(DocketError::BadName(_))));
         create(&store, "w").unwrap();
-        assert!(matches!(create(&store, "w"), Err(WorkspaceError::Exists(_))));
+        assert!(matches!(create(&store, "w"), Err(DocketError::Exists(_))));
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
-        assert!(matches!(begin_add(&store, "w", "items", "fake", cfg.clone()), Err(WorkspaceError::BadName(_))));
-        assert!(matches!(begin_add(&store, "w", "code", "fake", BTreeMap::new()), Err(WorkspaceError::Config(_))));
-        assert!(matches!(begin_add(&store, "nope", "code", "fake", cfg.clone()), Err(WorkspaceError::NoWorkspace(_))));
+        assert!(matches!(begin_add(&store, "w", "items", "fake", cfg.clone()), Err(DocketError::BadName(_))));
+        assert!(matches!(begin_add(&store, "w", "code", "fake", BTreeMap::new()), Err(DocketError::Config(_))));
+        assert!(matches!(begin_add(&store, "nope", "code", "fake", cfg.clone()), Err(DocketError::NoDocket(_))));
         begin_add(&store, "w", "code", "fake", cfg.clone()).unwrap();
-        assert!(matches!(begin_add(&store, "w", "code", "fake", cfg.clone()), Err(WorkspaceError::Exists(_))));
+        assert!(matches!(begin_add(&store, "w", "code", "fake", cfg.clone()), Err(DocketError::Exists(_))));
         // Editing the plugin turns it off.
         fs::write(store.workspace_plugin_dir("fake").join("extra"), "x").unwrap();
-        assert!(matches!(begin_add(&store, "w", "code2", "fake", cfg), Err(WorkspaceError::Disabled(_))));
+        assert!(matches!(begin_add(&store, "w", "code2", "fake", cfg), Err(DocketError::Disabled(_))));
     }
 
     #[test]
     fn attach_mirrors_the_item_and_collects_plugin_dirs() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
+        ready_docket(&store, "docket");
         let item = sample_item(SLUG);
         store.write_item(&item).unwrap();
         fs::write(store.item_dir(SLUG).join("doc.md"), "# v1").unwrap();
@@ -455,17 +569,17 @@ esac
         fs::write(store.item_dir(SLUG).join("notes/old.md"), "kept").unwrap();
 
         let a = attach(&store, "docket", &item).unwrap();
-        let data = store.workspace_item_dir("docket", SLUG).canonicalize().unwrap();
+        let data = store.docket_item_dir("docket", SLUG).canonicalize().unwrap();
         assert_eq!(a.cwd, data);
         assert_eq!(fs::read_to_string(data.join("doc.md")).unwrap(), "# v1");
         assert_eq!(fs::read_to_string(data.join("notes/old.md")).unwrap(), "kept");
         let rec: ItemRecord = serde_json::from_slice(&fs::read(data.join("item.json")).unwrap()).unwrap();
         assert_eq!(rec.title, "Look at this");
-        assert_eq!(a.dirs(), vec![store.workspace_dir("docket").join("code/wt/one").canonicalize().unwrap()]);
+        assert_eq!(a.dirs(), vec![store.docket_dir("docket").join("code/wt/one").canonicalize().unwrap()]);
         assert_eq!(a.prepared[0].context.as_deref(), Some("repo at wt/one"));
 
         let input: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(store.workspace_dir("docket").join("code/prepare.in")).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(store.docket_dir("docket").join("code/prepare.in")).unwrap()).unwrap();
         assert_eq!(input["item"]["slug"], SLUG);
         assert_eq!(input["item"]["tags"]["pr"], "7", "user tags are merged in");
         assert_eq!(input["config"]["repo"], "o/n");
@@ -482,7 +596,7 @@ esac
     }
 
     #[test]
-    fn empty_workspace_still_gives_the_item_a_folder() {
+    fn empty_docket_still_gives_the_item_a_folder() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
@@ -496,15 +610,15 @@ esac
     fn dirs_outside_the_instance_folder_are_rejected() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
-        // Another part of the workspace is still outside this plugin's folder.
-        let outside = store.workspace_dir("docket").join("items");
+        ready_docket(&store, "docket");
+        // Another part of the docket is still outside this plugin's folder.
+        let outside = store.docket_dir("docket").join("items");
         fs::create_dir_all(&outside).unwrap();
         fs::write(store.root.join("ctl/prepare.out"), format!(r#"{{"dirs":["{}"]}}"#, outside.display())).unwrap();
         let err = attach(&store, "docket", &sample_item(SLUG)).unwrap_err();
-        assert!(matches!(err, WorkspaceError::BadDir(..)), "{err:?}");
+        assert!(matches!(err, DocketError::BadDir(..)), "{err:?}");
         fs::write(store.root.join("ctl/prepare.out"), r#"{"dirs":["../../../items"]}"#).unwrap();
-        assert!(matches!(attach(&store, "docket", &sample_item(SLUG)), Err(WorkspaceError::BadDir(..))));
+        assert!(matches!(attach(&store, "docket", &sample_item(SLUG)), Err(DocketError::BadDir(..))));
         // No output at all is fine: the plugin has nothing per item.
         fs::write(store.root.join("ctl/prepare.out"), "").unwrap();
         assert!(attach(&store, "docket", &sample_item(SLUG)).unwrap().dirs().is_empty());
@@ -514,15 +628,15 @@ esac
     fn release_undoes_prepare_and_keeps_notes() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
+        ready_docket(&store, "docket");
         let item = sample_item(SLUG);
         let a = attach(&store, "docket", &item).unwrap();
         fs::write(a.cwd.join("notes/n.md"), "kept").unwrap();
         assert!(a.dirs()[0].is_dir());
         assert!(release(&store, "docket", &item).is_empty());
-        assert!(!store.workspace_dir("docket").join("code/wt/one").exists());
+        assert!(!store.docket_dir("docket").join("code/wt/one").exists());
         assert!(a.cwd.join("notes/n.md").exists());
-        let input = fs::read_to_string(store.workspace_dir("docket").join("code/release.in")).unwrap();
+        let input = fs::read_to_string(store.docket_dir("docket").join("code/release.in")).unwrap();
         assert!(input.contains(SLUG), "{input}");
         // A failure is reported, not fatal.
         fs::write(store.root.join("ctl/release.fail"), "").unwrap();
@@ -534,21 +648,103 @@ esac
     fn removing_a_plugin_deletes_its_folder() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
+        ready_docket(&store, "docket");
         remove_plugin(&store, "docket", "code").unwrap();
-        assert!(!store.workspace_dir("docket").join("code").exists());
-        assert!(store.read_workspace("docket").unwrap().unwrap().plugins.is_empty());
+        assert!(!store.docket_dir("docket").join("code").exists());
+        assert!(store.read_docket("docket").unwrap().unwrap().plugins.is_empty());
     }
 
     #[test]
     fn disabled_plugin_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
-        ready_workspace(&store, "docket");
+        ready_docket(&store, "docket");
         store.disable(PluginKind::Workspace, "fake").unwrap();
         let err = attach(&store, "docket", &sample_item(SLUG)).unwrap_err();
-        assert!(matches!(err, WorkspaceError::Disabled(_)), "{err:?}");
+        assert!(matches!(err, DocketError::Disabled(_)), "{err:?}");
         assert!(err.to_string().contains("Settings"));
+    }
+
+    #[test]
+    fn sources_are_added_paused_and_removed_per_docket() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        crate::sync::tests::fake_source_in(&store, "a", "prs");
+        create(&store, "b").unwrap();
+        let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
+        // Same name in another docket is fine; twice in one is not.
+        add_source(&store, "b", "prs", "fake", cfg.clone()).unwrap();
+        assert!(matches!(add_source(&store, "b", "prs", "fake", cfg.clone()), Err(DocketError::Exists(_))));
+        assert!(matches!(add_source(&store, "nope", "prs", "fake", cfg.clone()), Err(DocketError::NoDocket(_))));
+        assert!(matches!(add_source(&store, "b", "Bad", "fake", cfg.clone()), Err(DocketError::BadName(_))));
+        assert_eq!(store.list_sources().unwrap().iter().map(|(w, s)| format!("{w}/{}", s.name)).collect::<Vec<_>>(), ["a/prs", "b/prs"]);
+        set_source_paused(&store, "b", "prs", true).unwrap();
+        assert!(store.read_source("b", "prs").unwrap().unwrap().paused);
+        assert!(!store.read_source("a", "prs").unwrap().unwrap().paused);
+        remove_source(&store, "b", "prs").unwrap();
+        assert!(matches!(remove_source(&store, "b", "prs"), Err(DocketError::NoSource(..))));
+        assert_eq!(store.list_sources().unwrap().len(), 1);
+        store.disable(PluginKind::Source, "fake").unwrap();
+        assert!(matches!(add_source(&store, "b", "x", "fake", cfg), Err(DocketError::Disabled(_))));
+    }
+
+    #[test]
+    fn deleting_a_docket_takes_its_items_but_not_live_sessions() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        ready_docket(&store, "docket");
+        create(&store, "other").unwrap();
+        let bind = |slug: &str, ws: &str, session: Option<&str>| {
+            let mut i = sample_item(slug);
+            i.session = session.map(str::to_string);
+            i.docket = Some(crate::store::DocketBinding { name: ws.into(), cwd: store.docket_item_dir(ws, slug), dirs: vec![] });
+            store.write_item(&i).unwrap();
+        };
+        bind("a-000000000001", "docket", Some("dk-000000000001"));
+        bind("a-000000000002", "docket", None);
+        bind("a-000000000003", "other", None);
+        let err = delete(&store, "docket").unwrap_err();
+        assert!(matches!(err, DocketError::Busy(_)) && err.to_string().contains("Look at this"), "{err}");
+        assert!(store.docket_dir("docket").exists());
+        bind("a-000000000001", "docket", None);
+        delete(&store, "docket").unwrap();
+        assert!(!store.docket_dir("docket").exists());
+        let left: Vec<String> = store.list_items().unwrap().into_iter().map(|i| i.slug).collect();
+        assert_eq!(left, vec!["a-000000000003"]);
+        assert!(matches!(delete(&store, "docket"), Err(DocketError::NoDocket(_))));
+    }
+
+    #[test]
+    fn workspaces_become_dockets() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        // The layout before dockets, with an item opened in it (a worktree recorded by absolute path).
+        let old = store.root.join("workspaces/web");
+        fs::create_dir_all(old.join("code/worktrees/s")).unwrap();
+        fs::write(old.join("workspace.json"), r#"{"name":"web","plugins":[]}"#).unwrap();
+        fs::write(old.join("sources.json"), r#"{"sources":[]}"#).unwrap();
+        let mut item = sample_item(SLUG);
+        let canon = t.path().canonicalize().unwrap();
+        item.docket = Some(crate::store::DocketBinding {
+            name: "web".into(),
+            cwd: store.root.join("workspaces/web/items").join(SLUG),
+            dirs: vec![canon.join("workspaces/web/code/worktrees/s")],
+        });
+        store.write_item(&item).unwrap();
+        store.init().unwrap();
+
+        assert_eq!(store.read_docket("web").unwrap().unwrap().name, "web");
+        assert!(store.docket_dir("web").join("docket.json").is_file() && !store.docket_dir("web").join("workspace.json").exists());
+        let b = store.read_item(SLUG).unwrap().unwrap().docket.unwrap();
+        assert_eq!(b.cwd, store.docket_item_dir("web", SLUG));
+        assert_eq!(b.dirs, vec![store.docket_dir("web").join("code/worktrees/s")]);
+        // Paths recorded elsewhere (git's worktree links, live sessions) still resolve.
+        assert!(fs::symlink_metadata(store.root.join("workspaces")).unwrap().file_type().is_symlink());
+        assert!(old.join("code/worktrees/s").is_dir());
+        // Starting again changes nothing.
+        store.init().unwrap();
+        assert_eq!(store.list_dockets().unwrap().len(), 1);
     }
 
     #[test]
@@ -556,14 +752,16 @@ esac
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
-        fs::create_dir_all(store.workspace_dir("old/repo")).unwrap();
-        fs::write(store.workspace_dir("old").join("workspace.json"), r#"{"name":"old","plugin":"git","status":"ready"}"#).unwrap();
+        // The layout before dockets: `workspaces/<name>/workspace.json`.
+        let old = store.root.join("workspaces/old");
+        fs::create_dir_all(old.join("repo")).unwrap();
+        fs::write(old.join("workspace.json"), r#"{"name":"old","plugin":"git","status":"ready"}"#).unwrap();
         let mut item = sample_item(SLUG);
-        item.workspace = Some(crate::store::WorkspaceBinding { name: "old".into(), cwd: "/x".into(), dirs: vec![] });
+        item.docket = Some(crate::store::DocketBinding { name: "old".into(), cwd: "/x".into(), dirs: vec![] });
         store.write_item(&item).unwrap();
         store.init().unwrap();
-        assert!(!store.workspace_dir("old").exists());
+        assert!(!old.exists() && !store.docket_dir("old").exists());
         assert!(store.root.join("legacy/workspaces/old/repo").is_dir());
-        assert_eq!(store.read_item(SLUG).unwrap().unwrap().workspace, None);
+        assert_eq!(store.read_item(SLUG).unwrap().unwrap().docket, None);
     }
 }

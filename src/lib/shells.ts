@@ -6,15 +6,16 @@ export type Shell = { key: string; spec: TermSpec };
 /** How many context shells stay running (hidden) at once; the least recently shown is closed. */
 export const MAX_SHELLS = 8;
 
-/** The shell for what's selected: the item's, the workspace's or source's folder, the Docket folder
- * for Settings, else home (also the Docket folder). */
-export function shellFor(page: Page, item: Item | null): Shell {
+/** The shell for what's selected: the item's folder, the current docket's folder (its page and its
+ * sources), the Docket folder for Settings, else home (also the Docket folder). */
+export function shellFor(page: Page, item: Item | null, docket: string | null = null): Shell {
   if (page.kind === "settings") return { key: "settings", spec: { kind: "settings-shell" } };
-  if (page.kind === "workspace" && page.name) return { key: `workspace:${page.name}`, spec: { kind: "workspace-shell", name: page.name } };
-  if (page.kind === "source" && page.name) return { key: `source:${page.name}`, spec: { kind: "source-shell", name: page.name } };
+  const docketShell = (name: string): Shell => ({ key: `docket:${name}`, spec: { kind: "docket-shell", name } });
+  if (page.kind === "source") return docketShell(page.docket);
+  if (page.kind === "home" && docket) return docketShell(docket);
   if (page.kind === "item" && item) {
-    // An item's shell runs in its workspace folder once it's bound to one, so a new binding is a new shell.
-    return { key: `item:${item.slug}:${item.workspace?.cwd ?? ""}`, spec: { kind: "shell", slug: item.slug } };
+    // An item's shell runs in its folder in its docket, so a different folder is a new shell.
+    return { key: `item:${item.slug}:${item.docket?.cwd ?? ""}`, spec: { kind: "shell", slug: item.slug } };
   }
   return { key: "home", spec: { kind: "home" } };
 }

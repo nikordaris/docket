@@ -3,10 +3,10 @@ use crate::pty::Ptys;
 use crate::session::{self, HerdrCli, Session};
 use crate::source;
 use crate::plugin;
-use crate::store::{ItemRecord, ItemState, PluginKind, SourceRecord, Store, Tags, WorkspaceRecord, write_atomic};
+use crate::store::{ItemRecord, ItemState, PluginKind, SourceRecord, Store, Tags, DocketRecord, write_atomic};
 use crate::sync;
 use crate::tools::Tools;
-use crate::workspace;
+use crate::docket;
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +61,11 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Sync status and timers are kept per `<docket>/<source>`.
+fn source_key(ws: &str, name: &str) -> String {
+    format!("{ws}/{name}")
+}
+
 /// Slugs come from the UI; refuse anything that could leave `items/`.
 pub fn check_slug(slug: &str) -> Result<(), String> {
     let ok = !slug.is_empty() && slug.len() <= 64 && slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
@@ -83,12 +88,13 @@ impl Inner {
         HerdrCli { tools: self.tools.clone(), session: session::session_from_env() }
     }
 
-    fn sync_one(&self, id: &str) {
+    fn sync_one(&self, ws: &str, name: &str) {
         let _guard = self.sync_lock.lock().unwrap();
-        let res = sync::sync(&self.store, id);
-        self.last_run.lock().unwrap().insert(id.to_string(), Instant::now());
+        let res = sync::sync(&self.store, ws, name);
+        let key = source_key(ws, name);
+        self.last_run.lock().unwrap().insert(key.clone(), Instant::now());
         let mut st = self.status.lock().unwrap();
-        let s = st.entry(id.to_string()).or_default();
+        let s = st.entry(key).or_default();
         s.last_sync = Some(now_secs());
         match res {
             Ok(r) => {
@@ -101,26 +107,26 @@ impl Inner {
 
     /// Run every source whose plugin is enabled and whose interval has passed.
     fn sync_due(&self) {
-        for (id, interval) in self.source_ids() {
-            let due = match self.last_run.lock().unwrap().get(&id) {
+        for (ws, name, interval) in self.runnable_sources() {
+            let due = match self.last_run.lock().unwrap().get(&source_key(&ws, &name)) {
                 None => true,
                 Some(t) => t.elapsed() >= Duration::from_secs(interval),
             };
             if due {
-                self.sync_one(&id);
+                self.sync_one(&ws, &name);
             }
         }
     }
 
-    /// Runnable sources (not paused, plugin enabled) and their plugin's interval.
-    fn source_ids(&self) -> Vec<(String, u64)> {
+    /// Runnable sources (not paused, plugin enabled) as (docket, name, plugin interval).
+    fn runnable_sources(&self) -> Vec<(String, String, u64)> {
         let mut out = Vec::new();
-        for r in self.store.list_sources().unwrap_or_default() {
+        for (ws, r) in self.store.list_sources().unwrap_or_default() {
             if r.paused || !self.store.is_enabled_of(PluginKind::Source, &r.plugin).unwrap_or(false) {
                 continue;
             }
             if let Ok(m) = source::load_manifest(&self.store.source_plugin_dir(&r.plugin)) {
-                out.push((r.name, m.interval_seconds.unwrap_or(300)));
+                out.push((ws, r.name, m.interval_seconds.unwrap_or(300)));
             }
         }
         out
@@ -171,18 +177,19 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         let Ok(ev) = res else { return };
         let mut items = false;
         let mut sources = false;
-        let mut workspaces = false;
+        let mut dockets = false;
         for p in &ev.paths {
             if let Ok(rel) = p.strip_prefix(&root) {
                 let mut comps = rel.components().map(|c| c.as_os_str().to_str().unwrap_or(""));
                 match comps.next() {
                     Some("items") => items = true,
-                    Some("sources") | Some("source-plugins") | Some("enabled-source-plugins.json") => sources = true,
-                    Some("workspace-plugins") | Some("enabled-plugins.json") => workspaces = true,
-                    // workspace.json, and notes in item folders (the viewer shows them). The rest is
-                    // clones and worktrees, which change a lot.
-                    Some("workspaces") => match comps.nth(1) {
-                        Some("workspace.json") => workspaces = true,
+                    Some("source-plugins") | Some("enabled-source-plugins.json") => sources = true,
+                    Some("workspace-plugins") | Some("enabled-plugins.json") => dockets = true,
+                    // docket.json, sources.json, and notes in item folders (the viewer shows
+                    // them). The rest is clones and worktrees, which change a lot.
+                    Some("dockets") => match comps.nth(1) {
+                        Some("docket.json") => dockets = true,
+                        Some("sources.json") => sources = true,
                         Some("items") => items |= comps.nth(1) == Some("notes"),
                         _ => {}
                     },
@@ -196,12 +203,12 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         if sources {
             let _ = h.emit("sources-changed", ());
         }
-        if workspaces {
-            let _ = h.emit("workspaces-changed", ());
+        if dockets {
+            let _ = h.emit("dockets-changed", ());
         }
     })
     .expect("file watcher");
-    for d in ["items", "sources", "source-plugins", "workspace-plugins", "workspaces"] {
+    for d in ["items", "source-plugins", "workspace-plugins", "dockets"] {
         let _ = watcher.watch(&state.0.store.root.join(d), RecursiveMode::Recursive);
     }
     let _ = watcher.watch(&state.0.store.root, RecursiveMode::NonRecursive);
@@ -255,92 +262,52 @@ impl Inner {
 
     pub fn source_infos(&self) -> Result<Vec<SourceInfo>, String> {
         let mut out = Vec::new();
-        for record in self.store.list_sources().map_err(err)? {
+        for (docket, record) in self.store.list_sources().map_err(err)? {
             let m = source::load_manifest(&self.store.source_plugin_dir(&record.plugin)).ok();
             out.push(SourceInfo {
                 plugin_ready: m.is_some() && self.store.is_enabled_of(PluginKind::Source, &record.plugin).unwrap_or(false),
                 interval_seconds: m.and_then(|m| m.interval_seconds),
-                status: self.status.lock().unwrap().get(&record.name).cloned().unwrap_or_default(),
+                status: self.status.lock().unwrap().get(&source_key(&docket, &record.name)).cloned().unwrap_or_default(),
+                docket,
                 record,
             });
         }
         Ok(out)
     }
 
-    /// Make a source from an enabled source plugin, then sync it in the background.
-    pub fn create_source(self: &Arc<Self>, name: &str, plugin: &str, config: &BTreeMap<String, String>) -> Result<SourceRecord, String> {
-        check_id(name)?;
+    /// Add a source to a docket from an enabled source plugin, then sync it in the background.
+    pub fn create_source(
+        self: &Arc<Self>,
+        ws: &str,
+        name: &str,
+        plugin: &str,
+        config: &BTreeMap<String, String>,
+    ) -> Result<SourceRecord, String> {
+        check_names(ws, name)?;
         check_id(plugin)?;
-        if self.store.source_dir(name).exists() {
-            return Err(format!("source `{name}` already exists"));
-        }
-        let m = source::load_manifest(&self.store.source_plugin_dir(plugin)).map_err(err)?;
-        if !self.store.is_enabled_of(PluginKind::Source, plugin).map_err(err)? {
-            return Err(format!("source plugin `{plugin}` is not enabled"));
-        }
-        let config = plugin::normalize_config(&m, config)?;
-        let rec = SourceRecord { name: name.into(), plugin: plugin.into(), config, paused: false };
-        let mut taken = false;
-        self.store
-            .update_source(name, |now| {
-                taken = now.is_some();
-                if taken { None } else { Some(rec.clone()) }
-            })
-            .map_err(err)?;
-        if taken {
-            return Err(format!("source `{name}` already exists"));
-        }
+        let rec = docket::add_source(&self.store, ws, name, plugin, config.clone()).map_err(err)?;
         let s = self.clone();
-        let n = name.to_string();
-        std::thread::spawn(move || s.sync_one(&n));
+        let (w, n) = (ws.to_string(), name.to_string());
+        std::thread::spawn(move || s.sync_one(&w, &n));
         Ok(rec)
     }
 
     /// Change some of a source's settings; the whole result is checked against its plugin.
-    pub fn update_source_config(&self, name: &str, set: &BTreeMap<String, String>) -> Result<SourceRecord, String> {
-        check_id(name)?;
-        let mut bad = None;
-        let r = self.store.update_source(name, |now| {
-            let mut r = now?;
-            let mut config = r.config.clone();
-            config.extend(set.clone());
-            let checked = source::load_manifest(&self.store.source_plugin_dir(&r.plugin))
-                .map_err(err)
-                .and_then(|m| plugin::normalize_config(&m, &config));
-            match checked {
-                Ok(c) => {
-                    r.config = c;
-                    Some(r)
-                }
-                Err(e) => {
-                    bad = Some(e);
-                    None
-                }
-            }
-        });
-        if let Some(e) = bad {
-            return Err(e);
-        }
-        r.map_err(err)?.ok_or_else(|| format!("no source `{name}`"))
+    pub fn update_source_config(&self, ws: &str, name: &str, set: &BTreeMap<String, String>) -> Result<SourceRecord, String> {
+        check_names(ws, name)?;
+        docket::update_source_config(&self.store, ws, name, set).map_err(err)
     }
 
-    pub fn set_source_paused(&self, name: &str, paused: bool) -> Result<SourceRecord, String> {
-        check_id(name)?;
-        let r = self.store.update_source(name, |now| {
-            let mut r = now?;
-            r.paused = paused;
-            Some(r)
-        });
-        r.map_err(err)?.ok_or_else(|| format!("no source `{name}`"))
+    pub fn set_source_paused(&self, ws: &str, name: &str, paused: bool) -> Result<SourceRecord, String> {
+        check_names(ws, name)?;
+        docket::set_source_paused(&self.store, ws, name, paused).map_err(err)
     }
 
-    /// Remove a source. Its items stay in the queue.
-    pub fn delete_source(&self, name: &str) -> Result<(), String> {
-        check_id(name)?;
-        if !self.store.delete_source(name).map_err(err)? {
-            return Err(format!("no source `{name}`"));
-        }
-        self.status.lock().unwrap().remove(name);
+    /// Take a source out of its docket. Its items stay in the docket.
+    pub fn delete_source(&self, ws: &str, name: &str) -> Result<(), String> {
+        check_names(ws, name)?;
+        docket::remove_source(&self.store, ws, name).map_err(err)?;
+        self.status.lock().unwrap().remove(&source_key(ws, name));
         Ok(())
     }
 
@@ -376,7 +343,7 @@ impl Inner {
     }
 
     /// Check and record a plugin instance, then run its (slow) `add` in the background. Progress
-    /// shows up in `workspace.json` and the `workspaces-changed` event.
+    /// shows up in `docket.json` and the `dockets-changed` event.
     pub fn add_workspace_plugin(
         self: &Arc<Self>,
         ws: &str,
@@ -385,10 +352,10 @@ impl Inner {
         config: BTreeMap<String, String>,
     ) -> Result<(), String> {
         check_names(ws, name)?;
-        workspace::begin_add(&self.store, ws, name, plugin, config).map_err(err)?;
+        docket::begin_add(&self.store, ws, name, plugin, config).map_err(err)?;
         let (s, ws, name) = (self.clone(), ws.to_string(), name.to_string());
         std::thread::spawn(move || {
-            let _ = workspace::add(&s.store, &ws, &name);
+            let _ = docket::add(&s.store, &ws, &name);
         });
         Ok(())
     }
@@ -407,7 +374,7 @@ pub struct DocTab {
     pub content: String,
 }
 
-/// `doc.md` first, then `notes/*.md` by name. Notes come from the item's folder in its workspace
+/// `doc.md` first, then `notes/*.md` by name. Notes come from the item's folder in its docket
 /// once it has one.
 #[tauri::command]
 pub fn read_docs(state: State<AppState>, slug: String) -> Result<Vec<DocTab>, String> {
@@ -477,18 +444,16 @@ pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), Strin
 // ---- Sessions and terminals ----------------------------------------------
 
 #[tauri::command]
-pub async fn open_item(state: State<'_, AppState>, slug: String, workspace: Option<String>) -> Result<Session, String> {
+pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        session::open_item(&s.store, &s.tools, &s.herdr(), &slug, workspace.as_deref()).map_err(err)
-    })
+    tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools, &s.herdr(), &slug).map_err(err))
         .await
         .map_err(err)?
 }
 
-/// End the item's Claude session, release its workspace directories and unbind it. Returns the
-/// plugins' release failures; then the item stays bound unless `force`.
+/// End the item's Claude session and release its workspace plugins' directories; it stays in its docket.
+/// Returns the plugins' release failures; then the directories stay on record unless `force`.
 #[tauri::command]
 pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {
     check_slug(&slug)?;
@@ -512,9 +477,9 @@ pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<b
     .map_err(err)
 }
 
-/// The item's data folder in its workspace once it has one, else Docket's item folder.
+/// The item's data folder in its docket once it has one, else Docket's item folder.
 fn item_cwd(store: &Store, slug: &str) -> std::path::PathBuf {
-    match store.read_item(slug).ok().flatten().and_then(|i| i.workspace) {
+    match store.read_item(slug).ok().flatten().and_then(|i| i.docket) {
         Some(b) if b.cwd.is_dir() => b.cwd,
         _ => store.item_dir(slug),
     }
@@ -527,14 +492,14 @@ pub struct Root {
     pub path: std::path::PathBuf,
 }
 
-/// What Claude can see for an item: its data folder, then each directory its workspace's plugins
-/// prepared, labelled by their path inside the workspace (e.g. `code/worktrees/<slug>`).
+/// What Claude can see for an item: its data folder, then each directory its docket's workspace
+/// plugins prepared, labelled by their path inside the docket (e.g. `code/worktrees/<slug>`).
 pub fn item_roots_of(store: &Store, slug: &str) -> Result<Vec<Root>, String> {
     check_slug(slug)?;
     let item = store.read_item(slug).map_err(err)?.ok_or("no such item")?;
     let mut roots = vec![Root { label: "Item".into(), path: item_cwd(store, slug) }];
-    if let Some(b) = item.workspace {
-        let ws = store.workspace_dir(&b.name).canonicalize().unwrap_or_else(|_| store.workspace_dir(&b.name));
+    if let Some(b) = item.docket {
+        let ws = store.docket_dir(&b.name).canonicalize().unwrap_or_else(|_| store.docket_dir(&b.name));
         for d in b.dirs.into_iter().filter(|d| d.is_dir()) {
             let label = d.strip_prefix(&ws).map(|r| r.display().to_string()).unwrap_or_else(|_| d.display().to_string());
             roots.push(Root { label, path: d });
@@ -560,21 +525,18 @@ pub fn item_roots(app: AppHandle, state: State<AppState>, slug: String) -> Resul
 pub enum TermKind {
     /// Attach to the item's Claude agent.
     Chat { slug: String },
-    /// A plain login shell in the item's workspace directory or folder.
+    /// A plain login shell in the item's folder in its docket.
     Shell { slug: String },
     /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
-    /// A plain login shell in the Docket folder: the home context, when no item is selected.
+    /// A plain login shell in the Docket folder: the all-dockets view, when no item is selected.
     Home,
     /// A plain login shell in the Docket folder, which holds the plugin folders (the Settings page).
     #[serde(rename = "settings-shell")]
     SettingsShell,
-    /// A plain login shell in a workspace's folder.
-    #[serde(rename = "workspace-shell")]
-    WorkspaceShell { name: String },
-    /// A plain login shell in a source's folder.
-    #[serde(rename = "source-shell")]
-    SourceShell { name: String },
+    /// A plain login shell in a docket's folder.
+    #[serde(rename = "docket-shell")]
+    DocketShell { name: String },
 }
 
 /// `$SHELL -l` in `cwd`.
@@ -598,7 +560,7 @@ pub fn pty_spawn(
     if let TermKind::Chat { slug } | TermKind::Shell { slug } = &term {
         check_slug(slug)?;
     }
-    if let TermKind::WorkspaceShell { name } | TermKind::SourceShell { name } = &term {
+    if let TermKind::DocketShell { name } = &term {
         if !crate::plugin::valid_id(name) {
             return Err(format!("invalid name `{name}`"));
         }
@@ -629,8 +591,7 @@ pub fn pty_spawn(
         }
         TermKind::Home => login_shell(&st.store.root),
         TermKind::SettingsShell => login_shell(&st.store.root),
-        TermKind::WorkspaceShell { name } => login_shell(&st.store.workspace_dir(name)),
-        TermKind::SourceShell { name } => login_shell(&st.store.source_dir(name)),
+        TermKind::DocketShell { name } => login_shell(&st.store.docket_dir(name)),
         TermKind::Shell { slug } => {
             let mut c = login_shell(&item_cwd(&st.store, slug));
             c.env("DOCKET_ITEM", st.store.item_dir(slug));
@@ -747,9 +708,9 @@ pub fn enable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Re
         // Sources waiting on this plugin can run now.
         let s = state.0.clone();
         std::thread::spawn(move || {
-            for r in s.store.list_sources().unwrap_or_default() {
+            for (ws, r) in s.store.list_sources().unwrap_or_default() {
                 if r.plugin == id && !r.paused {
-                    s.sync_one(&r.name);
+                    s.sync_one(&ws, &r.name);
                 }
             }
         });
@@ -768,6 +729,8 @@ pub fn disable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> R
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceInfo {
+    /// The docket this source fills.
+    pub docket: String,
     #[serde(flatten)]
     pub record: SourceRecord,
     /// The plugin is installed, valid and enabled.
@@ -781,75 +744,99 @@ pub fn list_sources(state: State<AppState>) -> Result<Vec<SourceInfo>, String> {
     state.0.source_infos()
 }
 
-/// Make a source from an enabled source plugin, then sync it in the background.
+/// Add a source to a docket from an enabled source plugin, then sync it in the background.
 #[tauri::command]
-pub fn create_source(state: State<AppState>, name: String, plugin: String, config: BTreeMap<String, String>) -> Result<(), String> {
-    state.0.create_source(&name, &plugin, &config).map(|_| ())
+pub fn create_source(
+    state: State<AppState>,
+    docket: String,
+    name: String,
+    plugin: String,
+    config: BTreeMap<String, String>,
+) -> Result<(), String> {
+    state.0.create_source(&docket, &name, &plugin, &config).map(|_| ())
 }
 
 #[tauri::command]
-pub fn set_source_paused(state: State<AppState>, name: String, paused: bool) -> Result<(), String> {
-    state.0.set_source_paused(&name, paused).map(|_| ())
+pub fn set_source_paused(state: State<AppState>, docket: String, name: String, paused: bool) -> Result<(), String> {
+    state.0.set_source_paused(&docket, &name, paused).map(|_| ())
 }
 
-/// Remove a source. Its items stay in the queue.
+/// Remove a source from its docket. Its items stay in the docket.
 #[tauri::command]
-pub fn delete_source(state: State<AppState>, name: String) -> Result<(), String> {
-    state.0.delete_source(&name)
+pub fn delete_source(state: State<AppState>, docket: String, name: String) -> Result<(), String> {
+    state.0.delete_source(&docket, &name)
 }
 
 #[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn sync_now(state: State<'_, AppState>, docket: String, name: String) -> Result<(), String> {
+    check_names(&docket, &name)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || s.sync_one(&id)).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || s.sync_one(&docket, &name)).await.map_err(err)
 }
 
 // ---- Workspaces -----------------------------------------------------------
 
 #[tauri::command]
-pub fn list_workspaces(state: State<AppState>) -> Result<Vec<WorkspaceRecord>, String> {
-    state.0.store.list_workspaces().map_err(err)
+pub fn list_dockets(state: State<AppState>) -> Result<Vec<DocketRecord>, String> {
+    state.0.store.list_dockets().map_err(err)
 }
 
-/// Make an empty workspace.
+/// Make an empty docket.
 #[tauri::command]
-pub fn create_workspace(state: State<AppState>, name: String) -> Result<(), String> {
-    workspace::create(&state.0.store, &name).map(|_| ()).map_err(err)
+pub fn create_docket(state: State<AppState>, name: String) -> Result<(), String> {
+    docket::create(&state.0.store, &name).map(|_| ()).map_err(err)
+}
+
+/// Delete a docket with its items, sources, clones and worktrees, and end its Claude session.
+/// Refused while any of its items has a Claude session.
+#[tauri::command]
+pub async fn delete_docket(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    check_id(&name)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        docket::delete(&s.store, &name).map_err(err)?;
+        s.status.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{name}/")));
+        // Its folder is gone; the session that worked in it goes too.
+        let _ = crate::docket_session::close(&s.store, &s.herdr(), &name);
+        Ok(())
+    })
+    .await
+    .map_err(err)?
 }
 
 fn check_names(ws: &str, name: &str) -> Result<(), String> {
-    if workspace::valid_name(ws) && workspace::valid_name(name) { Ok(()) } else { Err("invalid name".into()) }
+    if docket::valid_name(ws) && docket::valid_name(name) { Ok(()) } else { Err("invalid name".into()) }
 }
 
 /// Check and record a plugin instance, then run its (slow) `add` in the background.
 #[tauri::command]
 pub fn add_workspace_plugin(
     state: State<AppState>,
-    workspace: String,
+    docket: String,
     name: String,
     plugin: String,
     config: BTreeMap<String, String>,
 ) -> Result<(), String> {
-    state.0.add_workspace_plugin(&workspace, &name, &plugin, config)
+    state.0.add_workspace_plugin(&docket, &name, &plugin, config)
 }
 
 /// Run `add` again for a plugin instance whose last attempt failed.
 #[tauri::command]
-pub fn retry_workspace_plugin(state: State<AppState>, workspace: String, name: String) -> Result<(), String> {
-    check_names(&workspace, &name)?;
+pub fn retry_workspace_plugin(state: State<AppState>, docket: String, name: String) -> Result<(), String> {
+    check_names(&docket, &name)?;
     let s = state.0.clone();
-    workspace::begin_retry(&s.store, &workspace, &name).map_err(err)?;
+    docket::begin_retry(&s.store, &docket, &name).map_err(err)?;
     std::thread::spawn(move || {
-        let _ = workspace::add(&s.store, &workspace, &name);
+        let _ = docket::add(&s.store, &docket, &name);
     });
     Ok(())
 }
 
-/// Take a plugin out of a workspace and delete its folder (clones, worktrees and all).
+/// Take a workspace plugin out of a docket and delete its folder (clones, worktrees and all).
 #[tauri::command]
-pub fn remove_workspace_plugin(state: State<AppState>, workspace: String, name: String) -> Result<(), String> {
-    check_names(&workspace, &name)?;
-    workspace::remove_plugin(&state.0.store, &workspace, &name).map_err(err)
+pub fn remove_workspace_plugin(state: State<AppState>, docket: String, name: String) -> Result<(), String> {
+    check_names(&docket, &name)?;
+    docket::remove_plugin(&state.0.store, &docket, &name).map_err(err)
 }
 
 /// The Settings Claude session (plugin writing). Starts it, or reuses the live one.
@@ -861,11 +848,11 @@ pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String,
         .map_err(err)?
 }
 
-/// The Docket Claude session (the home context). Starts it, or reuses the live one.
+/// Docket `name`'s Claude session. Starts it, or reuses the live one.
 #[tauri::command]
-pub async fn open_docket_session(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn open_docket_session(state: State<'_, AppState>, name: String) -> Result<String, String> {
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::docket_session::open_locked(&s.store, &s.herdr()))
+    tauri::async_runtime::spawn_blocking(move || crate::docket_session::open_locked(&s.store, &s.herdr(), &name))
         .await
         .map_err(err)?
 }
@@ -885,18 +872,20 @@ mod tests {
         let store = crate::store::Store::new(t.path());
         store.init().unwrap();
         super::install_bundled(&store).unwrap();
-        store
-            .write_source(&crate::store::SourceRecord {
+        crate::docket::create(&store, "live").unwrap();
+        let sources = crate::store::SourcesFile {
+            sources: vec![crate::store::SourceRecord {
                 name: "gh".into(),
                 plugin: "github".into(),
                 config: [("repo".to_string(), repo), ("events".to_string(), "pr-all,issue-all".to_string())].into(),
                 paused: false,
-            })
-            .unwrap();
-        assert!(crate::sync::sync(&store, "gh").is_err(), "bundled plugin must start disabled");
+            }],
+        };
+        store.write_sources("live", &sources).unwrap();
+        assert!(crate::sync::sync(&store, "live", "gh").is_err(), "bundled plugin must start disabled");
         store.enable(crate::store::PluginKind::Source, "github").unwrap();
         assert!(store.workspace_plugin_dir("git").join("plugin.json").exists());
-        let r = crate::sync::sync(&store, "gh").unwrap();
+        let r = crate::sync::sync(&store, "live", "gh").unwrap();
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let items = store.list_items().unwrap();
         assert_eq!(items.len(), r.added);
@@ -904,7 +893,7 @@ mod tests {
         let doc = std::fs::read_to_string(store.item_dir(&first.slug).join("doc.md")).unwrap();
         assert!(doc.starts_with("# "));
         eprintln!("synced {} items; newest: {} ({} bytes of doc)", r.added, first.title, doc.len());
-        let again = crate::sync::sync(&store, "gh").unwrap();
+        let again = crate::sync::sync(&store, "live", "gh").unwrap();
         assert_eq!((again.added, again.updated), (0, 0));
     }
 
@@ -912,15 +901,15 @@ mod tests {
     fn explorer_roots_are_what_claude_sees() {
         let t = tempfile::tempdir().unwrap();
         let store = crate::store::Store::new(t.path());
-        crate::workspace::tests::ready_workspace(&store, "docket");
-        let mut item = crate::workspace::tests::sample_item("manual-0123456789ab");
+        crate::docket::tests::ready_docket(&store, "docket");
+        let mut item = crate::docket::tests::sample_item("manual-0123456789ab");
         store.write_item(&item).unwrap();
         // Unbound: Docket's item folder only.
         let roots = super::item_roots_of(&store, &item.slug).unwrap();
         assert_eq!(roots, vec![super::Root { label: "Item".into(), path: store.item_dir(&item.slug) }]);
-        // Bound: the data folder, then each plugin directory labelled by its place in the workspace.
-        let a = crate::workspace::attach(&store, "docket", &item).unwrap();
-        item.workspace = Some(crate::store::WorkspaceBinding { name: "docket".into(), cwd: a.cwd.clone(), dirs: a.dirs() });
+        // Bound: the data folder, then each plugin directory labelled by its place in the docket.
+        let a = crate::docket::attach(&store, "docket", &item).unwrap();
+        item.docket = Some(crate::store::DocketBinding { name: "docket".into(), cwd: a.cwd.clone(), dirs: a.dirs() });
         store.write_item(&item).unwrap();
         let roots = super::item_roots_of(&store, &item.slug).unwrap();
         assert_eq!(roots[0].path, a.cwd);

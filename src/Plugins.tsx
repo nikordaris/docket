@@ -103,7 +103,7 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source" / "New workspace": pick an enabled plugin, name it, fill in its settings. */
+/** "New source" / "Add a workspace plugin": pick an enabled plugin, name it, fill in its settings. */
 export function NewFromPlugin(props: {
   title: string;
   plugins: PluginInfo[];
