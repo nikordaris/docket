@@ -44,18 +44,20 @@ the Herdr session (default: Herdr's default session). `npm run tauri dev` runs w
 
 - `src-tauri/src/` — `store` (files under `~/.docket`), `plugin` (manifests and settings shared by both plugin
   kinds), `source` + `sync` (source plugin API v1), `workspace` (workspace plugin API v1), `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH),
+  `toolconfig` (tool paths from `settings.json` and the setup check),
   `app` (Tauri commands).
 - `src-tauri/src/settings_session.rs` — the Settings Claude session (see below).
 - `src-tauri/src/mcp.rs` — Docket's MCP server, how Claude sessions change the docket (see below).
 - `src/` — `Queue` (every docket as a foldable group of its items), `Viewer`, `Term` (xterm.js, used for chat
-  and shell), `Sources` / `Workspaces` / `Dockets` / `Home` (their pages in the main area), `Settings`, `Plugins` + `PluginReview`
+  and shell), `Sources` / `Workspaces` / `Dockets` / `Home` (their pages in the main area), `Settings`, `Setup` (Settings → Tools
+  and the setup banner), `Plugins` + `PluginReview`
   (shared plugin list, review and settings form).
 - `source-plugins/` — the bundled GitHub plugin and the source plugin contract (`README.md`); copied to
   `~/.docket/source-plugins/` on start.
 - `workspace-plugins/` — the bundled git plugin and the workspace plugin contract (`README.md`); copied to
   `~/.docket/workspace-plugins/` on start.
 
-The top of `~/.docket` holds what's yours: `dockets/`, `items/` and the two plugin folders.
+The top of `~/.docket` holds what's yours: `dockets/`, `items/`, the two plugin folders and `settings.json`.
 Docket's own files go in `~/.docket/.internal/`: the hook scripts item sessions run (`bin/`, rewritten when a
 session opens), the Settings and Docket sessions' folders and Claude settings (`sessions/`), and the plugin enable
 records (`enabled-*.json`, changed only by enabling a plugin in Settings). Older versions kept these at the top;
@@ -117,12 +119,32 @@ through Tauri's fs plugin, which only reaches folders of items you've opened.
 
 ## Settings
 
-Settings holds global things: the source and workspace plugins (review and enable them here) and a Claude
+Settings holds global things: the tools Docket runs (below), the source and workspace plugins (review and enable them here) and a Claude
 session that writes and edits plugins. The session starts when you open Settings and stays attached; it runs in
 `~/.docket/.internal/sessions/settings/` with the two plugin folders as its working directories, and its Claude
 settings (`.internal/sessions/settings.json`, outside its folder) keep it away from items, dockets (and the sources in
 them) and the enabled records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
 session's instructions or settings, Docket restarts it the next time you open Settings.
+
+### Tools
+
+Settings → Tools checks each program Docket needs (`herdr`, `claude`, `git`, `python3`, and `gh` for the GitHub
+plugin): where it was found, its version, and whether `gh` is logged in. A banner across the app says when a
+required one is missing. Docket looks for them on your login shell's PATH. Like an IDE's "path to git", you can
+point a tool at a specific program, and add folders to search first, in `~/.docket/settings.json` (Settings
+edits it; so can you, and Docket picks up the change):
+
+```json
+{
+  "tools": { "gh": "~/bin/gh-work", "python3": "/opt/homebrew/bin/python3.13" },
+  "extraPath": ["~/.local/bin"]
+}
+```
+
+A tool's path is linked into `~/.docket/.internal/tools/`, which goes first on the PATH Docket and its plugins run
+with. Running sessions keep what they started with. `claude` can't be set there: Herdr starts it by typing `claude`
+in the pane's shell, whose startup files set PATH, so your shell config decides which one runs. The same goes for
+the `gh` and `git` Claude itself runs in a session.
 
 ## Claude sessions change the docket through MCP
 
@@ -147,7 +169,8 @@ the shim.
 
 ## First run
 
-1. Settings → Review & enable the GitHub plugin and Git repository.
+1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
+   enable the GitHub plugin and Git repository.
 2. `+` at the top of the queue → a name (e.g. `docket`). On its page, Add workspace: Git repository, named e.g.
    `code`, repository `owner/docket`. Docket clones it into `~/.docket/dockets/docket/code/repo`. A docket with no
    workspaces is fine for items that aren't code: each item still gets its own folder of local files.

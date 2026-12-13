@@ -175,6 +175,13 @@ export const handlers = {
   },
   openSettingsSession: () => "dk-settings",
   openDocketSession: ({ name }) => `dk-docket-${name}`,
+  checkSetup: (_a, s) => structuredClone(s.tools),
+  getToolSettings: (_a, s) => structuredClone(s.toolSettings),
+  saveToolSettings: ({ settings }, s) => {
+    s.toolSettings = structuredClone(settings);
+    for (const t of s.tools) t.configured = settings.tools[t.name] ?? null;
+    return structuredClone(s.tools);
+  },
 } satisfies Handlers;
 
 // ---- Tauri plugin commands the UI uses ----

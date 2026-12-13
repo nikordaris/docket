@@ -43,7 +43,8 @@ pub struct SourceStatus {
 
 pub struct Inner {
     pub store: Store,
-    pub tools: Tools,
+    /// Replaced when the tool settings change.
+    tools: std::sync::RwLock<Tools>,
     pub ptys: Ptys,
     pub status: Mutex<HashMap<String, SourceStatus>>,
     last_run: Mutex<HashMap<String, Instant>>,
@@ -76,7 +77,7 @@ impl Inner {
     pub fn new(store: Store, tools: Tools) -> Self {
         Inner {
             store,
-            tools,
+            tools: std::sync::RwLock::new(tools),
             ptys: Ptys::default(),
             status: Mutex::new(HashMap::new()),
             last_run: Mutex::new(HashMap::new()),
@@ -84,8 +85,21 @@ impl Inner {
         }
     }
 
+    /// The programs Docket runs, on the PATH the tool settings make.
+    pub fn tools(&self) -> Tools {
+        self.tools.read().unwrap().clone()
+    }
+
+    /// Apply `settings.json` (after it changes) to every program started from now on. Running
+    /// sessions keep the tools they started with.
+    pub fn reload_tools(&self) -> Result<(), String> {
+        let r = crate::toolconfig::apply(&self.store);
+        *self.tools.write().unwrap() = Tools::login();
+        r
+    }
+
     fn herdr(&self) -> HerdrCli {
-        HerdrCli { tools: self.tools.clone(), session: session::session_from_env() }
+        HerdrCli { tools: self.tools(), session: session::session_from_env() }
     }
 
     fn sync_one(&self, ws: &str, name: &str) {
@@ -155,6 +169,9 @@ pub fn new_state() -> AppState {
     let store = Store::new(Store::default_root());
     store.init().expect("create ~/.docket");
     let _ = install_bundled(&store);
+    if let Err(e) = crate::toolconfig::apply(&store) {
+        eprintln!("docket: tool settings: {e}");
+    }
     AppState(Arc::new(Inner::new(store, Tools::login())))
 }
 
@@ -177,11 +194,13 @@ pub fn start_background(app: &AppHandle, state: AppState) {
     use notify::{RecursiveMode, Watcher};
     let h = app.clone();
     let root = state.0.store.root.clone();
+    let inner = state.0.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         let mut items = false;
         let mut sources = false;
         let mut dockets = false;
+        let mut setup = false;
         for p in &ev.paths {
             if let Ok(rel) = p.strip_prefix(&root) {
                 let mut comps = rel.components().map(|c| c.as_os_str().to_str().unwrap_or(""));
@@ -189,6 +208,8 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                     Some("items") => items = true,
                     Some("source-plugins") => sources = true,
                     Some("workspace-plugins") => dockets = true,
+                    // Tool paths, saved in Settings or edited by hand.
+                    Some(crate::toolconfig::SETTINGS_FILE) => setup = true,
                     // Plugin enable records.
                     Some(crate::store::INTERNAL) => match comps.next() {
                         Some("enabled-source-plugins.json") => sources = true,
@@ -215,6 +236,12 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         }
         if dockets {
             let _ = h.emit("dockets-changed", ());
+        }
+        if setup {
+            if let Err(e) = inner.reload_tools() {
+                eprintln!("docket: tool settings: {e}");
+            }
+            let _ = h.emit("setup-changed", ());
         }
     })
     .expect("file watcher");
@@ -460,7 +487,7 @@ pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), Strin
 pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools, &s.herdr(), &slug).map_err(err))
+    tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err))
         .await
         .map_err(err)?
 }
@@ -593,7 +620,7 @@ pub fn pty_spawn(
         }
     }
     let st = &state.0;
-    let herdr = st.tools.which("herdr").unwrap_or_else(|| "herdr".into());
+    let herdr = st.tools().which("herdr").unwrap_or_else(|| "herdr".into());
     let herdr_cmd = || {
         let mut c = CommandBuilder::new(&herdr);
         if let Some(s) = session::session_from_env() {
@@ -625,7 +652,7 @@ pub fn pty_spawn(
             c
         }
     };
-    cmd.env("PATH", &st.tools.path);
+    cmd.env("PATH", st.tools().path);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     let id_cell = Arc::new(Mutex::new(0u32));
@@ -917,6 +944,35 @@ pub async fn open_docket_session(state: State<'_, AppState>, name: String) -> Re
     tauri::async_runtime::spawn_blocking(move || crate::docket_session::open_locked(&s.store, &s.herdr(), &name))
         .await
         .map_err(err)?
+}
+
+/// Each tool Docket needs: where it was found, its version, and what's wrong, if anything.
+#[tauri::command]
+pub async fn check_setup(state: State<'_, AppState>) -> Result<Vec<crate::toolconfig::ToolCheck>, String> {
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::toolconfig::check(&s.store, &s.tools())).await.map_err(err)
+}
+
+/// The tool paths and extra PATH folders from `settings.json`.
+#[tauri::command]
+pub fn get_tool_settings(state: State<AppState>) -> Result<crate::toolconfig::ToolSettings, String> {
+    crate::toolconfig::read(&state.0.store).map(crate::toolconfig::normalize)
+}
+
+/// Save tool paths and extra PATH folders, apply them, and check every tool again.
+#[tauri::command]
+pub async fn save_tool_settings(
+    state: State<'_, AppState>,
+    settings: crate::toolconfig::ToolSettings,
+) -> Result<Vec<crate::toolconfig::ToolCheck>, String> {
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::toolconfig::write(&s.store, &settings)?;
+        s.reload_tools()?;
+        Ok(crate::toolconfig::check(&s.store, &s.tools()))
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]

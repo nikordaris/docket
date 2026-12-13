@@ -1,10 +1,12 @@
 //! An app opened from Finder gets a short PATH (`/usr/bin:/bin:...`). Ask the user's login shell
 //! for the real one so `gh`, `herdr`, `claude` and `python3` are found.
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-static PATH: OnceLock<String> = OnceLock::new();
+static LOGIN: OnceLock<String> = OnceLock::new();
+/// The login PATH with the user's tool settings applied (see `toolconfig`); `None` until applied.
+static EFFECTIVE: RwLock<Option<String>> = RwLock::new(None);
 
 const MARK: &str = "__DOCKET_PATH__";
 
@@ -46,20 +48,17 @@ fn compute() -> String {
     p
 }
 
-/// The PATH every child process gets. Computed once.
-pub fn path() -> &'static str {
-    PATH.get_or_init(compute)
+/// The login shell's PATH, with Homebrew's folders. Computed once.
+pub fn login_path() -> &'static str {
+    LOGIN.get_or_init(compute)
 }
 
-/// Find a program on [`path`].
-pub fn which(prog: &str) -> Option<std::path::PathBuf> {
-    path().split(':').map(|d| std::path::Path::new(d).join(prog)).find(|p| p.is_file())
+/// Replace the PATH child processes get (the login PATH plus the user's tool settings).
+pub fn set_path(p: String) {
+    *EFFECTIVE.write().unwrap() = Some(p);
 }
 
-/// A `Command` for a tool, resolved on the login-shell PATH and given that PATH.
-pub fn command(prog: &str) -> Command {
-    let exe = which(prog).unwrap_or_else(|| prog.into());
-    let mut c = Command::new(exe);
-    c.env("PATH", path());
-    c
+/// The PATH every child process gets.
+pub fn path() -> String {
+    EFFECTIVE.read().unwrap().clone().unwrap_or_else(|| login_path().to_string())
 }

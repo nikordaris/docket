@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type PluginInfo } from "./lib/api";
 import { PluginsTable } from "./Plugins";
+import { ToolsSection } from "./Setup";
 import { Term } from "./Term";
 
 export type SettingsSession =
@@ -11,7 +12,7 @@ export type SettingsSession =
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-/** Global settings page: the source and workspace plugins. */
+/** Global settings page: the tools Docket runs, and the source and workspace plugins. */
 export function SettingsPage() {
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
@@ -31,6 +32,8 @@ export function SettingsPage() {
     <div className="page">
       <h2>Settings</h2>
       {error && <p className="error">{error}</p>}
+      <h3>Tools</h3>
+      <ToolsSection />
       <h3>Source plugins</h3>
       <p className="muted">Source plugins know how to read a service, such as GitHub. Sources made from them put work items in the queue.</p>
       <PluginsTable

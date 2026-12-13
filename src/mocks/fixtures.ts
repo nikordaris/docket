@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { ConfigField, DocTab, Docket, Item, PluginInfo, PluginKind, SourceInfo, Status } from "../lib/api";
+import type { ConfigField, DocTab, Docket, Item, PluginInfo, PluginKind, SourceInfo, Status, ToolCheck, ToolSettings } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 import gitManifest from "../../workspace-plugins/git/plugin.json";
@@ -22,7 +22,32 @@ export interface State {
   files: Record<string, string>;
   /** What `plugin:dialog|ask` answers (the native confirm dialog). */
   ask: boolean;
+  /** What Settings → Tools shows (the app runs each tool to find this). */
+  tools: ToolCheck[];
+  toolSettings: ToolSettings;
 }
+
+const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
+  name,
+  purpose,
+  required: true,
+  configurable: true,
+  configured: null,
+  path,
+  version,
+  problem: null,
+  install,
+  ...o,
+});
+
+/** Every tool found and working, as on a set-up Mac. */
+export const readyTools = (): ToolCheck[] => [
+  tool("herdr", "Runs the Claude sessions, so they outlive the app", "/opt/homebrew/Cellar/herdr/0.9.5/bin/herdr", "herdr 0.9.5", "brew install herdr"),
+  tool("claude", "Claude Code, started in each session", "/Users/demo/.local/share/claude/versions/2.1.332", "2.1.332 (Claude Code)", "Install Claude Code: https://claude.com/claude-code", { configurable: false }),
+  tool("git", "Clones and worktrees for the Git repository plugin", "/usr/bin/git", "git version 2.50.1 (Apple Git-155)", "xcode-select --install"),
+  tool("python3", "Runs the bundled plugins and session hooks", "/usr/bin/python3", "Python 3.9.6", "xcode-select --install"),
+  tool("gh", "Reads GitHub for the GitHub plugin", "/opt/homebrew/Cellar/gh/2.106.1/bin/gh", "gh version 2.106.1 (2026-12-03)", "brew install gh && gh auth login", { required: false }),
+];
 
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
@@ -155,6 +180,8 @@ export function defaultState(): State {
     selections: {},
     files,
     ask: true,
+    tools: readyTools(),
+    toolSettings: { tools: {}, extraPath: [] },
   };
 }
 
