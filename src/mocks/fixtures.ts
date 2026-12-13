@@ -168,7 +168,13 @@ export function defaultState(): State {
       planLockedAt: null,
       plan: RATE_LIMIT_PLAN,
       artifact: null,
-      docs: { "plan.md": { seen: RATE_LIMIT_PLAN, authors: [] } },
+      // Claude added the API-key line since you looked; the middleware line is yours.
+      docs: {
+        "plan.md": {
+          seen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
+          authors: RATE_LIMIT_PLAN.split("\n").map((l) => (l.startsWith("- **Use middleware") ? "you" : "claude")),
+        },
+      },
       threads: [RATE_LIMIT_THREAD],
     },
   };
@@ -326,6 +332,8 @@ const CHECKOUT_THREADS: Thread[] = [
   },
 ];
 
+const RATE_LIMIT_KEYS = "- **An API key raises it to 600 a minute.** Partners call search from their servers.\n";
+
 const RATE_LIMIT_PLAN = `# Plan: rate-limit the public search endpoint
 
 ## Approach
@@ -334,7 +342,7 @@ A token bucket per client IP in front of \`GET /search\`, in the existing middle
 ## Decisions
 - **Use middleware, not the route handler.** Every public route can reuse it later.
 - **60 requests a minute, burst of 20.** Matches what the web app sends while typing.
-
+${RATE_LIMIT_KEYS}
 ## Files
 - \`src/middleware/rateLimit.ts\` (new)
 - \`src/routes/search.ts\`: add the middleware
