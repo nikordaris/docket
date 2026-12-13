@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SETTINGS_FILE: &str = "settings.json";
 
@@ -247,6 +249,72 @@ pub struct ToolCheck {
     pub install: String,
     /// The program has been run. `false` from [`locate`]: found on disk, version and login still to come.
     pub checked: bool,
+    /// When this result was found (seconds since 1970): the oldest of its parts, so a cached `gh` login
+    /// shows how old it is. `None` until checked.
+    pub checked_at: Option<u64>,
+}
+
+/// How long a `gh auth status` result is trusted. A login can expire without any file changing.
+pub const AUTH_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// What identifies a program on disk. `--version` can't change unless this does.
+#[derive(Debug, Clone, PartialEq)]
+struct Stamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(exe: &Path) -> Option<Stamp> {
+        let path = std::fs::canonicalize(exe).ok()?;
+        let m = std::fs::metadata(&path).ok()?;
+        Some(Stamp { path, len: m.len(), modified: m.modified().ok() })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Found {
+    stamp: Stamp,
+    at: SystemTime,
+    version: Option<String>,
+    problem: Option<String>,
+}
+
+/// Results kept between checks, per tool, for the app's lifetime. `--version` is reused while the
+/// program file is unchanged; the GitHub login for [`AUTH_TTL`].
+#[derive(Default)]
+pub struct CheckCache {
+    versions: Mutex<HashMap<String, Found>>,
+    logins: Mutex<HashMap<String, Found>>,
+}
+
+impl CheckCache {
+    fn fresh(map: &Mutex<HashMap<String, Found>>, name: &str, stamp: &Stamp, ttl: Option<Duration>) -> Option<Found> {
+        let f = map.lock().unwrap().get(name).cloned()?;
+        let young = ttl.is_none_or(|ttl| f.at.elapsed().is_ok_and(|d| d < ttl));
+        (f.stamp == *stamp && young).then_some(f)
+    }
+
+    /// The whole result for `c`, if every part of it is still good.
+    fn cached(&self, mut c: ToolCheck, stamp: &Stamp) -> Option<ToolCheck> {
+        let v = Self::fresh(&self.versions, &c.name, stamp, None)?;
+        let mut at = v.at;
+        c.version = v.version;
+        c.problem = v.problem;
+        if c.problem.is_none() && c.name == "gh" {
+            let l = Self::fresh(&self.logins, &c.name, stamp, Some(AUTH_TTL))?;
+            at = at.min(l.at);
+            c.problem = l.problem;
+        }
+        c.checked = true;
+        c.checked_at = Some(secs(at));
+        Some(c)
+    }
+}
+
+fn secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -297,6 +365,7 @@ fn locate_one(t: &ToolSpec, settings: &ToolSettings, settings_error: Option<&str
         problem: settings_error.map(|e| format!("Can't read settings: {e}")),
         install: t.install.into(),
         checked: true,
+        checked_at: Some(secs(SystemTime::now())),
     };
     let exe = match &configured {
         Some(p) => {
@@ -316,31 +385,57 @@ fn locate_one(t: &ToolSpec, settings: &ToolSettings, settings_error: Option<&str
     // Show where a shim link leads rather than the link itself.
     c.path = Some(std::fs::canonicalize(&exe).unwrap_or(exe.clone()).display().to_string());
     c.checked = false;
+    c.checked_at = None;
     (c, Some(exe))
 }
 
 /// Run the located program: its version and, for `gh`, the GitHub login (a network call, so
-/// usually the slowest).
-fn probe(mut c: ToolCheck, exe: &Path, tools: &Tools) -> ToolCheck {
+/// usually the slowest). Parts still good in `cache` are reused unless `force`; new results go in it.
+fn probe(mut c: ToolCheck, exe: &Path, tools: &Tools, cache: &CheckCache, force: bool) -> ToolCheck {
+    let stamp = Stamp::of(exe);
+    let unknown = || Stamp { path: exe.into(), len: 0, modified: None };
     c.checked = true;
-    match run(exe, &["--version"], &tools.path) {
-        Ok((true, out, err)) => c.version = first_line(&out).or_else(|| first_line(&err)),
-        Ok((false, out, err)) => {
-            c.problem = Some(format!("`{} --version` failed: {}", c.name, first_line(&err).or_else(|| first_line(&out)).unwrap_or_default()));
-            return c;
+    let now = SystemTime::now();
+    let cached = |map: &Mutex<HashMap<String, Found>>, ttl| match (&stamp, force) {
+        (Some(st), false) => CheckCache::fresh(map, &c.name, st, ttl),
+        _ => None,
+    };
+    let version = cached(&cache.versions, None).unwrap_or_else(|| {
+        let (version, problem) = match run(exe, &["--version"], &tools.path) {
+            Ok((true, out, err)) => (first_line(&out).or_else(|| first_line(&err)), None),
+            Ok((false, out, err)) => {
+                (None, Some(format!("`{} --version` failed: {}", c.name, first_line(&err).or_else(|| first_line(&out)).unwrap_or_default())))
+            }
+            Err(e) => (None, Some(format!("Can't run it: {e}"))),
+        };
+        let f = Found { stamp: stamp.clone().unwrap_or_else(unknown), at: now, version, problem };
+        // A failure isn't kept: the next check tries again.
+        if f.problem.is_none() && stamp.is_some() {
+            cache.versions.lock().unwrap().insert(c.name.clone(), f.clone());
         }
-        Err(e) => {
-            c.problem = Some(format!("Can't run it: {e}"));
-            return c;
-        }
+        f
+    });
+    let mut at = version.at;
+    c.version = version.version;
+    c.problem = version.problem;
+    if c.problem.is_none() && c.name == "gh" {
+        let login = cached(&cache.logins, Some(AUTH_TTL)).unwrap_or_else(|| {
+            let problem = match run(exe, &["auth", "status"], &tools.path) {
+                Ok((true, ..)) => None,
+                Ok((false, ..)) => Some("Not logged in to GitHub: run `gh auth login` in a terminal".into()),
+                Err(e) => Some(format!("Can't check the GitHub login: {e}")),
+            };
+            let f = Found { stamp: stamp.clone().unwrap_or_else(unknown), at: now, version: None, problem };
+            // Logged out is kept too (for the TTL): it's an answer, not a failure to get one.
+            if stamp.is_some() {
+                cache.logins.lock().unwrap().insert(c.name.clone(), f.clone());
+            }
+            f
+        });
+        at = at.min(login.at);
+        c.problem = login.problem;
     }
-    if c.name == "gh" {
-        match run(exe, &["auth", "status"], &tools.path) {
-            Ok((true, ..)) => {}
-            Ok((false, ..)) => c.problem = Some("Not logged in to GitHub: run `gh auth login` in a terminal".into()),
-            Err(e) => c.problem = Some(format!("Can't check the GitHub login: {e}")),
-        }
-    }
+    c.checked_at = Some(secs(at));
     c
 }
 
@@ -352,15 +447,22 @@ fn located(store: &Store, tools: &Tools) -> Vec<(ToolCheck, Option<PathBuf>)> {
     TOOLS.iter().map(|t| locate_one(t, &settings, err.as_deref(), tools)).collect()
 }
 
-/// Every tool as found on disk, without running anything. Rows with `checked: false` still need
-/// [`check_each`].
-pub fn locate(store: &Store, tools: &Tools) -> Vec<ToolCheck> {
-    located(store, tools).into_iter().map(|(c, _)| c).collect()
+/// Every tool as found on disk, without running anything: instant. Rows still good in `cache` come
+/// back complete; the rest have `checked: false` and need [`check_each`].
+pub fn locate(store: &Store, tools: &Tools, cache: &CheckCache) -> Vec<ToolCheck> {
+    located(store, tools)
+        .into_iter()
+        .map(|(c, exe)| match exe.as_deref().and_then(Stamp::of) {
+            Some(st) => cache.cached(c.clone(), &st).unwrap_or(c),
+            None => c,
+        })
+        .collect()
 }
 
 /// Check every tool in parallel with `tools`' PATH (the one the app runs with), handing each result
-/// to `on` as soon as it's done. Returns them all, in [`TOOLS`] order.
-pub fn check_each(store: &Store, tools: &Tools, on: impl Fn(&ToolCheck) + Sync) -> Vec<ToolCheck> {
+/// to `on` as soon as it's done. Reuses what's still good in `cache` unless `force`. Returns them all,
+/// in [`TOOLS`] order.
+pub fn check_each(store: &Store, tools: &Tools, cache: &CheckCache, force: bool, on: impl Fn(&ToolCheck) + Sync) -> Vec<ToolCheck> {
     let on = &on;
     std::thread::scope(|sc| {
         let handles: Vec<_> = located(store, tools)
@@ -368,7 +470,7 @@ pub fn check_each(store: &Store, tools: &Tools, on: impl Fn(&ToolCheck) + Sync) 
             .map(|(c, exe)| {
                 sc.spawn(move || {
                     let c = match exe {
-                        Some(exe) => probe(c, &exe, tools),
+                        Some(exe) => probe(c, &exe, tools, cache, force),
                         None => c,
                     };
                     on(&c);
@@ -380,9 +482,9 @@ pub fn check_each(store: &Store, tools: &Tools, on: impl Fn(&ToolCheck) + Sync) 
     })
 }
 
-/// [`check_each`], all at once.
+/// [`check_each`], all at once and from scratch.
 pub fn check(store: &Store, tools: &Tools) -> Vec<ToolCheck> {
-    check_each(store, tools, |_| {})
+    check_each(store, tools, &CheckCache::default(), true, |_| {})
 }
 
 #[cfg(test)]
@@ -514,7 +616,7 @@ mod tests {
         let ran = t.path().join("ran");
         script(&bin.join("git"), &format!("touch {}; echo git version 2", ran.display()));
         let tools = Tools { path: bin.display().to_string() };
-        let found = locate(&s, &tools);
+        let found = locate(&s, &tools, &CheckCache::default());
         let by = |n: &str| found.iter().find(|c| c.name == n).unwrap().clone();
         assert!(!ran.exists(), "locate must not run programs");
         assert!(!by("git").checked && by("git").path.is_some() && by("git").version.is_none());
@@ -531,12 +633,88 @@ mod tests {
         // The system folders are for `sleep`; tools the fake folder lacks may still turn up there.
         let tools = Tools { path: format!("{}:/usr/bin:/bin", bin.display()) };
         let order = std::sync::Mutex::new(Vec::new());
-        let all = check_each(&s, &tools, |c| order.lock().unwrap().push(c.name.clone()));
+        let all = check_each(&s, &tools, &CheckCache::default(), false, |c| order.lock().unwrap().push(c.name.clone()));
         let order = order.into_inner().unwrap();
         assert_eq!(order.len(), TOOLS.len());
         assert_eq!(order.last().map(String::as_str), Some("gh"), "the slow login check comes last: {order:?}");
         assert!(all.iter().all(|c| c.checked));
         assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["herdr", "claude", "git", "python3", "gh"]);
+    }
+
+    /// A `bin` folder whose `git` and `gh` count their runs in `runs/<tool>-<arg>`.
+    fn counting_tools(t: &tempfile::TempDir) -> (PathBuf, Tools) {
+        let bin = t.path().join("bin");
+        let runs = t.path().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        for name in ["git", "gh"] {
+            script(&bin.join(name), &format!("echo x >> {}/{name}-$1; echo {name} 1.0", runs.display()));
+        }
+        (runs, Tools { path: format!("{}:/usr/bin:/bin", bin.display()) })
+    }
+
+    fn runs(dir: &Path, which: &str) -> usize {
+        std::fs::read_to_string(dir.join(which)).map(|s| s.lines().count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn unchanged_programs_are_not_run_again() {
+        let (t, s) = store();
+        let (counts, tools) = counting_tools(&t);
+        let cache = CheckCache::default();
+        check_each(&s, &tools, &cache, false, |_| {});
+        assert_eq!((runs(&counts, "git---version"), runs(&counts, "gh-auth")), (1, 1));
+
+        // Opening Settings again: everything comes from the cache, complete, without running anything.
+        let found = locate(&s, &tools, &cache);
+        let git = found.iter().find(|c| c.name == "git").unwrap();
+        assert!(git.checked && git.version.as_deref() == Some("git 1.0") && git.checked_at.is_some());
+        check_each(&s, &tools, &cache, false, |_| {});
+        assert_eq!((runs(&counts, "git---version"), runs(&counts, "gh-auth")), (1, 1));
+
+        // Check again: everything runs.
+        check_each(&s, &tools, &cache, true, |_| {});
+        assert_eq!((runs(&counts, "git---version"), runs(&counts, "gh-auth")), (2, 2));
+    }
+
+    #[test]
+    fn a_changed_program_is_run_again() {
+        let (t, s) = store();
+        let (counts, tools) = counting_tools(&t);
+        let cache = CheckCache::default();
+        check_each(&s, &tools, &cache, false, |_| {});
+        // An upgrade rewrites the file (here: a longer one).
+        script(&t.path().join("bin/git"), &format!("echo x >> {}/git-$1; echo git 2.0 upgraded", counts.display()));
+        assert!(!locate(&s, &tools, &cache).iter().find(|c| c.name == "git").unwrap().checked);
+        let all = check_each(&s, &tools, &cache, false, |_| {});
+        assert_eq!(runs(&counts, "git---version"), 2);
+        assert_eq!(all.iter().find(|c| c.name == "git").unwrap().version.as_deref(), Some("git 2.0 upgraded"));
+    }
+
+    #[test]
+    fn an_old_github_login_check_is_run_again() {
+        let (t, s) = store();
+        let (counts, tools) = counting_tools(&t);
+        let cache = CheckCache::default();
+        check_each(&s, &tools, &cache, false, |_| {});
+        let older = SystemTime::now() - AUTH_TTL - Duration::from_secs(1);
+        cache.logins.lock().unwrap().get_mut("gh").unwrap().at = older;
+
+        let gh = locate(&s, &tools, &cache).into_iter().find(|c| c.name == "gh").unwrap();
+        assert!(!gh.checked, "the login is too old to show as current");
+        let all = check_each(&s, &tools, &cache, false, |_| {});
+        assert_eq!((runs(&counts, "gh---version"), runs(&counts, "gh-auth")), (1, 2), "only the login runs again");
+        assert!(all.iter().find(|c| c.name == "gh").unwrap().checked_at.unwrap() > secs(older));
+    }
+
+    #[test]
+    fn a_failed_version_is_not_kept() {
+        let (t, s) = store();
+        let bin = t.path().join("bin");
+        script(&bin.join("git"), "exit 1");
+        let tools = Tools { path: bin.display().to_string() };
+        let cache = CheckCache::default();
+        check_each(&s, &tools, &cache, false, |_| {});
+        assert!(!locate(&s, &tools, &cache).iter().find(|c| c.name == "git").unwrap().checked);
     }
 
     #[test]

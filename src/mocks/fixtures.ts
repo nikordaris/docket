@@ -40,6 +40,7 @@ const tool = (name: string, purpose: string, path: string, version: string, inst
   problem: null,
   install,
   checked: true,
+  checkedAt: NOW / 1000 - 4 * 60,
   ...o,
 });
 

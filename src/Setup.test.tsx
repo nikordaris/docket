@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
 vi.mock("./lib/api", () => ({ api }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { SetupBanner, ToolsSection, resetChecks } from "./Setup";
+import { SetupBanner, ToolsSection, checkedAgo, resetChecks } from "./Setup";
 
 const check = (name: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -25,10 +25,11 @@ const check = (name: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   problem: null,
   install: `brew install ${name}`,
   checked: true,
+  checkedAt: Math.floor(Date.now() / 1000) - 4 * 60,
   ...o,
 });
 /** As `locate_tools` returns it: found on disk, not run yet. */
-const located = (c: ToolCheck): ToolCheck => (c.path ? { ...c, version: null, checked: false } : c);
+const located = (c: ToolCheck): ToolCheck => (c.path ? { ...c, version: null, checked: false, checkedAt: null } : c);
 
 /** `checkSetup` that hands results over only when the test says so. */
 function controlledCheck() {
@@ -119,6 +120,29 @@ describe("ToolsSection", () => {
     expect(within(row("git")).getByText("Ready")).toBeTruthy();
   });
 
+  it("runs nothing when every result is still good, and says how old they are", async () => {
+    api.locateTools.mockResolvedValue([check("git"), check("gh", { required: false })]);
+    render(<ToolsSection />);
+    await waitFor(() => expect(within(row("git")).getByText("Ready")).toBeTruthy());
+    expect(within(row("git")).getByText("checked 4 min ago")).toBeTruthy();
+    await waitFor(() => expect((screen.getByText("Check again") as HTMLButtonElement).disabled).toBe(false));
+    expect(api.checkSetup).not.toHaveBeenCalled();
+  });
+
+  it("Check again runs everything, even what's still good", async () => {
+    api.locateTools.mockResolvedValue([check("git")]);
+    render(<ToolsSection />);
+    const again = (await screen.findByText("Check again")) as HTMLButtonElement;
+    await waitFor(() => expect(again.disabled).toBe(false));
+    const ctl = controlledCheck();
+    fireEvent.click(again);
+    await waitFor(() => expect(api.checkSetup).toHaveBeenCalledWith(expect.any(Function), true));
+    expect(within(row("git")).getByRole("status").textContent).toContain("Checking");
+    await ctl.send(check("git", { checkedAt: Math.floor(Date.now() / 1000) }));
+    expect(within(row("git")).getByText("checked just now")).toBeTruthy();
+    await ctl.done();
+  });
+
   it("shows what was found and how to install what wasn't", async () => {
     answers([check("herdr", { path: null, version: null, problem: "Not found on PATH" }), check("claude", { configurable: false })]);
     render(<ToolsSection />);
@@ -174,5 +198,15 @@ describe("ToolsSection", () => {
     api.locateTools.mockRejectedValue("the app isn't answering");
     render(<ToolsSection />);
     await screen.findByText("the app isn't answering");
+  });
+});
+
+describe("checkedAgo", () => {
+  it("says how old a result is", () => {
+    const now = 1_000_000;
+    expect(checkedAgo(now - 20, now)).toBe("checked just now");
+    expect(checkedAgo(now - 4 * 60, now)).toBe("checked 4 min ago");
+    expect(checkedAgo(now - 3 * 3600, now)).toBe("checked 3 h ago");
+    expect(checkedAgo(now - 2 * 86400, now)).toBe("checked 2 d ago");
   });
 });

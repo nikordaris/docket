@@ -146,6 +146,9 @@ export interface ToolCheck {
   install: string;
   /** The program has been run. `false`: found on disk, its version and login check still to come. */
   checked: boolean;
+  /** When the result was found (seconds since 1970), or `null` before it's checked. Results are reused:
+   * a version while the program is unchanged, the GitHub login for 15 minutes. */
+  checkedAt: number | null;
 }
 
 /** `~/.docket/settings.json`: tool name → program path, and folders put before the login shell's PATH. */
@@ -210,14 +213,16 @@ export const api = {
   openSettingsSession: () => invoke<string>("open_settings_session"),
   /** Start docket `name`'s Claude session, or reuse the live one. Resolves to its agent name. */
   openDocketSession: (name: string) => invoke<string>("open_docket_session", { name }),
-  /** Each tool Docket needs, as found on disk. Instant: runs nothing. */
+  /** Each tool Docket needs, as found on disk. Instant: runs nothing. Tools whose last results are
+   * still good come back complete (`checked`). */
   locateTools: () => invoke<ToolCheck[]>("locate_tools"),
-  /** Run each tool (version, GitHub login). Each result goes to `onResult` as it finishes; the GitHub
-   * login is a network call, so it's usually last. Resolves when all are done. */
-  checkSetup: (onResult: (c: ToolCheck) => void) => {
+  /** Check each tool (version, GitHub login). Each result goes to `onResult` as it finishes; the GitHub
+   * login is a network call, so it's usually last. Reuses results still good unless `force`. Resolves
+   * when all are done. */
+  checkSetup: (onResult: (c: ToolCheck) => void, force = false) => {
     const ch = new Channel<ToolCheck>();
     ch.onmessage = onResult;
-    return invoke<void>("check_setup", { onResult: ch });
+    return invoke<void>("check_setup", { force, onResult: ch });
   },
   getToolSettings: () => invoke<ToolSettings>("get_tool_settings"),
   /** Save and apply to everything started from now on. Resolves to where each tool is now (from disk). */

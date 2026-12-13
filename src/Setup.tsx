@@ -5,8 +5,9 @@ import { api, type ToolCheck, type ToolSettings } from "./lib/api";
 // ---- Tool checks, shared by the banner and Settings → Tools ----
 //
 // A check has two steps: where each tool is (from disk, instant) and then running it (version, the
-// GitHub login), whose results arrive one by one. Results are kept for the app's lifetime, so going
-// back to Settings shows the last ones at once while they're checked again.
+// GitHub login), whose results arrive one by one. The app keeps results while they're good (a version
+// until the program changes, the GitHub login for 15 minutes), so opening Settings usually runs
+// nothing; Check again runs everything.
 
 interface Checks {
   rows: ToolCheck[] | null;
@@ -29,15 +30,18 @@ const keepLast = (found: ToolCheck[], last: ToolCheck[] | null) =>
     return !f.checked && old?.checked && old.path === f.path ? { ...old, configured: f.configured, checked: false } : f;
   });
 
-/** Locate, then run, every tool. Calls made while one is running share it. */
-export function refreshChecks(): Promise<void> {
+/** Locate every tool, then check what isn't known yet (everything, with `force`). Calls made while
+ * one is running share it. */
+export function refreshChecks(force = false): Promise<void> {
   if (inFlight) return inFlight;
   set({ running: true, error: null });
   inFlight = api
     .locateTools()
     .then((found) => {
-      set({ rows: keepLast(found, checks.rows) });
-      return api.checkSetup((c) => set({ rows: (checks.rows ?? []).map((r) => (r.name === c.name ? c : r)) }));
+      const rows = force ? found.map((f) => (f.path ? { ...f, checked: false } : f)) : found;
+      set({ rows: keepLast(rows, checks.rows) });
+      if (rows.every((r) => r.checked)) return;
+      return api.checkSetup((c) => set({ rows: (checks.rows ?? []).map((r) => (r.name === c.name ? c : r)) }), force);
     })
     .catch((e) => set({ error: String(e) }))
     .finally(() => {
@@ -168,6 +172,7 @@ export function ToolsSection() {
                     {c.version && <div className="muted">{c.version}</div>}
                   </div>
                 )}
+                {c.checked && c.path && c.checkedAt && <div className="muted small">{checkedAgo(c.checkedAt)}</div>}
                 {!c.checked ? (
                   <Checking />
                 ) : c.problem ? (
@@ -223,7 +228,7 @@ export function ToolsSection() {
         <button disabled={busy || !dirty} onClick={save}>
           Save
         </button>
-        <button disabled={busy || running} onClick={() => void refreshChecks()}>
+        <button disabled={busy || running} onClick={() => void refreshChecks(true)}>
           Check again
         </button>
         {running && rows && <Checking />}
@@ -233,6 +238,15 @@ export function ToolsSection() {
       </p>
     </section>
   );
+}
+
+/** "checked just now", "checked 4 min ago": how old a reused result is. */
+export function checkedAgo(at: number, now = Date.now() / 1000) {
+  const min = Math.floor((now - at) / 60);
+  if (min < 1) return "checked just now";
+  if (min < 60) return `checked ${min} min ago`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `checked ${h} h ago` : `checked ${Math.floor(h / 24)} d ago`;
 }
 
 /** A small spinner with its label, for a row (or the table) still being checked. */

@@ -45,6 +45,8 @@ pub struct Inner {
     pub store: Store,
     /// Replaced when the tool settings change.
     tools: std::sync::RwLock<Tools>,
+    /// Tool check results, kept between visits to Settings (see `toolconfig::CheckCache`).
+    checks: crate::toolconfig::CheckCache,
     pub ptys: Ptys,
     pub status: Mutex<HashMap<String, SourceStatus>>,
     last_run: Mutex<HashMap<String, Instant>>,
@@ -78,6 +80,7 @@ impl Inner {
         Inner {
             store,
             tools: std::sync::RwLock::new(tools),
+            checks: Default::default(),
             ptys: Ptys::default(),
             status: Mutex::new(HashMap::new()),
             last_run: Mutex::new(HashMap::new()),
@@ -946,19 +949,25 @@ pub async fn open_docket_session(state: State<'_, AppState>, name: String) -> Re
         .map_err(err)?
 }
 
-/// Each tool Docket needs as found on disk, without running anything: instant.
+/// Each tool Docket needs as found on disk, without running anything: instant. Tools whose last
+/// results are still good come back complete.
 #[tauri::command]
 pub fn locate_tools(state: State<AppState>) -> Vec<crate::toolconfig::ToolCheck> {
-    crate::toolconfig::locate(&state.0.store, &state.0.tools())
+    crate::toolconfig::locate(&state.0.store, &state.0.tools(), &state.0.checks)
 }
 
-/// Run each tool (version, GitHub login) and send each result over `on_result` as it finishes; the
-/// GitHub login is a network call, so the rest arrive first.
+/// Check each tool (version, GitHub login) and send each result over `on_result` as it finishes.
+/// Reuses results still good (`--version` while the program is unchanged, the GitHub login for 15
+/// minutes) unless `force`.
 #[tauri::command]
-pub async fn check_setup(state: State<'_, AppState>, on_result: Channel<crate::toolconfig::ToolCheck>) -> Result<(), String> {
+pub async fn check_setup(
+    state: State<'_, AppState>,
+    force: bool,
+    on_result: Channel<crate::toolconfig::ToolCheck>,
+) -> Result<(), String> {
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::toolconfig::check_each(&s.store, &s.tools(), |c| {
+        crate::toolconfig::check_each(&s.store, &s.tools(), &s.checks, force, |c| {
             let _ = on_result.send(c.clone());
         });
     })
@@ -983,7 +992,7 @@ pub async fn save_tool_settings(
     tauri::async_runtime::spawn_blocking(move || {
         crate::toolconfig::write(&s.store, &settings)?;
         s.reload_tools()?;
-        Ok(crate::toolconfig::locate(&s.store, &s.tools()))
+        Ok(crate::toolconfig::locate(&s.store, &s.tools(), &s.checks))
     })
     .await
     .map_err(err)?
