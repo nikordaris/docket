@@ -1,0 +1,200 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, userEvent, waitFor, within } from "storybook/test";
+import App from "./App";
+import type { DemoParams } from "../.storybook/preview";
+import { addTags, setStatus, slugOf, type State } from "./mocks/fixtures";
+import { allPlayed, approval, prompt, result, say, shell, toolCall, welcome, you, type Transcripts } from "./mocks/term";
+import { emit } from "@tauri-apps/api/event";
+
+/** The whole app against the fake backend: what you see in Docket, with scripted Claude sessions. */
+const meta: Meta<typeof App> = {
+  title: "Screens/App",
+  component: App,
+};
+export default meta;
+type Story = StoryObj<typeof App>;
+
+const demo = (d: DemoParams) => ({ demo: d });
+const changed = () => void emit("items-changed");
+/** Open the web-app docket, with its Claude panel. */
+const WEB = { "docket.docket": "web-app" };
+
+/** Wait for every scripted terminal to finish playing. */
+async function transcriptsDone() {
+  await waitFor(() => expect(allPlayed(window.__shots)).toBe(true), { timeout: 15000 });
+}
+
+/** A docket with nothing playing yet: the Claude panel has just started. */
+export const DocketOverview: Story = {
+  parameters: demo({
+    storage: WEB,
+    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
+  }),
+};
+
+const triage = (s: State): Transcripts => {
+  const deps = slugOf(s, "Bump vite");
+  const dark = slugOf(s, "Dark mode");
+  const readme = slugOf(s, "README");
+  return {
+    "agent:dk-docket-web-app": [
+      welcome("~/.docket/dockets/web-app"),
+      you("Triage the new PRs, and close the README issue: Maria fixed it in #405."),
+      toolCall("docket - list_items", 'status: "triage"'),
+      result("2 items: #409 Dark mode for the settings pages, #405 Bump vite"),
+      toolCall("docket - tag_item", `slug: "${deps}", tags: {"area": "deps"}`, (st) => {
+        addTags(st, deps, { area: "deps" });
+        setStatus(st, deps, "todo");
+        changed();
+      }),
+      result("Tagged #405 area=deps; status todo"),
+      toolCall("docket - tag_item", `slug: "${dark}", tags: {"area": "ui", "review": "me"}`, (st) => {
+        addTags(st, dark, { area: "ui", review: "me" });
+        setStatus(st, dark, "todo");
+        changed();
+      }),
+      result("Tagged #409 area=ui, review=me; status todo"),
+      toolCall("docket - set_item_status", `slug: "${readme}", status: "done"`, (st) => {
+        setStatus(st, readme, "done");
+        changed();
+      }),
+      result("#377 is done"),
+      say("Triage is clear: #405 (deps) and #409 (ui, your review) are in Todo, and the README issue is done."),
+      prompt(),
+    ],
+  };
+};
+
+/** Before: the docket's own Claude session is asked to triage. (#6) */
+export const DocketSessionBefore: Story = {
+  parameters: demo({
+    storage: WEB,
+    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), you("Triage the new PRs, and close the README issue: Maria fixed it in #405."), prompt()] },
+  }),
+  play: async () => transcriptsDone(),
+};
+
+/** After: it tagged the PRs and closed the issue through Docket's MCP server; the queue followed. (#6) */
+export const DocketSessionAfter: Story = {
+  parameters: demo({ storage: WEB, transcripts: triage }),
+  play: async ({ canvasElement }) => {
+    await transcriptsDone();
+    const c = within(canvasElement);
+    // The closed issue leaves the queue; the two PRs move to Todo.
+    await waitFor(() => expect(c.queryByText("README: local setup is out of date")).toBeNull());
+  },
+};
+
+/** The docket session asks before removing a source (`delete_source` needs approval). (#6) */
+export const DeleteSourceApproval: Story = {
+  parameters: demo({
+    storage: WEB,
+    transcripts: {
+      "agent:dk-docket-web-app": [
+        welcome("~/.docket/dockets/web-app"),
+        you("We don't review design-system PRs here any more. Remove that source."),
+        toolCall("docket - list_sources"),
+        result("web-app (github, every 5m)\ndesign-reviews (github, paused)"),
+        approval("docket - delete_source", 'name: "design-reviews"'),
+      ],
+    },
+  }),
+  play: async () => transcriptsDone(),
+};
+
+/** An item open with its live Claude session, which tags its own item. (#6) */
+export const ItemSession: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.files": "1" },
+    transcripts: (s) => {
+      const slug = slugOf(s, "Checkout");
+      return {
+        [`chat:${slug}`]: [
+          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          you("Review this PR. Anything missing before it merges?"),
+          toolCall("Read", "src/cart.ts"),
+          result("Read 4 lines"),
+          say("The restore logic looks right. One gap: nothing tests the expired-token path, which is the bug this PR fixes."),
+          toolCall("docket - tag_item", 'tags: {"needs": "test"}', (st) => {
+            addTags(st, slug, { needs: "test" });
+            changed();
+          }),
+          result("Tagged this item needs=test"),
+          say("I tagged the item `needs=test`. Want me to write the test in the worktree?"),
+          prompt(),
+        ],
+        [`shell:${slug}`]: [shell(`web-app/worktrees/${slug.slice(-6)}`, "git log --oneline -3", "a1f3c9e Restore the cart after re-login\n7be21d0 Save the cart per user\n5c0d4aa Merge main"), shell(`web-app/worktrees/${slug.slice(-6)}`)],
+      };
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await transcriptsDone();
+    await c.findByText("needs=test");
+  },
+};
+
+/** An item with no session yet: the start button and where it will run. */
+export const ItemNoSession: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await c.findByText("Start Claude session");
+  },
+};
+
+/** Settings, with the plugin-writing Claude session. */
+export const Settings: Story = {
+  parameters: demo({
+    storage: WEB,
+    transcripts: {
+      "agent:dk-settings": [
+        welcome("~/.docket"),
+        you("Write a source plugin for Linear issues assigned to me."),
+        toolCall("Write", "source-plugins/linear/plugin.py"),
+        result("Wrote 64 lines"),
+        say("The Linear plugin is ready to review in Settings. It needs `LINEAR_API_KEY`."),
+        prompt(),
+      ],
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByText("⚙ Settings"));
+    await transcriptsDone();
+  },
+};
+
+/** A source's page, with its sync status. */
+export const SourcePage: Story = {
+  parameters: demo({
+    storage: {
+      ...WEB,
+      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["source:web-app"] }),
+      "docket.active": JSON.stringify({ "docket:web-app": "source:web-app" }),
+    },
+  }),
+};
+
+/** A workspace that failed to set up, with its error and Retry. */
+export const WorkspaceError: Story = {
+  parameters: demo({
+    storage: {
+      ...WEB,
+      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["workspace:design-system"] }),
+      "docket.active": JSON.stringify({ "docket:web-app": "workspace:design-system" }),
+    },
+  }),
+};
+
+/** No dockets yet: the first-run state. */
+export const Empty: Story = {
+  parameters: demo({
+    state: (s) => {
+      s.items = [];
+      s.dockets = [];
+      s.sources = [];
+    },
+  }),
+};

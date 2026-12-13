@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Where GitHub Pages serves the `storybook` branch (the user site's custom domain + /docket).
+  STORYBOOK_URL: https://nikordaris.com/docket
+
+jobs:
+  # Type-check and the frontend and plugin tests (`npm test`). The Rust tests need macOS and
+  # Herdr, so they run locally (see README).
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+
+  # Builds the Storybook for the path it'll be published at (`/docket/pr-<N>/` on a PR,
+  # `/docket/` on main) and hands it to storybook-preview.
+  storybook:
+    runs-on: ubuntu-latest
+    env:
+      STORYBOOK_SITE_BASE: ${{ github.event_name == 'pull_request' && format('/docket/pr-{0}/', github.event.pull_request.number) || '/docket/' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build-storybook
+      - uses: actions/upload-artifact@v7
+        with:
+          name: storybook-static
+          path: storybook-static
+          # Only storybook-preview needs it; the default 90 days would eat the artifact quota.
+          retention-days: 1
+
+  # Publishes to the `storybook` branch (served by GitHub Pages). On main: the site root plus the
+  # screenshot baseline. On a PR that touches the UI: pr-<N>/ plus a sticky comment with
+  # before/after screenshots of changed stories. Dependabot runs get a read-only token, and fork
+  # PRs can't be trusted with a write token, so both are skipped.
+  storybook-preview:
+    needs: storybook
+    if: github.actor != 'dependabot[bot]' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Stories render the app's components, so anything under src/ can change one, plus the few
+      # files that shape the preview itself.
+      - name: Check for UI changes
+        id: scope
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ -z "$PR" ]; then
+            ui=true
+          elif git diff --name-only "$BASE"...HEAD |
+            grep -qE '^(src/|\.storybook/|index\.html$|package(-lock)?\.json$|source-plugins/[^/]+/plugin\.json$|workspace-plugins/[^/]+/plugin\.json$|scripts/storybook-|\.github/workflows/ci\.yml$)'; then
+            ui=true
+          else
+            ui=false
+          fi
+          echo "UI affected: $ui"
+          echo "ui=$ui" >>"$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.ui == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.scope.outputs.ui == 'true'
+        run: npm ci
+      - if: steps.scope.outputs.ui == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.scope.outputs.ui == 'true'
+        run: npx playwright install --with-deps chromium-headless-shell
+      - if: steps.scope.outputs.ui == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: storybook-static
+          path: site
+
+      - name: Publish main
+        if: steps.scope.outputs.ui == 'true' && github.event_name == 'push'
+        run: |
+          node scripts/storybook-shots.mjs --site site --base /docket/ --out site/shots
+          bash scripts/storybook-publish.sh --root site
+
+      - name: Screenshot, diff, and publish PR
+        if: steps.scope.outputs.ui == 'true' && env.PR != ''
+        run: |
+          short="${SHA::7}"
+          preview="$STORYBOOK_URL/pr-$PR/"
+          mkdir -p baseline
+          status=0
+          if git fetch -q --depth=1 origin storybook &&
+            git archive FETCH_HEAD shots 2>/dev/null | tar -x -C baseline; then
+            node scripts/storybook-shots.mjs --site site --base "/docket/pr-$PR/" --out shots \
+              --baseline baseline/shots --report "site/$short/shots" \
+              --report-url "$STORYBOOK_URL/pr-$PR/$short/shots" --preview-url "$preview" \
+              --comment comment.md || status=$?
+          else
+            node scripts/storybook-shots.mjs --site site --base "/docket/pr-$PR/" --out shots || status=$?
+            printf '%s\n' '<!-- storybook-preview -->' '### Storybook preview' '' \
+              "[Open the demo]($preview) (fake backend, scripted Claude sessions)" '' \
+              'No screenshot baseline on `main` yet; merging this creates it.' >comment.md
+          fi
+          bash scripts/storybook-publish.sh --pr "$PR" site
+          # Publish and comment even when a story fails, then fail the job.
+          echo "SHOTS_STATUS=$status" >>"$GITHUB_ENV"
+      - if: steps.scope.outputs.ui == 'true' && env.PR != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: storybook-shots
+          path: |
+            shots
+            site/*/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Comment on PR
+        if: env.PR != ''
+        run: |
+          if [ ! -f comment.md ]; then
+            printf '%s\n' '<!-- storybook-preview -->' '### Storybook preview' '' \
+              'This PR changes nothing the Storybook renders, so no preview was built.' >comment.md
+          fi
+          bash scripts/sticky-comment.sh "$PR" storybook-preview comment.md
+      - name: Fail on broken stories
+        if: env.SHOTS_STATUS != '' && env.SHOTS_STATUS != '0'
+        run: |
+          echo "::error::Some stories failed to render; see the screenshot step's log."
+          exit 1

@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import { readDir, readFile, stat } from "@tauri-apps/plugin-fs";
+import { api } from "../lib/api";
+import { installBackend } from "./backend";
+import { defaultState, slugOf } from "./fixtures";
+import { progress } from "./term";
+
+let remove: (() => void) | null = null;
+afterEach(() => {
+  remove?.();
+  remove = null;
+  progress().errors.length = 0;
+});
+
+describe("mock backend", () => {
+  it("answers every api command without an unmocked one", async () => {
+    const s = defaultState();
+    remove = installBackend(s);
+    const slug = s.items[0].slug;
+    const calls: Record<keyof typeof api, () => Promise<unknown>> = {
+      listItems: () => api.listItems(),
+      readDocs: () => api.readDocs(slug),
+      itemRoots: () => api.itemRoots(slug),
+      docketRoots: () => api.docketRoots("web-app"),
+      setUserTags: () => api.setUserTags(slug, { a: "b" }),
+      setStatus: () => api.setStatus(slug, "todo"),
+      saveSelection: () => api.saveSelection(slug, { doc: "doc.md", heading: null, text: "x" }),
+      readSelection: () => api.readSelection(slug),
+      clearSelection: () => api.clearSelection(slug),
+      openItem: () => api.openItem(slug),
+      closeItem: () => api.closeItem(slug),
+      sessionAlive: () => api.sessionAlive(slug),
+      ptySpawn: () => api.ptySpawn({ kind: "home" }, 80, 24, () => {}),
+      ptyWrite: () => api.ptyWrite(1, "x"),
+      ptyResize: () => api.ptyResize(1, 80, 24),
+      ptyKill: () => api.ptyKill(1),
+      listPlugins: () => api.listPlugins("source"),
+      pluginFiles: () => api.pluginFiles("source", "linear"),
+      enablePlugin: () => api.enablePlugin("source", "linear"),
+      disablePlugin: () => api.disablePlugin("source", "linear"),
+      listSources: () => api.listSources(),
+      createSource: () => api.createSource("api", "more", "github", { repo: "acme/more" }),
+      setSourcePaused: () => api.setSourcePaused("api", "more", true),
+      updateSourceConfig: () => api.updateSourceConfig("api", "more", { repo: "acme/other" }),
+      syncNow: () => api.syncNow("api", "more"),
+      deleteSource: () => api.deleteSource("api", "more"),
+      updateWorkspaceConfig: () => api.updateWorkspaceConfig("web-app", "web-app", { repo: "acme/web-app" }),
+      addWorkspacePlugin: () => api.addWorkspacePlugin("api", "extra", "git", { repo: "acme/extra" }),
+      retryWorkspacePlugin: () => api.retryWorkspacePlugin("api", "extra"),
+      removeWorkspacePlugin: () => api.removeWorkspacePlugin("api", "extra"),
+      listDockets: () => api.listDockets(),
+      createDocket: () => api.createDocket("new"),
+      deleteDocket: () => api.deleteDocket("new"),
+      openSettingsSession: () => api.openSettingsSession(),
+      openDocketSession: () => api.openDocketSession("web-app"),
+    };
+    for (const [k, call] of Object.entries(calls)) {
+      await call().catch((e) => {
+        throw new Error(`${k}: ${String(e)}`);
+      });
+    }
+    expect(progress().errors).toEqual([]);
+    expect(await api.openDocketSession("web-app")).toBe("dk-docket-web-app");
+    expect((await api.listItems()).find((i) => i.slug === slug)?.userTags).toEqual({ a: "b" });
+  });
+
+  it("serves the fixture files through the fs plugin", async () => {
+    const s = defaultState();
+    remove = installBackend(s);
+    const slug = slugOf(s, "Checkout");
+    const root = `/Users/demo/.docket/items/${slug}`;
+    expect((await readDir(root)).map((e) => e.name).sort()).toEqual(["doc.md", "review.md"]);
+    expect((await stat(root)).isDirectory).toBe(true);
+    expect(new TextDecoder().decode(await readFile(`${root}/review.md`))).toContain("Review notes");
+  });
+
+  it("records and rejects an unmocked command", async () => {
+    remove = installBackend(defaultState());
+    const { invoke } = await import("@tauri-apps/api/core");
+    await expect(invoke("no_such_command")).rejects.toThrow("unmocked command: no_such_command");
+    expect(progress().errors).toEqual(["unmocked command: no_such_command"]);
+  });
+});
