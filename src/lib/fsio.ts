@@ -27,24 +27,31 @@ export async function loadTab(path: string, label: string, readOnly: boolean): P
 
 export const saveText = (path: string, text: string) => writeTextFile(path, text);
 
-/** Watch folders recursively; `onChange` gets the changed paths, minus anything in `.git`. */
+/**
+ * Watch these folders, each one level deep (not their subfolders); `onChange` gets the changed paths,
+ * minus anything in `.git`.
+ *
+ * Never recursive: with a debounce, the fs plugin's watch first walks the whole tree (following links)
+ * to cache file ids, on the main thread. On a worktree after a build (`node_modules`, `target`) that
+ * froze the app. So watch what's shown: the tree's loaded folders and the open files' folders.
+ */
 export function watchFolders(paths: string[], onChange: (paths: string[]) => void): () => void {
   let stopped = false;
-  const stops: (() => void)[] = [];
-  for (const p of paths) {
+  let stop: (() => void) | null = null;
+  if (paths.length) {
     watch(
-      p,
+      paths,
       (e) => {
         const changed = e.paths.filter((x) => !inGitDir(x));
         if (changed.length) onChange(changed);
       },
-      { recursive: true, delayMs: 300 },
+      { recursive: false, delayMs: 300 },
     )
-      .then((stop) => (stopped ? stop() : stops.push(stop)))
+      .then((s) => (stopped ? s() : (stop = s)))
       .catch(() => {});
   }
   return () => {
     stopped = true;
-    stops.forEach((s) => s());
+    stop?.();
   };
 }
