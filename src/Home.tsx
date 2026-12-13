@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type SourceInfo } from "./lib/api";
-import { docketDot, sourceDot } from "./Sidebar";
+import { docketDot, sourceDot } from "./lib/dots";
 
 /** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it with
  * its own Claude session. */
@@ -30,7 +30,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
     <div className="page home">
       <h2>All dockets</h2>
       <p className="muted">
-        Each docket is a queue filled by its sources, with workspace plugins for where its items are worked on. Pick a docket to manage it with
+        Each docket is a queue filled by its sources, with workspaces for where its items are worked on. Pick a docket to manage it with
         its own Claude session, or an item in the queue to work on it.
       </p>
       <div className="stats">
@@ -51,7 +51,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
                 {" "}
                 · {count((i) => i.docket?.name === d.name && i.status === "triage")} to triage ·{" "}
                 {count((i) => i.docket?.name === d.name && isActive(i.status))} active ·{" "}
-                {d.plugins.map((p) => p.name).join(", ") || "no workspace plugins"}
+                {d.plugins.map((p) => p.name).join(", ") || "no workspaces"}
               </span>
             </h3>
             <ul className="home-list">
@@ -73,7 +73,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
           </section>
         ))
       ) : (
-        <p className="muted">No dockets yet. Make one with + under Dockets.</p>
+        <p className="muted">No dockets yet. Make one with + at the top of the queue.</p>
       )}
     </div>
   );

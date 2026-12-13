@@ -57,24 +57,24 @@ vi.mock("./Queue", () => ({
   NO_DOCKET: "\u0000none",
   Queue: ({
     items,
+    dockets,
     docket,
     onDocket,
     onSelect,
-    onHome,
-    children,
   }: {
     items: { slug: string; title: string }[];
+    dockets: { name: string }[];
     docket: string;
     onDocket: (d: string) => void;
     onSelect: (s: string) => void;
-    onHome: () => void;
-    children?: React.ReactNode;
   }) => (
     <ul>
-      {children}
-      <li onClick={onHome}>Docket home</li>
-      <li onClick={() => onDocket("")}>All dockets</li>
-      <li>current:{docket || "all"}</li>
+      {dockets.map((d) => (
+        <li key={d.name} onClick={() => onDocket(d.name)}>
+          Open docket {d.name}
+        </li>
+      ))}
+      <li>current:{docket || "none"}</li>
       {items.map((i) => (
         <li key={i.slug} onClick={() => onSelect(i.slug)}>
           {i.title}
@@ -83,18 +83,16 @@ vi.mock("./Queue", () => ({
     </ul>
   ),
 }));
-vi.mock("./Sidebar", () => ({
-  Sidebar: ({ onOpen, onDocket }: { onOpen: (p: { kind: string; docket: string; name: string }) => void; onDocket: (d: string) => void }) => (
-    <>
-      <button onClick={() => onOpen({ kind: "source", docket: "web", name: "gh" })}>Open source gh</button>
-      <button onClick={() => onDocket("web")}>Open docket web</button>
-    </>
-  ),
-  sourceDot: () => "ok",
-  docketDot: () => "ok",
-}));
 vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div> }));
-vi.mock("./Dockets", () => ({ DocketPage: ({ name }: { name: string }) => <div>docket page {name}</div>, NewDocketPage: () => <div>new docket</div> }));
+vi.mock("./Dockets", () => ({
+  DocketPage: ({ name, onOpen }: { name: string; onOpen: (p: { kind: string; docket: string; name: string }) => void }) => (
+    <div>
+      docket page {name}
+      <button onClick={() => onOpen({ kind: "source", docket: name, name: "gh" })}>Open source gh</button>
+    </div>
+  ),
+  NewDocketPage: () => <div>new docket</div>,
+}));
 vi.mock("./Home", () => ({ AllDocketsPage: () => <div>all dockets page</div> }));
 
 import App from "./App";
@@ -116,25 +114,26 @@ describe("terminal toggle", () => {
     expect(shell().hidden).toBe(false);
     expect(grid(container)).toContain("shell");
 
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     await waitFor(() => expect(shell().hidden).toBe(true));
     expect(grid(container)).not.toContain("shell");
     expect(screen.getByText("term:shell")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     await waitFor(() => expect(shell().hidden).toBe(false));
   });
 
-  it("shows a home shell when no item is open, and keeps it running while hidden", async () => {
+  it("shows a home shell when no item or docket is open, and keeps it running while hidden", async () => {
+    dockets = [];
     const { container } = render(<App />);
     await screen.findByText("term:home");
     const home = () => screen.getByText("term:home").closest("section") as HTMLElement;
     expect(home().hidden).toBe(false);
     expect(grid(container)).toContain("shell");
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     await waitFor(() => expect(home().hidden).toBe(true));
     expect(grid(container)).not.toContain("shell");
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("term:shell");
     expect(home().hidden).toBe(true);
@@ -143,11 +142,11 @@ describe("terminal toggle", () => {
 
   it("starts nothing while off, and the selection's shell when switched on", async () => {
     render(<App />);
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     fireEvent.click(await screen.findByText("Item A"));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText("term:shell")).toBeNull();
-    fireEvent.click(screen.getByText("Terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect((await screen.findByText("term:shell")).closest("section")?.hidden).toBe(false);
   });
 
@@ -165,13 +164,43 @@ describe("terminal toggle", () => {
   });
 });
 
+describe("Docket panel toggle", () => {
+  it("hides the Docket panel from the footer and remembers it", async () => {
+    const { container, unmount } = render(<App />);
+    await screen.findByText("Item A");
+    const panel = () => container.querySelector(".docket-panel") as HTMLElement;
+    const toggle = () => screen.getByRole("button", { name: "Docket" });
+    expect(toggle().title).toBe("Docket");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle());
+    expect(panel().hidden).toBe(true);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector("[aria-label='Resize queue']")).toBeNull();
+    unmount();
+    const again = render(<App />);
+    await screen.findByText("Item A");
+    expect((again.container.querySelector(".docket-panel") as HTMLElement).hidden).toBe(true);
+  });
+});
+
 describe("dockets", () => {
-  it("starts on every docket at a glance, with no Claude session", async () => {
+  it("starts on every docket at a glance when there are none, with no Claude session", async () => {
+    dockets = [];
     render(<App />);
     expect(await screen.findByText("all dockets page")).toBeTruthy();
     expect(screen.getByText(/Pick a docket to manage it/)).toBeTruthy();
     expect(screen.queryByText("term:agent")).toBeNull();
     expect((screen.getByText("term:home").closest("section") as HTMLElement).hidden).toBe(false);
+  });
+
+  it("starts on the first docket when none is picked", async () => {
+    dockets = [
+      { name: "web", plugins: [] },
+      { name: "ops", plugins: [] },
+    ];
+    render(<App />);
+    expect(await screen.findByText("docket page ops")).toBeTruthy();
+    expect(screen.getByText("current:ops")).toBeTruthy();
   });
 
   it("a docket has its own page, Claude session and shell, and can be reached again from an item", async () => {
@@ -189,7 +218,7 @@ describe("dockets", () => {
     expect(screen.queryByText("Claude · web")).toBeNull();
     expect(docketShell().hidden).toBe(true);
 
-    fireEvent.click(screen.getByText("Docket home"));
+    fireEvent.click(screen.getByText("Open docket web"));
     expect(await screen.findByText("Claude · web")).toBeTruthy();
     await waitFor(() => expect(docketShell().hidden).toBe(false));
     expect(shell().hidden).toBe(true);
@@ -197,29 +226,26 @@ describe("dockets", () => {
 
   it("keeps the docket's session on its source pages", async () => {
     render(<App />);
-    fireEvent.click(await screen.findByText("Item A"));
-    await screen.findByText("term:shell");
-    fireEvent.click(screen.getByText("Open source gh"));
+    fireEvent.click(await screen.findByText("Open source gh"));
     expect(await screen.findByText("Claude · web")).toBeTruthy();
     expect(await screen.findByText("source page")).toBeTruthy();
   });
 
-  it("remembers the current docket, and falls back to all when it's gone", async () => {
+  it("remembers the current docket, and falls back to the first when it's gone", async () => {
     localStorage.setItem("docket.docket", "web");
     const { unmount } = render(<App />);
     expect(await screen.findByText("docket page web")).toBeTruthy();
     unmount();
     dockets = [{ name: "ops", plugins: [] }];
     render(<App />);
-    expect(await screen.findByText("all dockets page")).toBeTruthy();
-    expect(screen.getByText("current:all")).toBeTruthy();
+    expect(await screen.findByText("docket page ops")).toBeTruthy();
+    expect(screen.getByText("current:ops")).toBeTruthy();
   });
 });
 
 describe("tabs and history", () => {
   it("opens a docket's sources as tabs next to its Overview, and walks back and forward across contexts", async () => {
     render(<App />);
-    fireEvent.click(await screen.findByText("Open docket web"));
     expect(await screen.findByText("docket page web")).toBeTruthy();
     fireEvent.click(screen.getByText("Open source gh"));
     expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
@@ -236,10 +262,8 @@ describe("tabs and history", () => {
     expect(await screen.findByText("source page")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("docket page web")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByText("all dockets page")).toBeTruthy();
-    expect(screen.getByText("current:all")).toBeTruthy();
-    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     await screen.findByText("term:shell");
     expect(screen.getByTestId("active").textContent).toBe("doc.md");
     expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
@@ -251,11 +275,14 @@ describe("tabs and history", () => {
       { name: "ops", plugins: [] },
     ];
     render(<App />);
+    fireEvent.click(await screen.findByText("Open docket web"));
     fireEvent.click(await screen.findByText("Open source gh"));
     expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
-    fireEvent.click(screen.getByText("All dockets"));
-    await screen.findByText("all dockets page");
+    fireEvent.click(screen.getByText("Open docket ops"));
+    await screen.findByText("docket page ops");
     expect(screen.queryByText("tab:Source · gh")).toBeNull();
+    fireEvent.click(screen.getByText("Open docket web"));
+    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
   });
 
   it("goes back with ⌘[", async () => {
@@ -264,6 +291,6 @@ describe("tabs and history", () => {
     await screen.findByText("source page");
     fireEvent.keyDown(window, { key: "[", metaKey: true });
     await waitFor(() => expect(screen.queryByText("source page")).toBeNull());
-    expect(screen.getByText("all dockets page")).toBeTruthy();
+    expect(screen.getByText("docket page web")).toBeTruthy();
   });
 });

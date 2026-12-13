@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Item, type Status, type Tags } from "./lib/api";
+import { useEffect, useMemo, useState } from "react";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Status, type Tags } from "./lib/api";
+import { docketDot } from "./lib/dots";
 
-/** Current-docket values besides a docket's name: every docket merged, or old items in no docket. */
+/** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
 export const ALL_DOCKETS = "";
 export const NO_DOCKET = "\u0000none";
 /** Status filter values: active (triage, todo, in progress), everything, or one status. */
@@ -31,6 +32,19 @@ function ago(iso: string): string {
   return `${Math.round(m / 1440)}d`;
 }
 
+/** The dockets collapsed in the queue, remembered across restarts. */
+const COLLAPSED_KEY = "docket.collapsed";
+function loadCollapsed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** The queue: every docket as a group with its items under it. A group's header opens that docket
+ * (its page, its Claude session and a shell in its folder); its chevron folds the group. Old items
+ * in no docket are a group of their own at the end. The filters apply to every group. */
 export function Queue({
   items,
   dockets,
@@ -39,61 +53,120 @@ export function Queue({
   selected,
   onSelect,
   home,
-  onHome,
-  children,
 }: {
   items: Item[];
-  /** Docket names. */
-  dockets: string[];
-  /** The current docket: a name, [`ALL_DOCKETS`] or [`NO_DOCKET`]. */
+  dockets: Docket[];
+  /** The current docket: a name, [`NO_DOCKET`], or [`ALL_DOCKETS`] when there's none. */
   docket: string;
+  /** Open a docket's context (a name or [`NO_DOCKET`]). */
   onDocket: (d: string) => void;
   selected: string | null;
-  /** Whether the current docket's context (or every docket's) is what's shown. */
+  /** Whether the current docket's context is what's shown (so its header is selected). */
   home: boolean;
-  /** Show the current docket's context: its page and tabs, its Claude session and a shell in its folder. */
-  onHome: () => void;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
-  /** Shown under the list (the dockets sidebar). */
-  children?: ReactNode;
 }) {
-  const hasNone = items.some((i) => !i.docket);
-  const inDocket = useMemo(
-    () => items.filter((i) => docket === ALL_DOCKETS || (docket === NO_DOCKET ? !i.docket : i.docket?.name === docket)),
-    [items, docket],
-  );
   const [source, setSource] = useState("");
-  // A source filter from another docket would hide everything.
-  useEffect(() => setSource(""), [docket]);
   const [tag, setTag] = useState("");
   const [statusPick, setStatusPick] = useState<string>(ACTIVE);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const setFolded = (d: string, folded: boolean) =>
+    setCollapsed((c) => {
+      if (c.has(d) === folded) return c;
+      const next = new Set(c);
+      if (folded) next.add(d);
+      else next.delete(d);
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  // The docket of what's open stays unfolded.
+  const selectedDocket = items.find((i) => i.slug === selected)?.docket?.name ?? (selected ? NO_DOCKET : null);
+  const openDocket = selectedDocket ?? (docket === ALL_DOCKETS ? null : docket);
+  useEffect(() => {
+    if (openDocket) setFolded(openDocket, false);
+  }, [openDocket]);
 
-  const sources = useMemo(() => [...new Set(inDocket.map((i) => i.source))].sort(), [inDocket]);
+  const sources = useMemo(() => [...new Set(items.map((i) => i.source))].sort(), [items]);
   const visible = useMemo(() => {
     const q = tag.trim().toLowerCase();
-    return inDocket
+    return items
       .filter((i) => (statusPick === ACTIVE ? isActive(i.status) : statusPick === EVERY || i.status === statusPick))
       .filter((i) => !source || i.source === source)
       .filter((i) => !q || Object.entries(effectiveTags(i)).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [inDocket, source, tag, statusPick]);
-  const count = (s: Status) => inDocket.filter((i) => i.status === s).length;
+  }, [items, source, tag, statusPick]);
+  const count = (s: Status) => items.filter((i) => i.status === s).length;
+
+  const groups: { key: string; name: string; dot: string | null }[] = [
+    ...[...dockets].sort((a, b) => a.name.localeCompare(b.name)).map((d) => ({ key: d.name, name: d.name, dot: docketDot(d) })),
+    ...(items.some((i) => !i.docket) ? [{ key: NO_DOCKET, name: "No docket", dot: null }] : []),
+  ];
+  const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);
+
+  const row = (i: Item) => (
+    <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
+      <div className="row1">
+        <span className="title">{i.title}</span>
+        <span className="when">{ago(i.updatedAt)}</span>
+      </div>
+      <div className="row2">
+        <span className="src">{i.source}</span>
+        <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
+        {i.sourceState === "closed" && (
+          <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
+            closed at source
+          </span>
+        )}
+        {i.session && <span className="badge live">session</span>}
+      </div>
+      {i.slug === selected && (
+        <div className="tags" onClick={(e) => e.stopPropagation()}>
+          {editing === i.slug ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                api.setUserTags(i.slug, parseTags(draft));
+                setEditing(null);
+              }}
+            >
+              <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="key=value, key=value" />
+              <button type="submit">Save</button>
+            </form>
+          ) : (
+            <>
+              {Object.entries(effectiveTags(i)).map(([k, v]) => (
+                <span key={k} className={`tag ${k in i.userTags ? "mine" : ""}`} title={`${k}=${v}`}>
+                  {k}={v.length > 24 ? v.slice(0, 24) + "…" : v}
+                </span>
+              ))}
+              <button
+                className="link"
+                onClick={() => {
+                  setDraft(fmtTags(i.userTags));
+                  setEditing(i.slug);
+                }}
+              >
+                edit tags
+              </button>
+              <select className="status-pick" value={i.status} aria-label="Status" onChange={(e) => api.setStatus(i.slug, e.target.value as Status)}>
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_LABEL[s]}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
+      )}
+    </li>
+  );
 
   return (
     <aside className="queue">
       <div className="queue-filters">
-        <select value={docket} onChange={(e) => onDocket(e.target.value)} aria-label="Docket">
-          <option value={ALL_DOCKETS}>All dockets</option>
-          {dockets.map((d) => (
-            <option key={d} value={d}>
-              {d}
-            </option>
-          ))}
-          {hasNone && <option value={NO_DOCKET}>No docket</option>}
-        </select>
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
           <option value="">All sources</option>
           {sources.map((s) => (
@@ -112,97 +185,54 @@ export function Queue({
           <option value={EVERY}>Everything</option>
         </select>
       </div>
-      <ul>
-        {/* Pinned above the items (sticky while they scroll): the docket's own context. */}
-        <li className={`queue-home ${home ? "sel" : ""}`} onClick={onHome} aria-current={home ? "page" : undefined}>
-          <span className="home-icon" aria-hidden>
-            {docket === ALL_DOCKETS || docket === NO_DOCKET ? "∗" : docket.slice(0, 1).toUpperCase()}
-          </span>
-          <div className="home-text">
-            <div className="row1">
-              <span className="title">{docket === ALL_DOCKETS ? "All dockets" : docket === NO_DOCKET ? "No docket" : docket}</span>
-              <span className="when">{inDocket.filter((i) => i.status === "triage").length} to triage</span>
-            </div>
-            <div className="row2">
-              <span className="src">
-                {docket === ALL_DOCKETS || docket === NO_DOCKET
-                  ? "Every docket at a glance"
-                  : "Its sources and workspace plugins, with its Claude session"}
-              </span>
-            </div>
-          </div>
-        </li>
-        {visible.map((i) => (
-          <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
-            <div className="row1">
-              <span className="title">{i.title}</span>
-              <span className="when">{ago(i.updatedAt)}</span>
-            </div>
-            <div className="row2">
-              {docket === ALL_DOCKETS && <span className="ws">{i.docket?.name ?? "no docket"} ·</span>}
-              <span className="src">{i.source}</span>
-              <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
-              {i.sourceState === "closed" && (
-                <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
-                  closed at source
+      <div className="queue-list">
+        {groups.map((g) => {
+          const all = items.filter(inGroup(g.key));
+          const shown = visible.filter(inGroup(g.key));
+          const folded = collapsed.has(g.key);
+          const current = home && docket === g.key;
+          const triage = all.filter((i) => i.status === "triage").length;
+          return (
+            <section key={g.key} className="group" aria-label={g.name}>
+              <div
+                className={`group-head ${current ? "sel" : ""}`}
+                aria-current={current ? "page" : undefined}
+                onClick={() => {
+                  setFolded(g.key, false);
+                  onDocket(g.key);
+                }}
+              >
+                <button
+                  className="fold"
+                  aria-label={folded ? `Expand ${g.name}` : `Collapse ${g.name}`}
+                  aria-expanded={!folded}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFolded(g.key, !folded);
+                  }}
+                >
+                  {folded ? "▸" : "▾"}
+                </button>
+                <span className="home-icon" aria-hidden>
+                  {g.key === NO_DOCKET ? "∗" : g.name.slice(0, 1).toUpperCase()}
                 </span>
-              )}
-              {i.session && <span className="badge live">session</span>}
-            </div>
-            {i.slug === selected && (
-              <div className="tags" onClick={(e) => e.stopPropagation()}>
-                {editing === i.slug ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      api.setUserTags(i.slug, parseTags(draft));
-                      setEditing(null);
-                    }}
-                  >
-                    <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="key=value, key=value" />
-                    <button type="submit">Save</button>
-                  </form>
-                ) : (
-                  <>
-                    {Object.entries(effectiveTags(i)).map(([k, v]) => (
-                      <span key={k} className={`tag ${k in i.userTags ? "mine" : ""}`} title={`${k}=${v}`}>
-                        {k}={v.length > 24 ? v.slice(0, 24) + "…" : v}
-                      </span>
-                    ))}
-                    <button
-                      className="link"
-                      onClick={() => {
-                        setDraft(fmtTags(i.userTags));
-                        setEditing(i.slug);
-                      }}
-                    >
-                      edit tags
-                    </button>
-                    <select
-                      className="status-pick"
-                      value={i.status}
-                      aria-label="Status"
-                      onChange={(e) => api.setStatus(i.slug, e.target.value as Status)}
-                    >
-                      {STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {STATUS_LABEL[s]}
-                        </option>
-                      ))}
-                    </select>
-                  </>
-                )}
+                <span className="title">{g.name}</span>
+                {g.dot && g.dot !== "ok" && <span className={`dot ${g.dot}`} title={g.dot === "err" ? "A workspace failed to set up" : "Setting up"} />}
+                <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>
               </div>
-            )}
-          </li>
-        ))}
-        {visible.length === 0 && (
-          <li className="empty">
-            {docket === ALL_DOCKETS ? "Nothing in any docket." : "Nothing in this docket."} Add a source with + next to a docket under Dockets.
-          </li>
-        )}
-      </ul>
-      {children}
+              {!folded && (
+                <ul>
+                  {shown.map(row)}
+                  {shown.length === 0 && (
+                    <li className="empty">{all.length ? "Nothing matches the filters." : "Nothing here yet. Add a source on its page."}</li>
+                  )}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+        {groups.length === 0 && <p className="queue-empty muted">No dockets yet. Make one with + above.</p>}
+      </div>
     </aside>
   );
 }

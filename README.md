@@ -41,8 +41,8 @@ the Herdr session (default: Herdr's default session). `npm run tauri dev` runs w
   `app` (Tauri commands).
 - `src-tauri/src/settings_session.rs` — the Settings Claude session (see below).
 - `src-tauri/src/mcp.rs` — Docket's MCP server, how Claude sessions change the docket (see below).
-- `src/` — `Queue` (all dockets or one) + `Sidebar` (dockets, with their sources, under the queue), `Viewer`, `Term` (xterm.js, used for chat
-  and shell), `Sources` / `Dockets` / `Home` (their pages in the main area), `Settings`, `Plugins` + `PluginReview`
+- `src/` — `Queue` (every docket as a foldable group of its items), `Viewer`, `Term` (xterm.js, used for chat
+  and shell), `Sources` / `Workspaces` / `Dockets` / `Home` (their pages in the main area), `Settings`, `Plugins` + `PluginReview`
   (shared plugin list, review and settings form).
 - `source-plugins/` — the bundled GitHub plugin and the source plugin contract (`README.md`); copied to
   `~/.docket/source-plugins/` on start.
@@ -90,9 +90,10 @@ runs in the docket's folder and can't reach other dockets. It triages new items 
 with the MCP tools (see below): `list_items` (filter by status or source state), `set_item_status` and `tag_item`.
 Each item has its own session too, which can set its own item's status and tags. There is no app-wide session.
 
-Pick a docket in the sidebar or the queue's Docket menu to see its page, queue and session; pick **All dockets** to
-see every docket's queue merged. The queue shows active items (triage, todo, in progress) by default; filter by
-status to see done or declined ones. The source and tag filters work inside either. Two dockets may have sources
+The queue lists every docket as a group with its items under it; fold a group with its chevron. Click a docket's
+header to see its page (with its sources and workspaces), its Claude session and a shell in its folder. The queue
+shows active items (triage, todo, in progress) by default; filter by status to see done or declined ones. The
+filters apply to every group. Two dockets may have sources
 that list the same issue or PR (one fixes it, another tracks it): each keeps its own copy, with its own session.
 Deleting a docket deletes its items, sources, folder and session; Docket refuses while any of its items has a
 session.
@@ -141,10 +142,10 @@ the shim.
 ## First run
 
 1. Settings → Review & enable the GitHub plugin and Git repository.
-2. `+` under Dockets → a name (e.g. `docket`). On its page, Add workspace plugin: Git repository, named e.g.
+2. `+` at the top of the queue → a name (e.g. `docket`). On its page, Add workspace: Git repository, named e.g.
    `code`, repository `owner/docket`. Docket clones it into `~/.docket/dockets/docket/code/repo`. A docket with no
-   workspace plugins is fine for items that aren't code: each item still gets its own folder of local files.
-3. On the docket, Add source (or `+` next to it in the sidebar): a name, `owner/name`, and what becomes a work
+   workspaces is fine for items that aren't code: each item still gets its own folder of local files.
+3. On the docket's page, Add source: a name, `owner/name`, and what becomes a work
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
    docket within a minute. The docket's Claude session, in the panel on its page, can do steps 2 and 3 for you.
 4. Pick an item → Start Claude session. It opens in its docket; PR items get a worktree on the PR branch, and

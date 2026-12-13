@@ -859,6 +859,41 @@ pub fn retry_workspace_plugin(state: State<AppState>, docket: String, name: Stri
     Ok(())
 }
 
+/// New settings for a workspace: its folder is deleted and set up again from them in the
+/// background. Same settings change nothing.
+#[tauri::command]
+pub fn update_workspace_config(
+    state: State<AppState>,
+    docket: String,
+    name: String,
+    config: BTreeMap<String, String>,
+) -> Result<(), String> {
+    check_names(&docket, &name)?;
+    let s = state.0.clone();
+    if docket::begin_reconfigure(&s.store, &docket, &name, config).map_err(err)? {
+        std::thread::spawn(move || {
+            let _ = docket::add(&s.store, &docket, &name);
+        });
+    }
+    Ok(())
+}
+
+/// New settings for a source, then a sync with them in the background.
+#[tauri::command]
+pub fn update_source_config(
+    state: State<AppState>,
+    docket: String,
+    name: String,
+    config: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let rec = state.0.update_source_config(&docket, &name, &config)?;
+    if !rec.paused {
+        let s = state.0.clone();
+        std::thread::spawn(move || s.sync_one(&docket, &name));
+    }
+    Ok(())
+}
+
 /// Take a workspace plugin out of a docket and delete its folder (clones, worktrees and all).
 #[tauri::command]
 pub fn remove_workspace_plugin(state: State<AppState>, docket: String, name: String) -> Result<(), String> {

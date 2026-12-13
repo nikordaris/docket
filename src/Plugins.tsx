@@ -103,7 +103,7 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source" / "Add a workspace plugin": pick an enabled plugin, name it, fill in its settings. */
+/** "New source" / "Add a workspace": pick an enabled plugin, name it, fill in its settings. */
 export function NewFromPlugin(props: {
   title: string;
   plugins: PluginInfo[];
@@ -217,8 +217,54 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   );
 }
 
+/** Change an existing source's or workspace's settings. `note` says what saving does. */
+export function EditConfig(props: {
+  title: string;
+  fields: ConfigField[];
+  config: Record<string, string>;
+  note?: string;
+  onSave: (config: Record<string, string>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [config, setConfig] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="review">
+      <h3>{props.title}</h3>
+      <div className="form">
+        {props.fields.map((f) => (
+          <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
+        ))}
+      </div>
+      {props.note && <p className="muted">{props.note}</p>}
+      <div className="review-actions">
+        <button
+          className="primary"
+          disabled={busy || missing(props.fields, config)}
+          onClick={() => {
+            setBusy(true);
+            props.onSave(config).finally(() => setBusy(false));
+          }}
+        >
+          Save
+        </button>
+        <button onClick={props.onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 /** Settings as `label: value`, with choice values shown by their labels. */
-export function ConfigSummary({ config, fields }: { config: Record<string, string>; fields: ConfigField[] | undefined }) {
+/** `compact`: values only, one line each, with the field labels in a tooltip (for tables). */
+export function ConfigSummary({
+  config,
+  fields,
+  compact = false,
+}: {
+  config: Record<string, string>;
+  fields: ConfigField[] | undefined;
+  compact?: boolean;
+}) {
   return (
     <>
       {Object.entries(config)
@@ -232,9 +278,14 @@ export function ConfigSummary({ config, fields }: { config: Record<string, strin
                   .map((x) => f.options.find((o) => o.value === x)?.label ?? x)
                   .join(", ")
               : v;
-          return (
+          const label = f?.label ?? k;
+          return compact ? (
+            <div key={k} className="config-compact" title={`${label}: ${shown}`}>
+              {shown}
+            </div>
+          ) : (
             <div key={k}>
-              {f?.label ?? k}: <code>{shown}</code>
+              {label}: <code>{shown}</code>
             </div>
           );
         })}

@@ -6,10 +6,11 @@ import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
+import { WorkspacePage } from "./Workspaces";
+import { ChatIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
 import { AllDocketsPage } from "./Home";
-import { Sidebar } from "./Sidebar";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
@@ -42,6 +43,15 @@ function useEvent(name: string, fn: () => void) {
 }
 
 /** An on/off preference kept in localStorage. */
+/** A footer toggle: an icon, its name as the tooltip and label, pressed while its panel shows. */
+function IconToggle({ name, on, onClick, icon, disabled }: { name: string; on: boolean; onClick: () => void; icon: ReactNode; disabled?: boolean }) {
+  return (
+    <button className={`icon-toggle ${on ? "on" : ""}`} onClick={onClick} disabled={disabled} title={name} aria-label={name} aria-pressed={on}>
+      {icon}
+    </button>
+  );
+}
+
 function useStoredFlag(key: string, initial: boolean): [boolean, () => void] {
   const [on, setOn] = useState(() => {
     const v = localStorage.getItem(key);
@@ -72,6 +82,7 @@ function tabPage(tab: string, docket: string | null): Page {
   if (tab === "settings") return { kind: "settings" };
   if (tab === "new-docket") return { kind: "new-docket" };
   if (tab.startsWith("source:") && docket) return { kind: "source", docket, name: tab.slice(7) || null };
+  if (tab.startsWith("workspace:") && docket) return { kind: "workspace", docket, name: tab.slice(10) };
   return { kind: "home" };
 }
 
@@ -80,6 +91,7 @@ function pageTab(p: Page): string {
   if (p.kind === "settings") return "settings";
   if (p.kind === "new-docket") return "new-docket";
   if (p.kind === "source") return `source:${p.name ?? ""}`;
+  if (p.kind === "workspace") return `workspace:${p.name}`;
   return "overview";
 }
 
@@ -87,6 +99,7 @@ function docketTabLabel(id: string): string {
   if (id === "settings") return "Settings";
   if (id === "new-docket") return "New docket";
   if (id.startsWith("source:")) return id.length > 7 ? `Source · ${id.slice(7)}` : "New source";
+  if (id.startsWith("workspace:")) return `Workspace · ${id.slice(10)}`;
   return id;
 }
 
@@ -108,20 +121,30 @@ export default function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [chat, setChat] = useState<Chat>({ state: "none" });
   const [dockets, setDockets] = useState<Docket[]>([]);
-  /** The current docket (kept across restarts): a name, or every docket, or old items in none. */
+  /** The current docket (kept across restarts): a name, or old items in none. */
   const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
   const pickDocket = (d: string) => {
     localStorage.setItem("docket.docket", d);
     setDocketPick(d);
   };
   const hasNone = items.some((i) => !i.docket);
-  // A deleted docket falls back to all (once dockets have loaded).
+  // None picked, or a deleted one, falls back to the first docket (once dockets have loaded);
+  // `ALL_DOCKETS` is left only when there are none.
+  const firstDocket = [...dockets].sort((a, b) => a.name.localeCompare(b.name))[0]?.name ?? ALL_DOCKETS;
   const docket =
-    docketPick === NO_DOCKET ? (hasNone ? NO_DOCKET : ALL_DOCKETS) : !dockets.length || dockets.some((d) => d.name === docketPick) ? docketPick : ALL_DOCKETS;
+    docketPick === NO_DOCKET && hasNone
+      ? NO_DOCKET
+      : !dockets.length
+        ? docketPick === NO_DOCKET
+          ? ALL_DOCKETS
+          : docketPick
+        : dockets.some((d) => d.name === docketPick)
+          ? docketPick
+          : firstDocket;
   const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
 
   /** Open tabs per docket context besides Overview: `source:<name>` (`source:` is a new one),
-   * `settings`, `new-docket`. File tabs are the Viewer's. */
+   * `workspace:<name>`, `settings`, `new-docket`. File tabs are the Viewer's. */
   const [docketTabs, setDocketTabs] = useState<Record<string, string[]>>(() => loadJson("docket.docketTabs", {}));
   /** The last tab shown in each context, `docket:<name>` or `item:<slug>`. */
   const [activeBy, setActiveBy] = useState<Record<string, string>>(() => loadJson("docket.active", {}));
@@ -142,6 +165,7 @@ export default function App() {
   const settings = useSettingsSession(page.kind === "settings");
   /** The docket whose Claude session the panel shows: a docket's context, except its Settings tab. */
   const sessionDocket = !inItem && page.kind !== "settings" ? docketName : null;
+  const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -183,12 +207,10 @@ export default function App() {
     const ctx = docketCtxKey(d);
     go({ ctx, tab: activeBy[ctx] ?? "overview" });
   };
-  /** The Docket menu: switches the queue, and the docket context too when that's what's shown. */
-  const onDocketMenu = (d: string) => (inItem ? pickDocket(d) : openDocket(d));
-  /** Open a page as a tab: a source in its docket's context, anything else in the current one. */
+  /** Open a page as a tab: a source or workspace in its docket's context, anything else in the current one. */
   const setPage = (p: Page) => {
     if (p.kind === "item") return slug ? openItemCtx(slug) : undefined;
-    const ctx = p.kind === "source" ? docketCtxKey(p.docket) : ctxKey;
+    const ctx = p.kind === "source" || p.kind === "workspace" ? docketCtxKey(p.docket) : ctxKey;
     go({ ctx, tab: pageTab(p) });
   };
   const closeDocketTab = (id: string, ctx = ctxKey) => {
@@ -200,6 +222,11 @@ export default function App() {
     if (p.kind === "source" && p.name && nav.tab === "source:") closeDocketTab("source:", docketCtxKey(p.docket));
     setPage(p);
   };
+  // A docket context that resolved to another docket (none picked, or a deleted one) stands for
+  // the one shown, so its tabs and history line up.
+  useEffect(() => {
+    if (!inItem && nav.ctx !== ctxKey) go({ ctx: ctxKey, tab: activeBy[ctxKey] ?? "overview" }, true);
+  });
   // ⌘[ and ⌘] (Ctrl on other systems) step back and forward.
   const keys = { goBack, goForward };
   const keysRef = useRef(keys);
@@ -262,7 +289,7 @@ export default function App() {
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
-  // End the session and release what the docket's workspace plugins prepared; the item stays in its docket.
+  // End the session and release what the docket's workspaces prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
     const b = item.docket;
@@ -356,7 +383,7 @@ export default function App() {
           {item.docket ? (
             <p className="hint">
               Runs in docket <strong>{item.docket.name}</strong> · <code>{item.docket.cwd}</code>
-              {item.docket.dirs.length === 0 && " · its workspace plugins prepare what it needs (e.g. a worktree) when the session starts"}
+              {item.docket.dirs.length === 0 && " · its workspaces prepare what it needs (e.g. a worktree) when the session starts"}
               {item.docket.dirs.length > 0 && (
                 <>
                   {" "}
@@ -436,42 +463,40 @@ export default function App() {
               />
             ) : p.kind === "source" ? (
               <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
+            ) : p.kind === "workspace" ? (
+              <WorkspacePage docket={p.docket} name={p.name} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
             ) : null}
           </div>
         );
       },
     })),
   ];
-  const inPicked = items.filter((i) => docket === ALL_DOCKETS || (docket === NO_DOCKET ? !i.docket : i.docket?.name === docket));
-  const triageCount = inPicked.filter((i) => i.status === "triage").length;
-  const activeCount = inPicked.filter((i) => isActive(i.status)).length;
+  const triageCount = items.filter((i) => i.status === "triage").length;
+  const activeCount = items.filter((i) => isActive(i.status)).length;
 
   return (
-    <div className="app" style={{ gridTemplateColumns: `${sizes.queue}px minmax(0, 1fr)` }}>
-      {/* Left: the docket panel, with its own top and bottom bars around the queue. */}
-      <div className="docket-panel">
+    <div className="app" style={{ gridTemplateColumns: queueOpen ? `${sizes.queue}px minmax(0, 1fr)` : "0 minmax(0, 1fr)" }}>
+      {/* Left: the docket panel, with its own top and bottom bars around the queue. Hidden, not
+          unmounted, when folded away, so its filters and folded groups stay as they were. */}
+      <div className="docket-panel" hidden={!queueOpen}>
         <div className="bar top">
           <strong>Docket</strong>
+          <div className="bar-actions">
+            <button className="link new-docket" aria-label="New docket" title="New docket" onClick={() => setPage({ kind: "new-docket" })}>
+              +
+            </button>
+          </div>
         </div>
-        <Queue
-          items={items}
-          dockets={dockets.map((d) => d.name)}
-          docket={docket}
-          onDocket={onDocketMenu}
-          home={!inItem}
-          onHome={() => openDocket(docket)}
-          selected={inItem ? slug : null}
-          onSelect={openItemCtx}
-        >
-          <Sidebar current={page} docket={docketName} onDocket={openDocket} onOpen={setPage} />
-        </Queue>
+        <Queue items={items} dockets={dockets} docket={docket} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active
           </span>
         </div>
       </div>
-      <Splitter area="docket" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
+      {queueOpen && (
+        <Splitter area="docket" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
+      )}
       {/* Right: everything else, with its own top and bottom bars. */}
       <div className="main-panel">
         <div className="bar top">
@@ -580,26 +605,12 @@ export default function App() {
         </main>
         <div className="bar bottom">
           <div className="bar-actions">
-            <button className={chatOpen ? "on" : ""} onClick={toggleChat} title={chatOpen ? "Hide the Claude panel" : "Show the Claude panel"}>
-              Claude
-            </button>
+            <IconToggle name="Docket" on={queueOpen} onClick={toggleQueue} icon={<PanelLeftIcon />} />
+            <IconToggle name="Claude" on={chatOpen} onClick={toggleChat} icon={<ChatIcon />} />
           </div>
           <div className="bar-actions">
-            <button
-              className={filesOn ? "on" : ""}
-              onClick={toggleFiles}
-              disabled={inItem && !item}
-              title={showFiles ? "Hide the file tree" : "Show the file tree"}
-            >
-              Files
-            </button>
-            <button
-              className={shellOpen ? "on" : ""}
-              onClick={toggleShell}
-              title={shellOpen ? "Hide the terminal" : "Show the terminal"}
-            >
-              Terminal
-            </button>
+            <IconToggle name="Files" on={filesOn} onClick={toggleFiles} disabled={inItem && !item} icon={<FolderIcon />} />
+            <IconToggle name="Terminal" on={shellOpen} onClick={toggleShell} icon={<TerminalIcon />} />
           </div>
         </div>
       </div>

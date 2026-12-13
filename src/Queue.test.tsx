@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Item } from "./lib/api";
 
 const api = vi.hoisted(() => ({ setStatus: vi.fn(async () => {}), setUserTags: vi.fn() }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
 
-import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
+import { ALL_DOCKETS, Queue } from "./Queue";
 
 const item = (slug: string, source: string, ws: string | null, extra: Partial<Item> = {}): Item => ({
   slug,
@@ -34,54 +33,70 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** The queue as App drives it: App holds the current docket. */
-function Harness({ start = ALL_DOCKETS, onDocket = () => {} }: { start?: string; onDocket?: (d: string) => void }) {
-  const [docket, setDocket] = useState(start);
-  return (
-    <Queue
-      items={items}
-      dockets={["ops", "web"]}
-      docket={docket}
-      onDocket={(d) => {
-        onDocket(d);
-        setDocket(d);
-      }}
-      selected={null}
-      home={false}
-      onHome={vi.fn()}
-      onSelect={vi.fn()}
-    />
-  );
-}
+const dockets = [
+  { name: "web", plugins: [] },
+  { name: "ops", plugins: [{ name: "code", plugin: "git", config: {}, status: "error" as const, error: "boom" }] },
+];
+const show = (props: Partial<Parameters<typeof Queue>[0]> = {}) => {
+  const onDocket = vi.fn();
+  const onSelect = vi.fn();
+  render(<Queue items={items} dockets={dockets} docket="web" onDocket={onDocket} selected={null} home={false} onSelect={onSelect} {...props} />);
+  return { onDocket, onSelect };
+};
+const group = (name: string) => screen.getByRole("region", { name });
+const groupTitles = (name: string) => within(group(name)).queryAllByText(/^Item /).map((e) => e.textContent);
 
 describe("Queue dockets", () => {
-  it("shows every docket merged, with each item's docket", () => {
-    render(<Harness />);
-    expect(titles().sort()).toEqual(["Item a", "Item b", "Item c", "Item d"]);
-    expect(screen.getAllByText("web ·")).toHaveLength(2);
-    expect(screen.getByText("no docket ·")).toBeTruthy();
-    expect(screen.getByText("All dockets", { selector: ".title" })).toBeTruthy();
+  it("groups items under their docket, by name, with old items in no docket last", () => {
+    show();
+    const heads = screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"));
+    expect(heads).toEqual(["ops", "web", "No docket"]);
+    expect(groupTitles("web").sort()).toEqual(["Item a", "Item b"]);
+    expect(groupTitles("ops")).toEqual(["Item c"]);
+    expect(groupTitles("No docket")).toEqual(["Item d"]);
+    expect(within(group("web")).getByText("2 to triage")).toBeTruthy();
+    // A docket whose workspace failed shows it on its header.
+    expect(group("ops").querySelector(".dot.err")).toBeTruthy();
   });
 
-  it("narrows to one docket, and the source filter works inside it", () => {
-    const onDocket = vi.fn();
-    render(<Harness onDocket={onDocket} />);
-    fireEvent.change(screen.getByLabelText("Docket"), { target: { value: "web" } });
-    expect(onDocket).toHaveBeenCalledWith("web");
-    expect(titles().sort()).toEqual(["Item a", "Item b"]);
-    expect(screen.getByText("web", { selector: ".title" })).toBeTruthy();
-    const sources = [...(screen.getByLabelText("Filter by source") as HTMLSelectElement).options].map((o) => o.textContent);
-    expect(sources).toEqual(["All sources", "issues", "prs"]);
+  it("a header opens its docket; the chevron folds it, and that's remembered", () => {
+    const { onDocket } = show();
+    fireEvent.click(within(group("ops")).getByText("ops"));
+    expect(onDocket).toHaveBeenCalledWith("ops");
+    fireEvent.click(screen.getByLabelText("Collapse web"));
+    expect(groupTitles("web")).toEqual([]);
+    expect(onDocket).toHaveBeenCalledTimes(1);
+    cleanup();
+    show({ docket: "ops" });
+    expect(groupTitles("web")).toEqual([]);
+    fireEvent.click(screen.getByLabelText("Expand web"));
+    expect(groupTitles("web").sort()).toEqual(["Item a", "Item b"]);
+  });
+
+  it("unfolds the docket of what's open", () => {
+    localStorage.setItem("docket.collapsed", JSON.stringify(["web", "ops"]));
+    show({ selected: "c" });
+    expect(groupTitles("ops")).toEqual(["Item c"]);
+    expect(groupTitles("web")).toEqual([]);
+  });
+
+  it("marks the current docket's header when its context is shown", () => {
+    show({ home: true });
+    expect(group("web").querySelector(".group-head")?.getAttribute("aria-current")).toBe("page");
+    expect(group("ops").querySelector(".group-head")?.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("filters apply in every group", () => {
+    show();
     fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "prs" } });
-    expect(titles()).toEqual(["Item a"]);
-    // Switching dockets clears a source filter that may not exist there.
-    fireEvent.change(screen.getByLabelText("Docket"), { target: { value: "ops" } });
-    expect(titles()).toEqual(["Item c"]);
+    expect(groupTitles("web")).toEqual(["Item a"]);
+    expect(groupTitles("ops")).toEqual(["Item c"]);
+    expect(within(group("No docket")).getByText("Nothing matches the filters.")).toBeTruthy();
   });
 
-  it("lists old items in no docket on their own", () => {
-    render(<Harness start={NO_DOCKET} />);
-    expect(titles()).toEqual(["Item d"]);
+  it("says how to start with no dockets", () => {
+    show({ items: [], dockets: [], docket: ALL_DOCKETS });
+    expect(screen.getByText(/No dockets yet/)).toBeTruthy();
   });
 });
 
@@ -94,7 +109,7 @@ describe("Queue status", () => {
     item("z", "prs", "web", { status: "declined" }),
   ];
   const showMixed = (selected: string | null = null) =>
-    render(<Queue items={mixed} dockets={["web"]} docket="web" onDocket={vi.fn()} selected={selected} home={false} onHome={vi.fn()} onSelect={vi.fn()} />);
+    render(<Queue items={mixed} dockets={[{ name: "web", plugins: [] }]} docket="web" onDocket={vi.fn()} selected={selected} home={false} onSelect={vi.fn()} />);
 
   it("shows active items by default; done and declined (the archive) on request", () => {
     showMixed();

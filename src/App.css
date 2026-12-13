@@ -1,6 +1,6 @@
 :root {
   --bg: #f6f7f9;
-  /* Between panels (queue filters, the pinned Docket row, the sidebar); items use a plain 1px line. */
+  /* Between panels (queue filters, docket group headers); items use a plain 1px line. */
   --panel-sep: 4px double var(--line);
   --panel: #ffffff;
   --line: #e2e5ea;
@@ -54,6 +54,7 @@ button { font: inherit; color: inherit; background: var(--panel); border: 1px so
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
 button.link { border: none; background: none; color: var(--accent); padding: 0 4px; }
+button.link:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 4px; }
 input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .muted { color: var(--muted); }
@@ -75,6 +76,10 @@ code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .bar-actions button { border: none; background: none; }
 .bar.bottom .bar-actions button { font-size: 12px; padding: 2px 8px; }
 .bar-actions button.on { background: var(--sel); }
+.bar.bottom .bar-actions button.icon-toggle { display: grid; place-items: center; padding: 3px 6px; color: var(--muted); border-radius: 4px; }
+.bar.bottom .bar-actions button.icon-toggle:hover { color: var(--text); background: color-mix(in srgb, var(--sel) 60%, transparent); }
+.bar.bottom .bar-actions button.icon-toggle.on { color: var(--accent); background: var(--sel); }
+.docket-panel[hidden] { display: none; }
 .bar-actions button:disabled { opacity: 0.4; cursor: default; }
 
 /* Drag handles on panel edges: sit over the border, on top of the panel. */
@@ -93,15 +98,6 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .placeholder { display: grid; place-items: center; color: var(--muted); }
 
 .queue { flex: 1; background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-/* The pinned Docket row: shaped like a work item, but it sits on a shelf (the app background, closed off
-   with the panel separator) with an icon tile, and stays put while the queue scrolls. */
-.queue li.queue-home { position: sticky; top: 0; z-index: 1; display: flex; gap: 10px; align-items: center; background: var(--bg); border-bottom: var(--panel-sep); }
-.queue li.queue-home:hover { background: color-mix(in srgb, var(--sel) 50%, var(--bg)); }
-.queue li.queue-home.sel { background: var(--sel); }
-.queue-home .home-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 700; font-size: 14px; }
-.queue-home .home-text { flex: 1; min-width: 0; }
-.queue-home .title { font-weight: 600; }
-.queue-home .src { white-space: normal; }
 .home .stats { display: flex; gap: 12px; margin: 12px 0 8px; flex-wrap: wrap; }
 .home .stat { display: flex; flex-direction: column; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; min-width: 110px; }
 .home .stat strong { font-size: 22px; }
@@ -111,9 +107,21 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .home-list li:hover { background: var(--sel); }
 .link-head { cursor: pointer; display: flex; align-items: center; gap: 8px; }
 .link-head:hover { color: var(--accent); }
+/* The queue: a group per docket. Its header sticks while its items scroll under it. */
+.queue-list { flex: 1; min-height: 0; overflow: auto; }
+.queue .group-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 4px; background: var(--bg); border-bottom: var(--panel-sep); border-left: 3px solid transparent; cursor: pointer; }
+.queue .group-head:hover { background: color-mix(in srgb, var(--sel) 50%, var(--bg)); }
+.queue .group-head.sel { background: var(--sel); border-left-color: var(--accent); }
+.queue .group-head .fold { border: none; background: none; padding: 0 2px; width: 18px; color: var(--muted); font-size: 11px; }
+.queue .group-head .fold:hover { color: var(--accent); }
+.queue .group-head .home-icon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 700; font-size: 12px; }
+.queue .group-head .title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue .group-head .when { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.queue-empty { padding: 12px; }
+.queue .group li { padding-left: 21px; }
 .queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: var(--panel-sep); }
 .toggle { color: var(--muted); display: flex; gap: 6px; align-items: center; }
-.queue ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.queue ul { list-style: none; margin: 0; padding: 0; }
 .queue li { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .queue li { border-left: 3px solid transparent; padding-left: 9px; }
 .queue li.sel { background: var(--sel); border-left-color: var(--accent); }
@@ -182,18 +190,10 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .shell { grid-area: shell; min-height: 0; background: var(--term); border-top: 1px solid var(--line); }
 .term { width: 100%; height: 100%; min-height: 0; flex: 1; padding: 4px; }
 
-/* Sources and workspaces under the queue list, and their pages in the main area. */
-.queue ul { flex: 1; }
-.sidebar { flex: none; max-height: 40%; overflow: auto; border-top: var(--panel-sep); }
-.side-section { padding: 6px 0; }
-.side-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 12px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
-.side-head button { font-size: 16px; line-height: 1; }
-.sidebar ul { flex: none; }
-.sidebar li { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: none; }
-.sidebar li.nested { padding-left: 28px; font-size: 12px; }
-.sidebar li .add-source { margin-left: auto; font-size: 14px; line-height: 1; visibility: hidden; }
-.sidebar li:hover .add-source, .sidebar li.sel .add-source { visibility: visible; }
-.queue .ws { color: var(--muted); font-size: 11px; white-space: nowrap; }
+/* Source and workspace pages in the main area. */
+button.link.row-name { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: inherit; }
+button.link.row-name:hover { background: none; color: var(--accent); }
+.config-compact { max-width: 24em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
 .dot.ok { background: #2e9e5b; }
 .dot.err { background: var(--err); }

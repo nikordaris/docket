@@ -83,6 +83,8 @@ pub fn run() {
             app::disable_plugin,
             app::list_sources,
             app::create_source,
+            app::update_source_config,
+            app::update_workspace_config,
             app::set_source_paused,
             app::delete_source,
             app::sync_now,
