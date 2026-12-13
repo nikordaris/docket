@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useEffect } from "react";
 import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // These tests click through the whole app. On a busy CI runner a screen can take longer than the
@@ -8,6 +9,8 @@ configure({ asyncUtilTimeout: 5000 });
 
 const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 let dockets = [{ name: "web", plugins: [] }];
+/** The dockets whose file roots were asked for. */
+const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
 vi.mock("./lib/api", () => ({
   api: new Proxy(
     {},
@@ -17,6 +20,8 @@ vi.mock("./lib/api", () => ({
           ? async () => [item]
           : k === "listDockets"
             ? async () => dockets
+            : k === "docketRoots"
+              ? async (name: string | null) => (rootsAsked.push(name), [])
             : k === "openDocketSession"
               ? async (name: string) => `dk-docket-${name}`
               : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
@@ -29,19 +34,27 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
-vi.mock("./Viewer", () => ({
-  // Tabs, history buttons and the active fixed tab's view; enough to drive navigation.
-  Viewer: ({
+vi.mock("./Viewer", async () => ({
+  // Tabs, history buttons and the active fixed tab's view; enough to drive navigation. Loads its file
+  // roots when they change, as the real one does.
+  Viewer: function Viewer({
     fixed,
     active,
     onActivate,
     nav,
+    loadRoots,
+    rootsKey,
   }: {
     fixed: { id: string; label: string; render: () => React.ReactNode }[];
     active: string;
     onActivate: (id: string) => void;
     nav: { back: () => void; forward: () => void; canBack: boolean; canForward: boolean };
-  }) => (
+    loadRoots: () => Promise<unknown>;
+    rootsKey: string;
+  }) {
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => void loadRoots(), [rootsKey]);
+    return (
     <div className="viewer">
       <button aria-label="Back" disabled={!nav.canBack} onClick={nav.back} />
       <button aria-label="Forward" disabled={!nav.canForward} onClick={nav.forward} />
@@ -53,7 +66,8 @@ vi.mock("./Viewer", () => ({
       <div data-testid="active">{active}</div>
       {fixed.find((t) => t.id === active)?.render()}
     </div>
-  ),
+    );
+  },
   DocView: () => null,
 }));
 vi.mock("./Queue", () => ({
@@ -98,7 +112,20 @@ vi.mock("./Dockets", () => ({
       <button onClick={() => onOpen({ kind: "source", docket: name, name: "gh" })}>Open source gh</button>
     </div>
   ),
-  NewDocketPage: () => <div>new docket</div>,
+  // Creating "fresh" adds it to the list the backend returns, as create_docket does.
+  NewDocketPage: ({ onCreated }: { onCreated: (name: string) => void }) => (
+    <div>
+      new docket
+      <button
+        onClick={() => {
+          dockets = [...dockets, { name: "fresh", plugins: [] }];
+          onCreated("fresh");
+        }}
+      >
+        Create fresh
+      </button>
+    </div>
+  ),
 }));
 vi.mock("./Home", () => ({ AllDocketsPage: () => <div>all dockets page</div> }));
 vi.mock("./Setup", () => ({ SetupBanner: () => null, ToolsSection: () => null }));
@@ -109,6 +136,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   dockets = [{ name: "web", plugins: [] }];
+  rootsAsked.length = 0;
 });
 
 const shell = () => screen.getByText("term:shell").closest("section") as HTMLElement;
@@ -214,6 +242,26 @@ describe("dockets", () => {
     expect(screen.getByText(/Pick a docket to manage it/)).toBeTruthy();
     expect(screen.queryByText("term:agent")).toBeNull();
     expect((screen.getByText("term:home").closest("section") as HTMLElement).hidden).toBe(false);
+  });
+
+  it("opens a new docket once it's created", async () => {
+    render(<App />);
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New docket" }));
+    fireEvent.click(await screen.findByText("Create fresh"));
+    expect(await screen.findByText("docket page fresh")).toBeTruthy();
+    expect(screen.getByText("current:fresh")).toBeTruthy();
+    expect(screen.queryByText("new docket")).toBeNull();
+  });
+
+  it("forgets a remembered docket that's gone when there are none, without reading its folder", async () => {
+    dockets = [];
+    localStorage.setItem("docket.docket", "gone");
+    render(<App />);
+    expect(await screen.findByText("all dockets page")).toBeTruthy();
+    expect(screen.getByText("current:none")).toBeTruthy();
+    await waitFor(() => expect(rootsAsked).toContain(null));
+    expect(rootsAsked).not.toContain("gone");
   });
 
   it("starts on the first docket when none is picked", async () => {

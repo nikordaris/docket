@@ -196,7 +196,7 @@ esac
         fs::write(store.root.join("ctl").join(name), body).unwrap();
     }
 
-    fn list_json(items: &[(&str, &str)]) -> String {
+    pub fn list_json(items: &[(&str, &str)]) -> String {
         let v: Vec<_> = items
             .iter()
             .map(|(id, at)| serde_json::json!({"id": id, "title": format!("T {id}"), "updatedAt": at, "tags": {"k": "v"}, "payload": {}}))

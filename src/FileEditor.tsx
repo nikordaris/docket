@@ -6,7 +6,7 @@ import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { baseName, rangeHeading, type FileTab } from "./lib/files";
+import { baseName, rangeHeading, readOnlyReason, type FileTab } from "./lib/files";
 import { capSelection, type Selection } from "./lib/selection";
 
 const dark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
@@ -86,7 +86,7 @@ export function FileEditor(props: {
           <button onClick={props.onKeep}>Keep mine</button>
         </div>
       )}
-      {tab.readOnly && <div className="disk-banner muted">Read-only: Docket rewrites this file from the source on every sync.</div>}
+      {tab.readOnly && <div className="disk-banner muted">{readOnlyReason(tab.path)}</div>}
       <CodeMirror
         value={tab.content}
         height="100%"

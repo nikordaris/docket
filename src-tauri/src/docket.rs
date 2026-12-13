@@ -10,7 +10,7 @@
 //! "the workspace" (`"workspace"` on stdin, `DOCKET_WORKSPACE`): it is the plugin's work area.
 use crate::plugin;
 use crate::source::{self, Limits, Program, SourceError};
-use crate::store::{ItemRecord, PluginInstance, PluginKind, SourceRecord, Store, DocketRecord, WorkspaceStatus, write_atomic};
+use crate::store::{ItemRecord, PluginInstance, PluginKind, SourceRecord, Status, Store, DocketRecord, WorkspaceStatus, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -308,14 +308,55 @@ pub fn update_source_config(
     res
 }
 
-/// Take a source out of a docket. Its items stay in the docket; nothing syncs them.
-pub fn remove_source(store: &Store, ws: &str, name: &str) -> Result<(), DocketError> {
+/// What removing a source did to its items.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct RemovedSource {
+    /// Still in triage (never accepted, never worked on): deleted with the source.
+    pub removed: usize,
+    /// Accepted or worked on: kept in the docket, detached from the source.
+    pub kept: usize,
+}
+
+/// The `source` of an item whose source was removed: no source can have this name (names are
+/// lowercase letters, digits and dashes), so sync never touches the item again. Adding a source with
+/// the old name back picks it up again (same slug).
+pub fn detached_source(name: &str) -> String {
+    format!("{name} (removed)")
+}
+
+/// Take a source out of a docket. Items still in triage go with it; the rest stay in the docket,
+/// detached from the source so nothing syncs them. A triage item that was already opened (a session,
+/// or folders its workspaces prepared) is kept too, so nothing is lost.
+pub fn remove_source(store: &Store, ws: &str, name: &str) -> Result<RemovedSource, DocketError> {
     let found = update_sources(store, ws, |list| {
         let n = list.len();
         list.retain(|s| s.name != name);
         list.len() != n
     })?;
-    if found { Ok(()) } else { Err(DocketError::NoSource(ws.into(), name.into())) }
+    if !found {
+        return Err(DocketError::NoSource(ws.into(), name.into()));
+    }
+    let mut out = RemovedSource::default();
+    let mine = store.list_items()?.into_iter().filter(|i| i.source == name && i.docket.as_ref().is_some_and(|b| b.name == ws));
+    for item in mine {
+        let untouched = item.status == Status::Triage && item.session.is_none() && item.docket.as_ref().is_none_or(|b| b.dirs.is_empty());
+        if untouched {
+            let _ = fs::remove_dir_all(store.docket_item_dir(ws, &item.slug));
+            fs::remove_dir_all(store.item_dir(&item.slug))?;
+            out.removed += 1;
+        } else {
+            let kept = store.update_item(&item.slug, |now| {
+                let mut r = now?;
+                r.source = detached_source(name);
+                Some(r)
+            })?;
+            if let Some(r) = kept {
+                mirror(store, ws, &r)?;
+            }
+            out.kept += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// Delete a docket: its docket (the items in it), its sources, and its folder with every clone
@@ -736,6 +777,37 @@ esac
     }
 
     #[test]
+    fn removing_a_source_drops_its_triage_items_and_detaches_the_rest() {
+        use crate::sync::tests::{ctl, fake_source_in, list_json};
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        fake_source_in(&store, "a", "prs");
+        fake_source_in(&store, "a", "issues");
+        ctl(&store, "list.out", &list_json(&[("1", "t"), ("2", "t"), ("3", "t"), ("4", "t")]));
+        crate::sync::sync(&store, "a", "prs").unwrap();
+        crate::sync::sync(&store, "a", "issues").unwrap();
+        let slug = |id: &str| crate::source::item_slug("a", "prs", id);
+        // 1 stays in triage; 2 was accepted; 3 is in triage but has a session; 4 was declined.
+        store.update_item(&slug("2"), |r| r.map(|mut r| (r.status = Status::Todo, r).1)).unwrap();
+        store.update_item(&slug("3"), |r| r.map(|mut r| (r.session = Some("dk-x".into()), r).1)).unwrap();
+        store.update_item(&slug("4"), |r| r.map(|mut r| (r.status = Status::Declined, r).1)).unwrap();
+
+        assert_eq!(remove_source(&store, "a", "prs").unwrap(), RemovedSource { removed: 1, kept: 3 });
+        assert!(store.read_item(&slug("1")).unwrap().is_none());
+        assert!(!store.docket_item_dir("a", &slug("1")).exists());
+        for id in ["2", "3", "4"] {
+            let i = store.read_item(&slug(id)).unwrap().unwrap();
+            assert_eq!(i.source, "prs (removed)");
+            assert_eq!(i.docket.unwrap().name, "a");
+            let mirrored: ItemRecord = serde_json::from_slice(&fs::read(store.docket_item_dir("a", &slug(id)).join("item.json")).unwrap()).unwrap();
+            assert_eq!(mirrored.source, "prs (removed)");
+        }
+        // The other source's items are untouched, triage and all.
+        let others = store.list_items().unwrap().into_iter().filter(|i| i.source == "issues").count();
+        assert_eq!(others, 4);
+    }
+
+    #[test]
     fn sources_are_added_paused_and_removed_per_docket() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
@@ -751,7 +823,7 @@ esac
         set_source_paused(&store, "b", "prs", true).unwrap();
         assert!(store.read_source("b", "prs").unwrap().unwrap().paused);
         assert!(!store.read_source("a", "prs").unwrap().unwrap().paused);
-        remove_source(&store, "b", "prs").unwrap();
+        assert_eq!(remove_source(&store, "b", "prs").unwrap(), RemovedSource::default());
         assert!(matches!(remove_source(&store, "b", "prs"), Err(DocketError::NoSource(..))));
         assert_eq!(store.list_sources().unwrap().len(), 1);
         store.disable(PluginKind::Source, "fake").unwrap();

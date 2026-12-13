@@ -346,11 +346,11 @@ impl Inner {
     }
 
     /// Take a source out of its docket. Its items stay in the docket.
-    pub fn delete_source(&self, ws: &str, name: &str) -> Result<(), String> {
+    pub fn delete_source(&self, ws: &str, name: &str) -> Result<docket::RemovedSource, String> {
         check_names(ws, name)?;
-        docket::remove_source(&self.store, ws, name).map_err(err)?;
+        let out = docket::remove_source(&self.store, ws, name).map_err(err)?;
         self.status.lock().unwrap().remove(&source_key(ws, name));
-        Ok(())
+        Ok(out)
     }
 
     pub fn plugin_infos(&self, kind: PluginKind) -> Result<Vec<PluginInfo>, String> {
@@ -818,9 +818,9 @@ pub fn set_source_paused(state: State<AppState>, docket: String, name: String, p
     state.0.set_source_paused(&docket, &name, paused).map(|_| ())
 }
 
-/// Remove a source from its docket. Its items stay in the docket.
+/// Remove a source from its docket: its triage items go with it, the rest stay, detached.
 #[tauri::command]
-pub fn delete_source(state: State<AppState>, docket: String, name: String) -> Result<(), String> {
+pub fn delete_source(state: State<AppState>, docket: String, name: String) -> Result<docket::RemovedSource, String> {
     state.0.delete_source(&docket, &name)
 }
 
