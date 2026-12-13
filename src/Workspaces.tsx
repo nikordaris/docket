@@ -119,6 +119,7 @@ export function WorkspacePage({ name, onOpen, onGone }: { name: string | null; o
           </button>
         </div>
       </div>
+      {error && <p className="error">{error}</p>}
       <h3>Sources</h3>
       {mine.length ? (
         <ul className="home-list">
@@ -139,7 +140,6 @@ export function WorkspacePage({ name, onOpen, onGone }: { name: string | null; o
       )}
       <h3>Plugins</h3>
       {!hasEnabled && <p className="warn">No workspace plugin is enabled. Review and enable one in Settings to add a repo.</p>}
-      {error && <p className="error">{error}</p>}
       {adding && (
         <NewFromPlugin
           title={`Add a plugin to ${w.name}`}
