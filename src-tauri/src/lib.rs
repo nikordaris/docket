@@ -94,6 +94,7 @@ pub fn run() {
             app::remove_workspace_plugin,
             app::open_settings_session,
             app::open_docket_session,
+            app::docket_roots,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

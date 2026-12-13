@@ -25,7 +25,33 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
-vi.mock("./Viewer", () => ({ Viewer: () => <div className="viewer">viewer</div> }));
+vi.mock("./Viewer", () => ({
+  // Tabs, history buttons and the active fixed tab's view; enough to drive navigation.
+  Viewer: ({
+    fixed,
+    active,
+    onActivate,
+    nav,
+  }: {
+    fixed: { id: string; label: string; render: () => React.ReactNode }[];
+    active: string;
+    onActivate: (id: string) => void;
+    nav: { back: () => void; forward: () => void; canBack: boolean; canForward: boolean };
+  }) => (
+    <div className="viewer">
+      <button aria-label="Back" disabled={!nav.canBack} onClick={nav.back} />
+      <button aria-label="Forward" disabled={!nav.canForward} onClick={nav.forward} />
+      {fixed.map((t) => (
+        <button key={t.id} onClick={() => onActivate(t.id)}>
+          tab:{t.label}
+        </button>
+      ))}
+      <div data-testid="active">{active}</div>
+      {fixed.find((t) => t.id === active)?.render()}
+    </div>
+  ),
+  DocView: () => null,
+}));
 vi.mock("./Queue", () => ({
   ALL_DOCKETS: "",
   NO_DOCKET: "\u0000none",
@@ -133,7 +159,7 @@ describe("terminal toggle", () => {
     const settings = await screen.findByText("term:settings-shell");
     expect(settings.closest("section")?.hidden).toBe(false);
     expect(shell().hidden).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await waitFor(() => expect(shell().hidden).toBe(false));
     expect(settings.closest("section")?.hidden).toBe(true);
   });
@@ -187,5 +213,57 @@ describe("dockets", () => {
     render(<App />);
     expect(await screen.findByText("all dockets page")).toBeTruthy();
     expect(screen.getByText("current:all")).toBeTruthy();
+  });
+});
+
+describe("tabs and history", () => {
+  it("opens a docket's sources as tabs next to its Overview, and walks back and forward across contexts", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByText("Open docket web"));
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    fireEvent.click(screen.getByText("Open source gh"));
+    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
+    expect(screen.getByText("source page")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("tab:Overview"));
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    fireEvent.click(await screen.findByText("Item A"));
+    await screen.findByText("term:shell");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("source page")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("all dockets page")).toBeTruthy();
+    expect(screen.getByText("current:all")).toBeTruthy();
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    await screen.findByText("term:shell");
+    expect(screen.getByTestId("active").textContent).toBe("doc.md");
+    expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps each docket's tabs to itself", async () => {
+    dockets = [
+      { name: "web", plugins: [] },
+      { name: "ops", plugins: [] },
+    ];
+    render(<App />);
+    fireEvent.click(await screen.findByText("Open source gh"));
+    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
+    fireEvent.click(screen.getByText("All dockets"));
+    await screen.findByText("all dockets page");
+    expect(screen.queryByText("tab:Source · gh")).toBeNull();
+  });
+
+  it("goes back with ⌘[", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByText("Open source gh"));
+    await screen.findByText("source page");
+    fireEvent.keyDown(window, { key: "[", metaKey: true });
+    await waitFor(() => expect(screen.queryByText("source page")).toBeNull());
+    expect(screen.getByText("all dockets page")).toBeTruthy();
   });
 });

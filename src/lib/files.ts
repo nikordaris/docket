@@ -63,6 +63,41 @@ export function loadedFolders(nodes: FileNode[], out: string[] = []): string[] {
   return out;
 }
 
+/** The next step to show `path` in the tree: load a folder on the way, or it's ready (every folder
+ * down to it is loaded), or it isn't there. */
+export type RevealStep = { kind: "load"; dir: string } | { kind: "ready" } | { kind: "missing" };
+
+export function revealStep(nodes: FileNode[], path: string): RevealStep {
+  const under = (id: string) => path === id || path.startsWith(id + "/");
+  let n = nodes.filter((r) => path.startsWith(r.id + "/")).sort((a, b) => b.id.length - a.id.length)[0];
+  while (n) {
+    if (!n.loaded) return { kind: "load", dir: n.id };
+    const next = (n.children ?? []).find((c) => under(c.id));
+    if (!next) break;
+    if (next.id === path) return { kind: "ready" };
+    if (!next.children) break;
+    n = next;
+  }
+  return { kind: "missing" };
+}
+
+/** What a docket context's file tree shows: only what the user configures.
+ * - A docket (`root` is `dockets/<name>`): `docket.json`, `sources.json` and the `items.json` index.
+ *   Its `items/` (each item has its own tree) and workspace plugin folders (clones, worktrees) are hidden.
+ * - Every docket (`root` is the Docket folder): the plugin folders and each docket's files as above.
+ *   Hidden: `.internal/` (Docket's hook scripts, session settings and plugin enable records), `items/`,
+ *   `run/` and anything else Docket keeps there. */
+export function docketVisible(root: string, path: string, scope: "docket" | "all"): boolean {
+  if (!path.startsWith(root + "/")) return false;
+  let parts = path.slice(root.length + 1).split("/");
+  const DOCKET_FILES = ["docket.json", "sources.json", "items.json"];
+  if (scope === "docket") return parts.length === 1 && DOCKET_FILES.includes(parts[0]);
+  if (parts[0] === "source-plugins" || parts[0] === "workspace-plugins") return true;
+  if (parts[0] !== "dockets") return false;
+  parts = parts.slice(1);
+  return parts.length <= 1 || (parts.length === 2 && DOCKET_FILES.includes(parts[1]));
+}
+
 /** Paths inside a `.git` folder (noisy, never shown). */
 export const inGitDir = (path: string) => /(^|\/)\.git(\/|$)/.test(path);
 
@@ -148,5 +183,6 @@ export function labelFor(path: string, roots: { label: string; path: string }[])
   const r = roots.filter((r) => path === r.path || path.startsWith(r.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
   if (!r) return baseName(path);
   const rest = path.slice(r.path.length + 1);
-  return r.label === "Item" ? rest : `${r.label}/${rest}`;
+  // The main root of a context (an item's folder, the Docket folder) needs no prefix.
+  return r.label === "Item" || r.label === "Docket" ? rest : `${r.label}/${rest}`;
 }

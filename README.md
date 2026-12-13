@@ -49,6 +49,13 @@ the Herdr session (default: Herdr's default session). `npm run tauri dev` runs w
 - `workspace-plugins/` — the bundled git plugin and the workspace plugin contract (`README.md`); copied to
   `~/.docket/workspace-plugins/` on start.
 
+The top of `~/.docket` holds what's yours: `dockets/`, `items/` and the two plugin folders.
+Docket's own files go in `~/.docket/.internal/`: the hook scripts item sessions run (`bin/`, rewritten when a
+session opens), the Settings and Docket sessions' folders and Claude settings (`sessions/`), and the plugin enable
+records (`enabled-*.json`, changed only by enabling a plugin in Settings). Older versions kept these at the top;
+Docket moves them on start, leaving the old `bin/` until every item that uses it has been reopened (a running
+session's hooks still point there).
+
 Both use reviewed, then enabled **plugins** and named **instances** of them with settings.
 A **docket** is a queue of work items and the place they're worked on: `~/.docket/dockets/<name>/`. It's filled by
 the **sources** that belong to it. A source says what needs you: the GitHub plugin plus `repo=owner/name` and
@@ -105,9 +112,9 @@ through Tauri's fs plugin, which only reaches folders of items you've opened.
 
 Settings holds global things: the source and workspace plugins (review and enable them here) and a Claude
 session that writes and edits plugins. The session starts when you open Settings and stays attached; it runs in
-`~/.docket/sessions/settings/` with the two plugin folders as its working directories, and its Claude settings
-(`sessions/settings.json`, outside its folder) keep it away from items, dockets (and the sources in them) and the enabled
-records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
+`~/.docket/.internal/sessions/settings/` with the two plugin folders as its working directories, and its Claude
+settings (`.internal/sessions/settings.json`, outside its folder) keep it away from items, dockets (and the sources in
+them) and the enabled records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
 session's instructions or settings, Docket restarts it the next time you open Settings.
 
 ## Claude sessions change the docket through MCP

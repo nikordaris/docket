@@ -1,90 +1,118 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdown } from "./lib/markdown";
 import { selectionIn, type Selection } from "./lib/selection";
-import { api, type DocTab, type Root } from "./lib/api";
+import type { DocTab, Root } from "./lib/api";
 import { isDirty, isReadOnly, labelFor, tabsReducer } from "./lib/files";
 import { loadTab, readText, saveText } from "./lib/fsio";
 import { Explorer } from "./Explorer";
 import { ask } from "./lib/ask";
 import { FileEditor } from "./FileEditor";
 
-const storeKey = (slug: string) => `docket.tabs.${slug}`;
+const storeKey = (ctx: string) => `docket.tabs.${ctx}`;
+
+/** A tab the context provides (a rendered doc, the Docket overview, a source page…), as opposed
+ * to a file tab opened from the explorer. Ids never start with `/`; file tab ids are paths. */
+export type FixedTab = { id: string; label: string; closable?: boolean; render: () => ReactNode };
+
+export type HistoryNav = { canBack: boolean; canForward: boolean; back: () => void; forward: () => void };
+
+const isPath = (id: string) => id.startsWith("/");
 
 /**
- * One item's documents and files. Doc tabs (doc.md, notes) are rendered Markdown; file tabs, opened
- * from the explorer, are editable. Keyed by item, so all of this state is per item.
+ * One context's content panel (the Docket, or an item): its tabs, what the active one shows, and
+ * its file tree. The context provides the fixed tabs; file tabs open from the explorer and are
+ * editable. Which tab is active is up to the caller (it keeps the history), so activating an id
+ * that's a path opens that file. Keyed by context, so the file state is per context.
  */
 export function Viewer(props: {
-  slug: string;
-  tabs: DocTab[];
-  /** Changes when the item's docket binding changes, to refetch the explorer roots. */
-  bindingKey: string;
+  /** `docket` or `item:<slug>`; where the open files are remembered. */
+  ctx: string;
+  fixed: FixedTab[];
+  /** Shown when the active tab is gone. */
+  defaultTab: string;
+  active: string;
+  /** Show this tab. `replace` when it stands in for one that's gone, so it isn't a new history step. */
+  onActivate: (id: string, replace?: boolean) => void;
+  onCloseFixed?: (id: string) => void;
+  loadRoots: () => Promise<Root[]>;
+  /** Changes when the roots should be fetched again (e.g. the item's docket binding changed). */
+  rootsKey: string;
+  /** Files Docket rewrites, under the first root (an item's data folder). */
+  guardDataDir: boolean;
+  /** Whether the item is in a docket, for the explorer's hint. */
+  bound: boolean;
+  /** Which paths the file tree lists; everything when unset. */
+  showInTree?: (path: string) => boolean;
   showFiles: boolean;
-  onToggleFiles: () => void;
+  nav: HistoryNav;
   onSelect: (s: Selection) => void;
 }) {
-  const { slug, tabs } = props;
-  const [active, setActive] = useState("doc.md");
+  const { ctx, fixed, active, onActivate, defaultTab } = props;
   const [files, dispatch] = useReducer(tabsReducer, []);
   const [roots, setRoots] = useState<Root[]>([]);
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const body = useRef<HTMLDivElement>(null);
+  const [loading, setLoading] = useState<string | null>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
 
-  const dataDir = roots[0]?.path ?? null;
-  const doc = tabs.find((t) => t.name === active) ?? (files.some((f) => f.path === active) ? undefined : tabs[0]);
+  const dataDir = props.guardDataDir ? (roots[0]?.path ?? null) : null;
+  const tab = fixed.find((t) => t.id === active);
   const file = files.find((f) => f.path === active);
-  const html = useMemo(() => renderMarkdown(doc?.content ?? ""), [doc?.content]);
+  const inRoots = (p: string) => roots.some((r) => p.startsWith(r.path + "/"));
 
   useEffect(() => {
     setRootsError(null);
-    api
-      .itemRoots(slug)
+    props
+      .loadRoots()
       .then(setRoots)
       .catch((e) => {
         setRoots([]);
         setRootsError(String(e));
+        setRestored(true);
       });
-  }, [slug, props.bindingKey]);
+  }, [ctx, props.rootsKey]);
 
-  // Reopen this item's files from last time, once the roots (and file access) are in place.
+  // Reopen this context's files from last time, once the roots (and file access) are in place.
   useEffect(() => {
     if (!roots.length || restored) return;
-    const saved = JSON.parse(localStorage.getItem(storeKey(slug)) ?? "null") as { paths: string[]; active: string } | null;
-    const inRoots = (p: string) => roots.some((r) => p.startsWith(r.path + "/"));
+    const saved = JSON.parse(localStorage.getItem(storeKey(ctx)) ?? "null") as { paths: string[] } | null;
     const paths = (saved?.paths ?? []).filter(inRoots);
-    Promise.all(paths.map((p) => loadTab(p, labelFor(p, roots), isReadOnly(p, roots[0].path)))).then((loaded) => {
+    Promise.all(paths.map((p) => loadTab(p, labelFor(p, roots), isReadOnly(p, dataDir)))).then((loaded) => {
       dispatch({ type: "reset", tabs: loaded.filter((t) => t.problem !== "missing") });
-      if (saved?.active) setActive(saved.active);
       setRestored(true);
     });
-  }, [roots, restored, slug]);
+  }, [roots, restored, ctx]);
 
   useEffect(() => {
-    if (restored) localStorage.setItem(storeKey(slug), JSON.stringify({ paths: files.map((f) => f.path), active }));
-  }, [files, active, restored, slug]);
+    if (restored) localStorage.setItem(storeKey(ctx), JSON.stringify({ paths: files.map((f) => f.path) }));
+  }, [files, restored, ctx]);
 
+  // The active tab isn't showing: open it if it's a file we can reach (e.g. from history), else
+  // fall back to the default tab.
   useEffect(() => {
-    if (!tabs.some((t) => t.name === active) && !files.some((f) => f.path === active)) setActive("doc.md");
-  }, [tabs, files, active]);
-
-  const open = (path: string) => {
-    if (files.some((f) => f.path === path)) return setActive(path);
-    loadTab(path, labelFor(path, roots), isReadOnly(path, dataDir)).then((tab) => {
-      dispatch({ type: "open", tab });
-      setActive(path);
-    });
-  };
+    if (tab || file || loading === active) return;
+    if (isPath(active)) {
+      if (!restored) return;
+      if (!inRoots(active)) return onActivate(defaultTab, true);
+      setLoading(active);
+      loadTab(active, labelFor(active, roots), isReadOnly(active, dataDir)).then((t) => {
+        setLoading(null);
+        if (t.problem === "missing") return onActivate(defaultTab, true);
+        dispatch({ type: "open", tab: t });
+      });
+    } else if (fixed.length) {
+      onActivate(defaultTab, true);
+    }
+  }, [tab, file, active, restored, roots, fixed.length, loading]);
 
   const close = async (path: string) => {
     const t = files.find((f) => f.path === path);
     if (t && isDirty(t) && !(await ask(`Close ${t.label} without saving?`, "Close without saving"))) return;
     dispatch({ type: "close", path });
-    if (active === path) setActive("doc.md");
+    if (active === path) onActivate(defaultTab);
   };
 
   const save = (path: string) => {
@@ -106,22 +134,37 @@ export function Viewer(props: {
     }
   };
 
+  const { nav } = props;
   return (
     <>
-      {props.showFiles && <Explorer roots={roots} rootsError={rootsError} bound={props.bindingKey !== "null"} onOpen={open} onChanged={onChanged} />}
+      {props.showFiles && <Explorer roots={roots} rootsError={rootsError} bound={props.bound} reveal={isPath(active) ? active : null} show={props.showInTree} onOpen={(p) => onActivate(p)} onChanged={onChanged} />}
       <section className="viewer">
         <nav className="tabs">
-          <button className={`files-toggle${props.showFiles ? " on" : ""}`} onClick={props.onToggleFiles} title="Show or hide the file explorer">
-            Files
-          </button>
-          {tabs.map((t) => (
-            <button key={t.name} className={t.name === doc?.name && !file ? "on" : ""} onClick={() => setActive(t.name)}>
-              {t.name}
+          <span className="tab-nav">
+            <button onClick={nav.back} disabled={!nav.canBack} aria-label="Back" title="Back (⌘[)">
+              ‹
             </button>
-          ))}
+            <button onClick={nav.forward} disabled={!nav.canForward} aria-label="Forward" title="Forward (⌘])">
+              ›
+            </button>
+          </span>
+          {fixed.map((t) =>
+            t.closable ? (
+              <span key={t.id} className={`ftab${t.id === active ? " on" : ""}`}>
+                <button onClick={() => onActivate(t.id)}>{t.label}</button>
+                <button className="x" aria-label={`Close ${t.label}`} onClick={() => props.onCloseFixed?.(t.id)}>
+                  ×
+                </button>
+              </span>
+            ) : (
+              <button key={t.id} className={t.id === active ? "on" : ""} onClick={() => onActivate(t.id)}>
+                {t.label}
+              </button>
+            ),
+          )}
           {files.map((f) => (
             <span key={f.path} className={`ftab${f.path === active ? " on" : ""}`} title={f.path}>
-              <button onClick={() => setActive(f.path)}>
+              <button onClick={() => onActivate(f.path)}>
                 {f.label}
                 {isDirty(f) ? " •" : ""}
               </button>
@@ -142,26 +185,37 @@ export function Viewer(props: {
             onKeep={() => dispatch({ type: "keep", path: file.path })}
             onSelect={props.onSelect}
           />
+        ) : tab ? (
+          <div className="tab-body">{tab.render()}</div>
         ) : (
-          <div
-            className="doc"
-            ref={body}
-            dangerouslySetInnerHTML={{ __html: html }}
-            onClick={(e) => {
-              const a = (e.target as HTMLElement).closest("a");
-              if (a) {
-                e.preventDefault();
-                const href = a.getAttribute("href");
-                if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
-              }
-            }}
-            onMouseUp={() => {
-              const s = body.current && doc && selectionIn(body.current, doc.name);
-              if (s) props.onSelect(s);
-            }}
-          />
+          <div className="tab-body muted">{loading ? "Opening…" : ""}</div>
         )}
       </section>
     </>
+  );
+}
+
+/** A rendered Markdown document (an item's doc.md or a note). Selecting text saves a highlight. */
+export function DocView({ doc, onSelect }: { doc: DocTab; onSelect: (s: Selection) => void }) {
+  const body = useRef<HTMLDivElement>(null);
+  const html = useMemo(() => renderMarkdown(doc.content), [doc.content]);
+  return (
+    <div
+      className="doc"
+      ref={body}
+      dangerouslySetInnerHTML={{ __html: html }}
+      onClick={(e) => {
+        const a = (e.target as HTMLElement).closest("a");
+        if (a) {
+          e.preventDefault();
+          const href = a.getAttribute("href");
+          if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
+        }
+      }}
+      onMouseUp={() => {
+        const s = body.current && selectionIn(body.current, doc.name);
+        if (s) onSelect(s);
+      }}
+    />
   );
 }

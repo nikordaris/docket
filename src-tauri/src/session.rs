@@ -27,7 +27,15 @@ pub enum OpenError {
 /// The Herdr operations Docket needs.
 pub trait Herdr: Send + Sync {
     fn ensure_server(&self) -> Result<(), String>;
-    fn agent_exists(&self, name: &str) -> bool;
+    /// Whether an agent with this name is registered and Claude is still running in it. Herdr keeps
+    /// a name registered after its program exits (the pane drops back to a shell); that counts as
+    /// not alive, and attaching to it just detaches.
+    fn agent_alive(&self, name: &str) -> bool;
+    /// Close the workspace holding the agent with this name, alive or not, wherever it is (its
+    /// workspace may carry another label, e.g. an item's old slug). No-op when there is none.
+    fn close_agent(&self, name: &str) -> Result<(), String>;
+    /// Registered agents: name, and whether its program is running.
+    fn list_agents(&self) -> Result<Vec<(String, bool)>, String>;
     /// Close any workspace with this label (left over from an agent that has gone).
     fn close_workspaces_labeled(&self, label: &str) -> Result<(), String>;
     /// Returns the root pane id.
@@ -41,9 +49,13 @@ pub fn session_from_env() -> Option<String> {
     std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())
 }
 
-/// `dk-<hash>` from `<source>-<hash>`.
+/// `dk-<first 12 hex of sha256(slug)>`. Hashes the whole slug, source included: the same work item
+/// (e.g. one PR) can come from two sources, or back under a new source name, and each item needs its
+/// own agent. A name shared with a stale agent made Open attach to that dead agent.
 pub fn agent_name(slug: &str) -> String {
-    format!("dk-{}", slug.rsplit('-').next().unwrap_or(slug))
+    use sha2::{Digest, Sha256};
+    let h = hex::encode(Sha256::digest(slug.as_bytes()));
+    format!("dk-{}", &h[..12])
 }
 
 /// Open (or attach to) the item's Claude session, in its docket. The docket's workspace plugins
@@ -51,6 +63,27 @@ pub fn agent_name(slug: &str) -> String {
 /// sources belonged to dockets, with its source gone) runs in its own folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
     open(store, tools, herdr, slug)
+}
+
+/// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
+/// one left behind when its source was removed or renamed. Live agents are left alone. Returns the
+/// names closed.
+pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
+    herdr.ensure_server()?;
+    let mut keep: std::collections::HashSet<String> =
+        store.list_items().map_err(|e| e.to_string())?.iter().map(|i| agent_name(&i.slug)).collect();
+    keep.insert(crate::settings_session::AGENT.to_string());
+    for d in store.list_dockets().map_err(|e| e.to_string())? {
+        keep.insert(crate::docket_session::agent(&d.name));
+    }
+    let mut closed = Vec::new();
+    for (name, running) in herdr.list_agents()? {
+        if name.starts_with("dk-") && !running && !keep.contains(&name) {
+            herdr.close_agent(&name)?;
+            closed.push(name);
+        }
+    }
+    Ok(closed)
 }
 
 /// End the item's session. Each workspace plugin then releases what it made for the item (the git
@@ -61,7 +94,9 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
 pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     herdr.ensure_server().map_err(OpenError::Herdr)?;
-    // Closing the item's Herdr workspace ends its agent (and frees the worktree).
+    // Closing the item's Herdr workspace ends its agent (and frees the worktree). The agent's own
+    // workspace too, in case it was started under another label.
+    herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
     herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
@@ -102,9 +137,11 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
     hooks::write_context(store, slug, binding.as_ref(), &prepared)?;
 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
-    if !herdr.agent_exists(&name) {
+    if !herdr.agent_alive(&name) {
         let settings = hooks::write_settings(store, tools, slug, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
+        // Clear out whatever is left of an ended session, so the new agent can take the name.
+        herdr.close_agent(&name).map_err(OpenError::Herdr)?;
         herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
         let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
         let pane = herdr.create_workspace(&cwd, slug, &env).map_err(OpenError::Herdr)?;
@@ -159,6 +196,17 @@ fn start_when_ready(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Whether an `agent get` reply shows the agent's program running: Herdr reports its kind (e.g.
+/// `"agent": "claude"`) only while it is.
+fn agent_running(v: &serde_json::Value) -> bool {
+    agent_kind(&v["result"]["agent"])
+}
+
+/// Whether one agent entry (from `agent get` or `agent list`) has a running program.
+fn agent_kind(a: &serde_json::Value) -> bool {
+    a["agent"].as_str().is_some_and(|k| !k.is_empty())
 }
 
 /// A Herdr CLI reply. Results come as JSON on stdout; errors as `{"error":{"code","message"}}`,
@@ -238,8 +286,32 @@ impl Herdr for HerdrCli {
         Err("the Herdr server did not start; run `herdr status` in a terminal".into())
     }
 
-    fn agent_exists(&self, name: &str) -> bool {
-        self.run(&["agent", "get", name]).is_ok()
+    fn agent_alive(&self, name: &str) -> bool {
+        self.run(&["agent", "get", name]).is_ok_and(|v| agent_running(&v))
+    }
+
+    fn list_agents(&self) -> Result<Vec<(String, bool)>, String> {
+        let v = self.run(&["agent", "list"])?;
+        let list = v["result"]["agents"].as_array().cloned().unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter_map(|a| {
+                let name = a["name"].as_str()?.to_string();
+                Some((name, agent_kind(a)))
+            })
+            .collect())
+    }
+
+    fn close_agent(&self, name: &str) -> Result<(), String> {
+        let v = match self.run(&["agent", "get", name]) {
+            Ok(v) => v,
+            Err(e) if e.starts_with("agent_not_found") => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        match v["result"]["agent"]["workspace_id"].as_str() {
+            Some(id) => self.run(&["workspace", "close", id]).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
@@ -282,7 +354,10 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     pub(crate) struct FakeHerdr {
+        /// Agents with Claude running.
         pub(crate) agents: Mutex<Vec<String>>,
+        /// Registered agents whose Claude has exited.
+        pub(crate) dead: Mutex<Vec<String>>,
         pub(crate) calls: Mutex<Vec<String>>,
     }
 
@@ -290,8 +365,22 @@ pub(crate) mod tests {
         fn ensure_server(&self) -> Result<(), String> {
             Ok(())
         }
-        fn agent_exists(&self, name: &str) -> bool {
+        fn agent_alive(&self, name: &str) -> bool {
             self.agents.lock().unwrap().iter().any(|a| a == name)
+        }
+        fn list_agents(&self) -> Result<Vec<(String, bool)>, String> {
+            let live = self.agents.lock().unwrap().iter().map(|a| (a.clone(), true)).collect::<Vec<_>>();
+            Ok(live.into_iter().chain(self.dead.lock().unwrap().iter().map(|a| (a.clone(), false))).collect())
+        }
+        fn close_agent(&self, name: &str) -> Result<(), String> {
+            let mut agents = self.agents.lock().unwrap();
+            let mut dead = self.dead.lock().unwrap();
+            if agents.iter().chain(dead.iter()).any(|a| a == name) {
+                agents.retain(|a| a != name);
+                dead.retain(|a| a != name);
+                self.calls.lock().unwrap().push(format!("close-agent {name}"));
+            }
+            Ok(())
         }
         fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("close {label}"));
@@ -329,14 +418,80 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ended_session_is_cleared_and_started_again() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        let name = agent_name(slug);
+        item(&store, slug, Some(&name));
+        let herdr = FakeHerdr::default();
+        // Claude exited, but Herdr still has the name, in a workspace under some other label.
+        herdr.dead.lock().unwrap().push(name.clone());
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        let calls = herdr.calls.lock().unwrap().clone();
+        let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("no {p}: {calls:?}"));
+        assert!(at(&format!("close-agent {name}")) < at("start "), "{calls:?}");
+        assert!(herdr.agent_alive(&name));
+    }
+
+    #[test]
+    fn end_session_closes_the_agent_wherever_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        let name = agent_name(slug);
+        item(&store, slug, Some(&name));
+        let herdr = FakeHerdr::default();
+        herdr.dead.lock().unwrap().push(name.clone());
+        close_item(&store, &herdr, slug, false).unwrap();
+        assert!(herdr.calls.lock().unwrap().contains(&format!("close-agent {name}")));
+        assert!(herdr.dead.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sweep_closes_only_ended_agents_nobody_uses() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        let mine = agent_name(slug);
+        herdr.dead.lock().unwrap().extend([mine.clone(), "dk-orphan".into(), "other".into(), "dk-settings".into()]);
+        herdr.agents.lock().unwrap().push("dk-live-orphan".into());
+        assert_eq!(sweep_ended(&store, &herdr).unwrap(), vec!["dk-orphan".to_string()]);
+        assert_eq!(*herdr.dead.lock().unwrap(), vec![mine, "other".to_string(), "dk-settings".to_string()]);
+        assert_eq!(*herdr.agents.lock().unwrap(), vec!["dk-live-orphan".to_string()]);
+    }
+
+    #[test]
+    fn agent_running_needs_a_kind() {
+        let live = serde_json::json!({"result": {"agent": {"agent": "claude", "name": "dk-x"}}});
+        let ended = serde_json::json!({"result": {"agent": {"agent_status": "unknown", "name": "dk-x"}}});
+        assert!(agent_running(&live));
+        assert!(!agent_running(&ended));
+    }
+
+    #[test]
+    fn same_item_id_from_two_sources_gets_two_agents() {
+        let a = agent_name("github-prs-62486e508c75");
+        let b = agent_name("study-quest-62486e508c75");
+        assert_ne!(a, b);
+        assert!(a.starts_with("dk-") && a.len() == 15, "{a}");
+        assert_eq!(a, agent_name("github-prs-62486e508c75"));
+    }
+
+    #[test]
     fn missing_agent_is_recreated() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
-        item(&store, "manual-0123456789ab", Some("dk-0123456789ab"));
+        item(&store, "manual-0123456789ab", Some(&agent_name("manual-0123456789ab")));
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
-        assert_eq!(s.agent, "dk-0123456789ab");
+        assert_eq!(s.agent, agent_name("manual-0123456789ab"));
         assert_eq!(s.cwd, store.item_dir("manual-0123456789ab"));
         let calls = herdr.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3, "{calls:?}");

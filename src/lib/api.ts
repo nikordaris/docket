@@ -133,6 +133,9 @@ export const api = {
   readDocs: (slug: string) => invoke<DocTab[]>("read_docs", { slug }),
   /** Also grants the webview file access to these folders. */
   itemRoots: (slug: string) => invoke<Root[]>("item_roots", { slug }),
+  /** A docket context's explorer root: the docket's folder, or the Docket folder for every docket
+   * (`null`). Also grants the webview file access to it. */
+  docketRoots: (name: string | null) => invoke<Root[]>("docket_roots", { name }),
   setUserTags: (slug: string, tags: Tags) => invoke<void>("set_user_tags", { slug, tags }),
   setStatus: (slug: string, status: Status) => invoke<void>("set_status", { slug, status }),
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),

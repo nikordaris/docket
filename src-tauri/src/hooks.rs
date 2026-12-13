@@ -27,7 +27,7 @@ pub fn sh_quote(s: &str) -> String {
 
 /// Write the hook scripts to `<root>/bin/`, refreshed every time so they match this build.
 pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
-    let bin = store.root.join("bin");
+    let bin = store.bin_dir();
     write_atomic(&bin.join("selection_hook.py"), SELECTION_HOOK.as_bytes())?;
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
     Ok(bin)

@@ -49,9 +49,9 @@ export function Queue({
   docket: string;
   onDocket: (d: string) => void;
   selected: string | null;
-  /** Whether the current docket's page is what's shown. */
+  /** Whether the current docket's context (or every docket's) is what's shown. */
   home: boolean;
-  /** Show the current docket's page (or every docket's), its Claude session and a shell in its folder. */
+  /** Show the current docket's context: its page and tabs, its Claude session and a shell in its folder. */
   onHome: () => void;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
@@ -84,14 +84,6 @@ export function Queue({
 
   return (
     <aside className="queue">
-      <button className={`queue-home ${home ? "sel" : ""}`} onClick={onHome} aria-current={home ? "page" : undefined}>
-        <span className="title">{docket === ALL_DOCKETS ? "All dockets" : docket === NO_DOCKET ? "No docket" : docket}</span>
-        <span className="muted">
-          {docket === ALL_DOCKETS || docket === NO_DOCKET
-            ? "Every docket at a glance"
-            : "Its sources and workspace plugins, with its Claude session"}
-        </span>
-      </button>
       <div className="queue-filters">
         <select value={docket} onChange={(e) => onDocket(e.target.value)} aria-label="Docket">
           <option value={ALL_DOCKETS}>All dockets</option>
@@ -121,6 +113,25 @@ export function Queue({
         </select>
       </div>
       <ul>
+        {/* Pinned above the items (sticky while they scroll): the docket's own context. */}
+        <li className={`queue-home ${home ? "sel" : ""}`} onClick={onHome} aria-current={home ? "page" : undefined}>
+          <span className="home-icon" aria-hidden>
+            {docket === ALL_DOCKETS || docket === NO_DOCKET ? "∗" : docket.slice(0, 1).toUpperCase()}
+          </span>
+          <div className="home-text">
+            <div className="row1">
+              <span className="title">{docket === ALL_DOCKETS ? "All dockets" : docket === NO_DOCKET ? "No docket" : docket}</span>
+              <span className="when">{inDocket.filter((i) => i.status === "triage").length} to triage</span>
+            </div>
+            <div className="row2">
+              <span className="src">
+                {docket === ALL_DOCKETS || docket === NO_DOCKET
+                  ? "Every docket at a glance"
+                  : "Its sources and workspace plugins, with its Claude session"}
+              </span>
+            </div>
+          </div>
+        </li>
         {visible.map((i) => (
           <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
             <div className="row1">
