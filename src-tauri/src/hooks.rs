@@ -183,7 +183,9 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             deny.extend(edit_rules(&s.data.join(crate::flow::ARTIFACT)));
             allow.push("WebSearch".into());
             ask.push("WebFetch".into());
+            // Planning writes nothing outside the item's folder: no worktrees, no package caches.
             let mut sb = sandbox_json(&[]);
+            sb["filesystem"]["allowWrite"] = json!([]);
             sb["filesystem"]["denyWrite"] = json!(s.dirs);
             sb
         }
