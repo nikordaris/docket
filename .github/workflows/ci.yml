@@ -52,10 +52,13 @@ jobs:
   # Publishes to the `storybook` branch (served by GitHub Pages). On main: the site root plus the
   # screenshot baseline. On a PR that touches the UI: pr-<N>/ plus a sticky comment with
   # before/after screenshots of changed stories. Dependabot runs get a read-only token, and fork
-  # PRs can't be trusted with a write token, so both are skipped.
+  # PRs can't be trusted with a write token, so both are skipped. So is a PR from a branch named
+  # `storybook`: publishing would overwrite the PR's own code.
   storybook-preview:
     needs: storybook
-    if: github.actor != 'dependabot[bot]' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: >-
+      github.actor != 'dependabot[bot]' && github.head_ref != 'storybook' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
