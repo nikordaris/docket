@@ -81,15 +81,14 @@ fn spec(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
-/// `settings.json`. Keys Docket doesn't know are kept as they are.
+/// `settings.json`. Keys Docket doesn't know are kept as they are. `tools` and `extraPath` are always
+/// written, even empty: the UI reads both.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ToolSettings {
     /// Tool name → program path (absolute or `~/…`). A missing tool is looked up on PATH.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, String>,
     /// Folders put before the login shell's PATH, first one first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_path: Vec<String>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -394,6 +393,12 @@ mod tests {
     }
 
     #[test]
+    fn empty_settings_still_have_both_keys() {
+        let v = serde_json::to_value(ToolSettings::default()).unwrap();
+        assert_eq!(v, serde_json::json!({"tools": {}, "extraPath": []}));
+    }
+
+    #[test]
     fn bad_settings_are_refused() {
         assert!(validate(&settings(&[("gh", "bin/gh")], &[])).unwrap_err().contains("full path"));
         assert!(validate(&settings(&[("vim", "/usr/bin/vim")], &[])).is_err());
@@ -473,3 +478,4 @@ mod tests {
         assert!(herdr.problem.unwrap().contains("boom"));
     }
 }
+

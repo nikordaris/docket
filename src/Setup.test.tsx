@@ -96,6 +96,15 @@ describe("ToolsSection", () => {
     await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true));
   });
 
+  it("works when the settings come back without their keys", async () => {
+    api.getToolSettings.mockResolvedValue({});
+    api.checkSetup.mockResolvedValue([check("gh"), check("claude", { configurable: false })]);
+    render(<ToolsSection />);
+    expect(((await screen.findByLabelText("gh path")) as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Extra PATH folders") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByText("Save") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("shows why a save was refused", async () => {
     api.getToolSettings.mockResolvedValue({ tools: {}, extraPath: [] });
     api.checkSetup.mockResolvedValue([check("gh")]);

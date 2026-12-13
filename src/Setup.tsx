@@ -52,7 +52,9 @@ export function ToolsSection() {
   const load = useCallback(() => {
     api
       .getToolSettings()
-      .then((s) => {
+      .then((raw) => {
+        // Older builds left out empty keys; don't trust the shape.
+        const s: ToolSettings = { tools: raw?.tools ?? {}, extraPath: raw?.extraPath ?? [] };
         setSaved(s);
         setPaths(s.tools);
         setExtra(s.extraPath.join("\n"));
