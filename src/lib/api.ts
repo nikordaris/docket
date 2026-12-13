@@ -127,6 +127,31 @@ export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: s
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };
 
+/** One program Docket needs (`herdr`, `claude`, `git`, `python3`, `gh`) as the app finds it. */
+export interface ToolCheck {
+  name: string;
+  purpose: string;
+  /** Sessions can't open without it. */
+  required: boolean;
+  /** Its path can be set in Settings. `claude` can't: Herdr starts it from your shell's PATH. */
+  configurable: boolean;
+  /** The path set in `~/.docket/settings.json`, if any. */
+  configured: string | null;
+  /** The program that runs. */
+  path: string | null;
+  version: string | null;
+  /** What's wrong or left to do; `null` when it's ready. */
+  problem: string | null;
+  /** How to install it. */
+  install: string;
+}
+
+/** `~/.docket/settings.json`: tool name → program path, and folders put before the login shell's PATH. */
+export interface ToolSettings {
+  tools: Record<string, string>;
+  extraPath: string[];
+}
+
 export const effectiveTags = (i: Item): Tags => ({ ...i.tags, ...i.userTags });
 
 export const api = {
@@ -183,4 +208,9 @@ export const api = {
   openSettingsSession: () => invoke<string>("open_settings_session"),
   /** Start docket `name`'s Claude session, or reuse the live one. Resolves to its agent name. */
   openDocketSession: (name: string) => invoke<string>("open_docket_session", { name }),
+  /** Find and run each tool Docket needs (version, GitHub login). Takes a moment. */
+  checkSetup: () => invoke<ToolCheck[]>("check_setup"),
+  getToolSettings: () => invoke<ToolSettings>("get_tool_settings"),
+  /** Save, apply to everything started from now on, and resolve to a fresh check. */
+  saveToolSettings: (settings: ToolSettings) => invoke<ToolCheck[]>("save_tool_settings", { settings }),
 };

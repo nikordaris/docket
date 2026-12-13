@@ -145,6 +145,21 @@ export const ItemNoSession: Story = {
   },
 };
 
+/** Herdr isn't installed: a banner says sessions can't start and links to Settings. */
+export const SetupNeeded: Story = {
+  parameters: demo({
+    storage: WEB,
+    state: (s) => {
+      Object.assign(s.tools.find((t) => t.name === "herdr")!, { path: null, version: null, problem: "Not found on PATH" });
+    },
+    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
+  }),
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByRole("alert");
+    await transcriptsDone();
+  },
+};
+
 /** Settings, with the plugin-writing Claude session. */
 export const Settings: Story = {
   parameters: demo({

@@ -10,6 +10,7 @@ pub mod shellenv;
 pub mod source;
 pub mod store;
 pub mod sync;
+pub mod toolconfig;
 pub mod tools;
 pub mod docket;
 
@@ -97,6 +98,9 @@ pub fn run() {
             app::open_settings_session,
             app::open_docket_session,
             app::docket_roots,
+            app::check_setup,
+            app::get_tool_settings,
+            app::save_tool_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

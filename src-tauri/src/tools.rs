@@ -8,9 +8,9 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// The login-shell PATH; what the app uses.
+    /// The login-shell PATH with the user's tool settings applied; what the app uses.
     pub fn login() -> Self {
-        Tools { path: crate::shellenv::path().to_string() }
+        Tools { path: crate::shellenv::path() }
     }
 
     /// This process's PATH; for tests.

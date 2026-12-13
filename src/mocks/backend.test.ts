@@ -54,6 +54,9 @@ describe("mock backend", () => {
       deleteDocket: () => api.deleteDocket("new"),
       openSettingsSession: () => api.openSettingsSession(),
       openDocketSession: () => api.openDocketSession("web-app"),
+      checkSetup: () => api.checkSetup(),
+      getToolSettings: () => api.getToolSettings(),
+      saveToolSettings: () => api.saveToolSettings({ tools: { gh: "/opt/gh" }, extraPath: [] }),
     };
     for (const [k, call] of Object.entries(calls)) {
       await call().catch((e) => {

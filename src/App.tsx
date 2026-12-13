@@ -10,6 +10,7 @@ import { WorkspacePage } from "./Workspaces";
 import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
+import { SetupBanner } from "./Setup";
 import { AllDocketsPage } from "./Home";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
@@ -511,6 +512,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        {!onSettings && <SetupBanner onOpen={() => setPage({ kind: "settings" })} />}
         <main className="work" style={grid}>
           {!inItem ? (
             <Viewer

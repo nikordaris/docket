@@ -97,6 +97,7 @@ vi.mock("./Dockets", () => ({
   NewDocketPage: () => <div>new docket</div>,
 }));
 vi.mock("./Home", () => ({ AllDocketsPage: () => <div>all dockets page</div> }));
+vi.mock("./Setup", () => ({ SetupBanner: () => null, ToolsSection: () => null }));
 
 import App from "./App";
 

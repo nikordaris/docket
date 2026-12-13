@@ -18,6 +18,7 @@ vi.mock("./Term", () => ({
   ),
 }));
 vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
+vi.mock("./Setup", () => ({ ToolsSection: () => null }));
 
 import { SettingsChat, SettingsPage, useSettingsSession } from "./Settings";
 
