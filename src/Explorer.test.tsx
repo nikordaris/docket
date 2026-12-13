@@ -18,12 +18,15 @@ const fsTree: Record<string, { name: string; isDirectory: boolean }[]> = {
     { name: ".git", isDirectory: false },
   ],
 };
+const fs = vi.hoisted(() => ({
+  watch: vi.fn(async (_paths: string[], _cb: (e: { paths: string[] }) => void, _opts: { recursive: boolean }) => () => {}),
+}));
 vi.mock("@tauri-apps/plugin-fs", () => ({
   readDir: vi.fn(async (p: string) => fsTree[p] ?? []),
   readFile: vi.fn(),
   stat: vi.fn(),
   writeTextFile: vi.fn(),
-  watch: vi.fn(async () => () => {}),
+  watch: fs.watch,
 }));
 
 globalThis.ResizeObserver ??= class {
@@ -34,7 +37,10 @@ globalThis.ResizeObserver ??= class {
 
 import { Explorer } from "./Explorer";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  fs.watch.mockClear();
+});
 
 describe("Explorer", () => {
   it("shows every root's files, repo included", async () => {
@@ -106,5 +112,38 @@ describe("Explorer", () => {
     render(<Explorer roots={[{ label: "Item", path: "/w/items/s" }]} bound show={(p) => !p.endsWith("doc.md")} onOpen={() => {}} onChanged={() => {}} />);
     expect(await screen.findByText("notes")).toBeTruthy();
     expect(screen.queryByText("doc.md")).toBeNull();
+  });
+
+  it("watches only what's shown, one level each: never a whole tree (that froze the app on a big worktree)", async () => {
+    render(
+      <Explorer
+        roots={[
+          { label: "Item", path: "/w/items/s" },
+          { label: "code/wt/s", path: "/w/code/wt/s" },
+        ]}
+        bound
+        onOpen={() => {}}
+        onChanged={() => {}}
+        openFiles={["/w/code/wt/s/src/deep/x.ts"]}
+      />,
+    );
+    const last = () => fs.watch.mock.calls[fs.watch.mock.calls.length - 1];
+    await waitFor(() => expect(last()?.[0]).toEqual(["/w/code/wt/s", "/w/code/wt/s/src/deep", "/w/items/s"]));
+    // Opening a folder adds it.
+    fireEvent.click(await screen.findByText("notes"));
+    await waitFor(() => expect(last()[0]).toContain("/w/items/s/notes"));
+    expect(fs.watch.mock.calls.every((c) => c[2].recursive === false)).toBe(true);
+  });
+
+  it("refreshes a watched folder and tells the viewer what changed", async () => {
+    const onChanged = vi.fn();
+    render(<Explorer roots={[{ label: "Item", path: "/w/items/s" }]} bound onOpen={() => {}} onChanged={onChanged} />);
+    await screen.findByText("doc.md");
+    await waitFor(() => expect(fs.watch).toHaveBeenCalled());
+    fsTree["/w/items/s"] = [...fsTree["/w/items/s"], { name: "new.md", isDirectory: false }];
+    const cb = fs.watch.mock.calls[fs.watch.mock.calls.length - 1][1];
+    cb({ paths: ["/w/items/s/new.md", "/w/items/s/.git/index"] });
+    expect(await screen.findByText("new.md")).toBeTruthy();
+    expect(onChanged).toHaveBeenCalledWith(["/w/items/s/new.md"]);
   });
 });

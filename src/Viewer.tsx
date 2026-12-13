@@ -137,7 +137,7 @@ export function Viewer(props: {
   const { nav } = props;
   return (
     <>
-      {props.showFiles && <Explorer roots={roots} rootsError={rootsError} bound={props.bound} reveal={isPath(active) ? active : null} show={props.showInTree} onOpen={(p) => onActivate(p)} onChanged={onChanged} />}
+      {props.showFiles && <Explorer roots={roots} rootsError={rootsError} bound={props.bound} reveal={isPath(active) ? active : null} show={props.showInTree} onOpen={(p) => onActivate(p)} onChanged={onChanged} openFiles={files.map((t) => t.path)} />}
       <section className="viewer">
         <nav className="tabs">
           <span className="tab-nav">

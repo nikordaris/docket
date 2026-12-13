@@ -34,6 +34,7 @@ export function Explorer({
   show,
   onOpen,
   onChanged,
+  openFiles,
 }: {
   roots: Root[];
   /** Why the roots couldn't be fetched. */
@@ -47,6 +48,8 @@ export function Explorer({
   onOpen: (path: string) => void;
   /** Paths that changed on disk (debounced), for refreshing open tabs. */
   onChanged: (paths: string[]) => void;
+  /** Files open in the viewer: their folders are watched too, loaded in the tree or not. */
+  openFiles?: string[];
 }) {
   const [nodes, setNodes] = useState<FileNode[]>([]);
   /** Folder → why it couldn't be read. */
@@ -92,17 +95,20 @@ export function Explorer({
       })),
     );
     roots.forEach((r) => load(r.path));
-    return watchFolders(
-      roots.map((r) => r.path),
-      (paths) => {
-        const dirs = new Set(paths.map(parentOf));
-        for (const d of loadedFolders(nodesRef.current))
-          if (dirs.has(d) || paths.includes(d)) load(d);
-        changedRef.current(paths);
-      },
-    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, load]);
+
+  // Watch what's shown, one level each: the loaded folders and the open files' folders. Opening or
+  // closing a folder changes the set, and the watch with it.
+  const watched = [...new Set([...loadedFolders(nodes), ...(openFiles ?? []).map(parentOf)])].sort().join("\n");
+  useEffect(() => {
+    if (!watched) return;
+    return watchFolders(watched.split("\n"), (paths) => {
+      const dirs = new Set(paths.map(parentOf));
+      for (const d of loadedFolders(nodesRef.current)) if (dirs.has(d) || paths.includes(d)) load(d);
+      changedRef.current(paths);
+    });
+  }, [watched, load]);
 
   // Show the viewer's file: load the folders down to it one at a time (each load re-runs this),
   // then open them, select it and scroll to it.
