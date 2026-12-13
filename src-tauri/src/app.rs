@@ -7,6 +7,7 @@ use crate::store::{ItemRecord, PluginKind, SourceRecord, Status, Store, Tags, Do
 use crate::sync;
 use crate::tools::Tools;
 use crate::docket;
+use crate::flow;
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -178,6 +179,11 @@ pub fn new_state() -> AppState {
     AppState(Arc::new(Inner::new(store, Tools::login())))
 }
 
+/// `plan.md` or `artifact.md`, as the `flow` constant.
+fn flow_doc(name: &str) -> Option<&'static str> {
+    [crate::flow::PLAN, crate::flow::ARTIFACT].into_iter().find(|d| *d == name)
+}
+
 /// Background work: sync on a timer, and tell the UI when files under ~/.docket change.
 pub fn start_background(app: &AppHandle, state: AppState) {
     let s = state.clone();
@@ -204,11 +210,23 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         let mut sources = false;
         let mut dockets = false;
         let mut setup = false;
+        // Flow docs that changed (to credit their authors) and items with delivered batches.
+        let mut docs: Vec<(String, &'static str)> = vec![];
+        let mut delivered: Vec<String> = vec![];
         for p in &ev.paths {
             if let Ok(rel) = p.strip_prefix(&root) {
                 let mut comps = rel.components().map(|c| c.as_os_str().to_str().unwrap_or(""));
                 match comps.next() {
-                    Some("items") => items = true,
+                    Some("items") => {
+                        items = true;
+                        // items/<slug>/plan.md (an item in no docket) or items/<slug>/delivered/…
+                        if let (Some(slug), Some(f)) = (comps.next(), comps.next()) {
+                            match f {
+                                crate::flow::DELIVERED => delivered.push(slug.to_string()),
+                                f => docs.extend(flow_doc(f).map(|d| (slug.to_string(), d))),
+                            }
+                        }
+                    }
                     Some("source-plugins") => sources = true,
                     Some("workspace-plugins") => dockets = true,
                     // Tool paths, saved in Settings or edited by hand.
@@ -224,12 +242,32 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                     Some("dockets") => match comps.nth(1) {
                         Some("docket.json") => dockets = true,
                         Some("sources.json") => sources = true,
-                        Some("items") => items |= comps.nth(1) == Some("notes"),
+                        Some("items") => {
+                            let slug = comps.next().unwrap_or("").to_string();
+                            match comps.next() {
+                                Some("notes") => items = true,
+                                Some(f) if flow_doc(f).is_some() => {
+                                    items = true;
+                                    docs.push((slug, flow_doc(f).unwrap()));
+                                }
+                                _ => {}
+                            }
+                        }
                         _ => {}
                     },
                     _ => {}
                 }
             }
+        }
+        docs.sort();
+        docs.dedup();
+        for (slug, doc) in docs {
+            let _ = crate::flow::on_doc_changed(&inner.store, &slug, doc);
+        }
+        delivered.sort();
+        delivered.dedup();
+        for slug in delivered {
+            let _ = crate::flow::settle_delivered(&inner.store, &slug);
         }
         if items {
             let _ = h.emit("items-changed", ());
@@ -495,6 +533,78 @@ pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Sessi
         .map_err(err)?
 }
 
+// ---- The item's flow: Item → Plan → Artifact (see `flow`) ----------------
+
+#[tauri::command]
+pub fn read_flow(state: State<AppState>, slug: String) -> Result<flow::FlowView, String> {
+    check_slug(&slug)?;
+    Ok(flow::view(&state.0.store, &slug))
+}
+
+/// Build plan: move to the Plan step and open the item's session.
+#[tauri::command]
+pub async fn build_plan(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        flow::start_plan(&s.store, &slug)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Implement: lock the plan and move to the Artifact step. `Err(unsettled)` in the result means
+/// it wants a confirmation first (call again with `force`).
+#[tauri::command]
+pub fn implement(state: State<AppState>, slug: String, force: Option<bool>) -> Result<Option<flow::Unsettled>, String> {
+    check_slug(&slug)?;
+    Ok(flow::implement(&state.0.store, &slug, force.unwrap_or(false))?.err())
+}
+
+#[tauri::command]
+pub fn save_doc(state: State<AppState>, slug: String, doc: String, text: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    flow::save_doc(&state.0.store, &slug, &doc, &text)
+}
+
+#[tauri::command]
+pub fn mark_seen(state: State<AppState>, slug: String, doc: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    flow::mark_seen(&state.0.store, &slug, &doc)
+}
+
+#[tauri::command]
+pub fn add_comment(state: State<AppState>, slug: String, comment: flow::NewComment) -> Result<flow::Thread, String> {
+    check_slug(&slug)?;
+    flow::add_comment(&state.0.store, &slug, comment, flow::Author::You)
+}
+
+#[tauri::command]
+pub fn reply_comment(state: State<AppState>, slug: String, thread: String, body: String) -> Result<flow::Thread, String> {
+    check_slug(&slug)?;
+    flow::reply(&state.0.store, &slug, &thread, &body, flow::Author::You)
+}
+
+#[tauri::command]
+pub fn resolve_thread(state: State<AppState>, slug: String, thread: String) -> Result<flow::Thread, String> {
+    check_slug(&slug)?;
+    flow::resolve(&state.0.store, &slug, &thread)
+}
+
+#[tauri::command]
+pub fn discard_comment(state: State<AppState>, slug: String, message: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    flow::discard(&state.0.store, &slug, &message)
+}
+
+/// Submit every queued comment and reply. Returns how many went out.
+#[tauri::command]
+pub fn submit_comments(state: State<AppState>, slug: String) -> Result<usize, String> {
+    check_slug(&slug)?;
+    flow::submit(&state.0.store, &slug)
+}
+
 /// End the item's Claude session and release its workspace plugins' directories; it stays in its docket.
 /// Returns the plugins' release failures; then the directories stay on record unless `force`.
 #[tauri::command]
@@ -522,10 +632,7 @@ pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<b
 
 /// The item's data folder in its docket once it has one, else Docket's item folder.
 fn item_cwd(store: &Store, slug: &str) -> std::path::PathBuf {
-    match store.read_item(slug).ok().flatten().and_then(|i| i.docket) {
-        Some(b) if b.cwd.is_dir() => b.cwd,
-        _ => store.item_dir(slug),
-    }
+    crate::flow::doc_dir(store, slug)
 }
 
 /// A folder the file explorer shows for an item.
