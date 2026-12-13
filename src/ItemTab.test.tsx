@@ -86,6 +86,16 @@ describe("ItemTab", () => {
     expect(api.implement).toHaveBeenLastCalledWith("s-1", true);
   });
 
+  it("Implement waits while the planning session is still working on the plan", () => {
+    const working = [{ slug: "s-1", mode: "plan" as const, status: "working" as const }];
+    const r = render(<ItemTab item={item} flow={flow({ stage: "plan", plan: "# Pla" })} doc={null} step="plan" onStep={() => {}} states={working} onChat={() => {}} onSelect={() => {}} />);
+    const button = screen.getByRole("button", { name: "Implement" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("Claude is still working on the plan");
+    r.rerender(<ItemTab item={item} flow={flow({ stage: "plan", plan: "# Plan" })} doc={null} step="plan" onStep={() => {}} states={[{ ...working[0], status: "idle" }]} onChat={() => {}} onSelect={() => {}} />);
+    expect((screen.getByRole("button", { name: "Implement" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("stays put when you don't confirm", async () => {
     api.implement.mockResolvedValueOnce({ openThreads: 1, unsent: 0 });
     ask.ask.mockResolvedValueOnce(false);

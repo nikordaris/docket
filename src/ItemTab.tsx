@@ -76,6 +76,11 @@ export function ItemTab(props: {
     }
   };
 
+  // Implement waits until the plan is written: not while the planning session is still working on it
+  // (the first draft, or changes you asked for), so it never locks a half-written plan.
+  const planning = stateFor(props.states, item, "plan") === "working";
+  const notReady = !flow?.plan ? "Claude is still drafting the plan" : planning ? "Claude is still working on the plan" : null;
+
   const stepState = (s: Step) => {
     const doc = docOf(s);
     if (!doc || !flow) return null;
@@ -138,7 +143,7 @@ export function ItemTab(props: {
             </button>
           )}
           {stage === "plan" && (
-            <button className="primary" onClick={implement} disabled={!!busy || !flow?.plan} title={flow?.plan ? "" : "Claude is still drafting the plan"}>
+            <button className="primary" onClick={implement} disabled={!!busy || !!notReady} title={notReady ?? "Lock the plan and start building it"}>
               {busy === "implement" ? "Starting…" : "Implement"}
             </button>
           )}
