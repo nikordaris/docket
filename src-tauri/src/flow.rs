@@ -345,14 +345,44 @@ pub fn plan_prompt(store: &Store, slug: &str) -> String {
     let dir = doc_dir(store, slug);
     let item = store.read_item(slug).ok().flatten();
     let what = item.as_ref().map(|i| format!("\"{}\" ({}, {})", i.title, i.source, i.id)).unwrap_or_else(|| slug.to_string());
-    format!(
+    let mut out = format!(
         "The user pressed Build plan for the Docket item {what}. Read the item in {doc} (the issue or PR as the \
          source has it), study the code it touches, research what you need, and write the plan in {plan}: what to \
          build and the decisions behind it, as conclusions. Name the relevant files and include the doc snippets and \
          links the build depends on; the build session won't have your context. Change no code.",
         doc = store.item_dir(slug).join("doc.md").display(),
         plan = dir.join(PLAN).display(),
-    )
+    );
+    if let Some(hint) = item.as_ref().and_then(existing_work_hint) {
+        out.push_str("\n\n");
+        out.push_str(&hint);
+    }
+    out
+}
+
+/// Where to look for work already done on a GitHub item, for the plan's "Existing work" section: open
+/// PRs that reference an issue, or the item's own PR. None for other sources (the session rules still
+/// ask the planning session to look).
+fn existing_work_hint(item: &crate::store::ItemRecord) -> Option<String> {
+    let tags = item.effective_tags();
+    let repo = tags.get("repo")?;
+    if let Some(n) = tags.get("issue") {
+        return Some(format!(
+            "Before planning, find open pull requests that already work on issue #{n} in {repo}, so the plan can pick \
+             up from them: `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it), \
+             `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and \
+             .source.issue.pull_request) | .source.issue | {{number, title, state, html_url}}'` (PRs that mention it), and \
+             `gh pr list -R {repo} --state open --search \"{n} in:title,body\"`. For each open one, read it with \
+             `gh pr view <number> -R {repo} --json number,title,url,author,headRefName,isCrossRepository,isDraft,updatedAt,reviewDecision,statusCheckRollup` \
+             and `gh pr diff <number> -R {repo}`. Then write the plan's \"Existing work\" section as the rules say."
+        ));
+    }
+    let n = tags.get("pr")?;
+    Some(format!(
+        "This item is pull request #{n} in {repo}; the item's worktree is on its branch. Plan the work as continuing \
+         that PR: read `gh pr view {n} -R {repo} --json title,headRefName,isDraft,reviewDecision,reviews,statusCheckRollup` \
+         and `gh pr diff {n} -R {repo}`, and say in the \"Existing work\" section what it already does and what's left."
+    ))
 }
 
 /// What Implement asks the build session to do.
@@ -970,4 +1000,28 @@ mod tests {
         let b = claim(&store, SLUG, Mode::Build).unwrap();
         assert_eq!(render_batch(&b, Path::new("/d")), "Build it.\n");
     }
+
+    #[test]
+    fn build_plan_asks_where_existing_work_is() {
+        let (_t, store) = setup();
+        let with_tags = |tags: &[(&str, &str)]| {
+            let mut i = store.read_item(SLUG).unwrap().unwrap();
+            i.tags = tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            i.user_tags.clear();
+            store.write_item(&i).unwrap();
+            plan_prompt(&store, SLUG)
+        };
+        // An issue: the PRs that would close it or mention it, and how to read them.
+        let p = with_tags(&[("repo", "acme/web"), ("issue", "42"), ("kind", "issue")]);
+        assert!(p.contains("issue #42 in acme/web"), "{p}");
+        assert!(p.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{p}");
+        assert!(p.contains("repos/acme/web/issues/42/timeline") && p.contains("gh pr diff <number> -R acme/web"), "{p}");
+        // A PR: continue it.
+        let p = with_tags(&[("repo", "acme/web"), ("pr", "7"), ("kind", "pr")]);
+        assert!(p.contains("pull request #7 in acme/web") && p.contains("gh pr diff 7 -R acme/web"), "{p}");
+        // Another source: no GitHub commands (the session rules still ask it to look).
+        let p = with_tags(&[]);
+        assert!(!p.contains("gh "), "{p}");
+    }
+
 }
