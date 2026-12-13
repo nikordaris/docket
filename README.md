@@ -4,7 +4,7 @@ A Mac app that turns what needs you (open PRs, and anything a source script can 
 opens as a read-only document with its own Claude Code session, running in Herdr so it outlives the app and
 can be continued from the Claude phone app.
 
-**Live demo:** <https://nikordaris.com/docket/>, a Storybook of the real UI running on a fake backend with
+**Live demo:** <https://nikordaris.github.io/docket/>, a Storybook of the real UI running on a fake backend with
 scripted Claude sessions (see [src/mocks/README.md](src/mocks/README.md)). Each PR gets its own preview and
 before/after screenshots in a comment.
 

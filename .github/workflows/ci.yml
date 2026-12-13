@@ -10,8 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Where GitHub Pages serves the `storybook` branch (the user site's custom domain + /docket).
-  STORYBOOK_URL: https://nikordaris.com/docket
+  # Where GitHub Pages serves the `storybook` branch (project Pages under the user site).
+  STORYBOOK_URL: https://nikordaris.github.io/docket
 
 jobs:
   # Type-check and the frontend and plugin tests (`npm test`). The Rust tests need macOS and

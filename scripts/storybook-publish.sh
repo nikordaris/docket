@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes to the `storybook` branch, which GitHub Pages serves (https://nikordaris.com/docket/).
+# Publishes to the `storybook` branch, which GitHub Pages serves (https://nikordaris.github.io/docket/).
 #
 # Usage: storybook-publish.sh --root <dir>       replace the site root (main's Storybooks and
 #                                                shot baseline), keeping every pr-*/ directory

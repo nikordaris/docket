@@ -6,7 +6,7 @@ description: Show what a Docket PR looks like, e.g. "screenshot this PR", "show 
 # Screenshots of a Docket PR
 
 Docket's UI is demoed in Storybook on a fake backend (`src/mocks/`, see its README). CI publishes each PR's
-Storybook to `https://nikordaris.com/docket/pr-<N>/` and keeps a sticky PR comment (`<!-- storybook-preview -->`)
+Storybook to `https://nikordaris.github.io/docket/pr-<N>/` and keeps a sticky PR comment (`<!-- storybook-preview -->`)
 with before/after screenshots of every story that changed. Your job is to make sure the change *has* a
 story that shows it, and that the shots look right.
 

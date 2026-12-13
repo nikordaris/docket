@@ -1,6 +1,6 @@
 # Storybook's fake backend
 
-Storybook (`npm run storybook`, published at <https://nikordaris.com/docket/>) renders the real React app
+Storybook (`npm run storybook`, published at <https://nikordaris.github.io/docket/>) renders the real React app
 with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Herdr or Claude.
 
 - `fixtures.ts`: the fake Docket that `defaultState()` returns. It has two dockets, items in every
