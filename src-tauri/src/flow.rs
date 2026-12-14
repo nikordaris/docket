@@ -864,6 +864,25 @@ pub fn summarize(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
     Ok(mode)
 }
 
+/// You set the item done: tell its sessions with `item.done` (when the docket has a skill for it), so
+/// a skill can tidy up (release a worktree, close the issue…). It goes to the build session when
+/// anything was built (here, or a pull request of yours), else the session you worked in; it waits
+/// there until that session next runs.
+pub fn item_done(store: &Store, slug: &str) -> Result<Option<crate::events::EventRef>, String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let prs = item.payload.get("prs").cloned().unwrap_or(serde_json::json!([]));
+    let yours = prs.as_array().is_some_and(|a| a.iter().any(|p| p.get("role").and_then(|r| r.as_str()) == Some("author")));
+    let mode = match read(store, slug).stage {
+        Stage::Build => Mode::Build,
+        _ if yours => Mode::Build,
+        Stage::Plan => Mode::Plan,
+        _ if prs.as_array().is_some_and(|a| !a.is_empty()) => Mode::Review,
+        _ => return Ok(None),
+    };
+    let data = serde_json::json!({ "title": item.title, "id": item.id, "source": item.source, "prs": prs, "docs": doc_dir(store, slug) });
+    crate::events::emit_for(store, slug, mode, crate::events::ITEM_DONE, None, data)
+}
+
 /// Claim the oldest batch in a session's outbox: move it to `delivered/` and return it. `None` if
 /// it's empty or someone else claimed it first. The hook scripts do the same in Python.
 pub fn claim(store: &Store, slug: &str, mode: Mode) -> Option<Batch> {
@@ -1271,5 +1290,19 @@ mod tests {
         submit_review(&store, SLUG, "8", ReviewAction::AskAgent, None).unwrap();
         assert_eq!(std::fs::read_dir(outbox_dir(&store, SLUG, Mode::Review)).unwrap().count(), 2);
         assert!(mark_posted(&store, SLUG, &["nope".into()], "u").is_err());
+    }
+
+    #[test]
+    fn item_done_goes_to_the_session_that_did_the_work_when_theres_a_skill() {
+        let (_t, store) = setup();
+        let skill = crate::events::skills_dir(&store, SLUG).join("on-item-done");
+        assert_eq!(item_done(&store, SLUG).unwrap(), None, "never worked on: no session");
+        with_prs(&store);
+        assert_eq!(item_done(&store, SLUG).unwrap(), None, "no skill: nothing sent");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: on-item-done\n---\nTidy up.\n").unwrap();
+        let e = item_done(&store, SLUG).unwrap().unwrap();
+        assert_eq!(e.kind, crate::events::ITEM_DONE);
+        assert!(claim(&store, SLUG, Mode::Build).is_some(), "a PR of yours: the build session");
     }
 }

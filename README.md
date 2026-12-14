@@ -170,16 +170,20 @@ against other programs running as you.
 `cargo test --lib -- --ignored live_claude` (after `cargo build`) has the real `claude` CLI tag an item through
 the shim.
 
-## An item's flow: Item → Plan → Artifact
+## An item's flow: Item → Build → Review → Done
 
-Working an item has three steps. **Item** is the issue or PR (`doc.md`); opening it starts no item session.
+An item is an entry in **your** task list. Docket shows where its issue and pull requests stand, but it never moves the
+item along by itself: you mark it done.
+
+Working an item has three steps: **Item**, **Build** (Plan | Artifact) and **Review**. **Item** is the issue or PR
+(`doc.md`); opening it starts no item session.
 **Build plan** starts the item's **planning session**, which researches (WebSearch runs, WebFetch asks you first)
 and writes `plan.md`, but changes no code: the worktrees are read-only to it. You edit and comment on the plan, then
 press **Implement**: the plan locks (read-only to everyone) and the item's **build session** starts beside the planning
 one. It builds with no web access and keeps `artifact.md`, the Artifact: an account of what was built and why.
-The two sessions are separate Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation,
-settings (`items/<slug>/settings.<mode>.json`) and MCP identity (`item:<slug>:<mode>`), and both last for the item's
-life; End session closes both. They share no context, so the plan names the files and includes the snippets and
+The sessions are separate Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`, and `dk-<hash>-review` for Review), each with its own conversation,
+settings (`items/<slug>/settings.<mode>.json`) and MCP identity (`item:<slug>:<mode>`), and they last for the item's
+life; End session closes them all. They share no context, so the plan names the files and includes the snippets and
 links it depends on.
 
 The plan starts with **Existing work**: open pull requests already working on the item, found by the planning session
@@ -188,19 +192,79 @@ branch, state and what it already does, and where the build picks up: continue o
 start fresh. You decide by editing that section or commenting on it. The build session checks out the branch it's
 told to continue (`gh pr checkout`) in the item's worktree before changing code.
 
-What Build plan and Implement ask the sessions to do is up to you: each docket has `prompts/plan.md` and
-`prompts/build.md`, shown in the docket's file tree. They start as Docket's defaults; edit them to change what every
-item in that docket is asked. They're plain text, sent as written (`<!-- comments -->` aside): the item's details
-are already in each session's context when it starts (its title, source and tags, where its document, plan and
-Artifact are, and for a GitHub item how to find open PRs on it), so a prompt just says "the item's document" or "the
-plan". Delete a file, or empty it, to go back to the default.
+**Review** shows the item's pull requests, one at a time (pick one in the side panel or the header's branch switcher;
+stacks show as an indented chain). **Summary** is `prs/<n>/review.md`, which Claude writes when you press
+**Summarize**, and **Changes** is the diff. Comment on either: select text in the summary, or press **+** beside a
+diff line. **Submit review…** opens a dialog:
+
+- On someone else's pull request (the **review session** works on it: it can read and run `gh`, but not change code):
+  **Comment**, **Approve**, **Request changes** (posted as one GitHub review), or **Ask Claude** (answered here,
+  nothing posted).
+- On yours (the **build session**): **Send to Claude** (it answers each thread and fixes what it agrees with), or
+  **Comment on the PR**.
+
+A pull request built elsewhere arrives already at Review: its Build step is the PR's description, and nothing is
+planned after the fact. The GitHub source folds every PR that closes an issue into that issue's item.
+
+When every pull request is merged or closed, or the source closes the item, a banner says so. The item stays as it is
+until you press **Mark done** (or set its status).
+
+### Events and docket skills
+
+What Docket asks Claude to do is up to you. Docket does the deterministic work in code (polling sources, mapping pull
+requests to items, rendering diffs, anchoring comments, delivery) and sends **events** to the item's sessions. Each
+event runs a **skill** in the docket's `.claude/skills/`, which is shown in the docket's file tree:
+
+| Event | When | Default skill |
+|---|---|---|
+| `plan.requested` | Build plan | `on-plan-requested`: research and write `plan.md` |
+| `build.requested` | Implement | `on-build-requested`: build the plan, keep `artifact.md`, open the PR |
+| `summary.requested` | Summarize | `on-summary-requested`: write the PR's `review.md` |
+| `comments.submitted` | Submit review | `on-comments-submitted`: post the review (then `mark_posted`), or answer the threads |
+| `item.done` | You set the item done | none |
+| `pr.opened`, `pr.updated`, `pr.review_changed`, `pr.checks_changed`, `pr.merged`, `pr.closed` | Sync sees a PR change | none |
+| `item.closed_at_source` | Sync sees the source close the item | none |
+
+The event's details are written to `items/<slug>/events/<id>.json` in the item's data folder, and the skill gets that
+path as its argument. An idle session gets `/on-<type> <path>` typed in; a working one is told by its hooks to run the
+skill. **No skill, no event:** Docket sends nothing for an event type without a skill, so events you don't use cost
+no tokens. A source event waits in the outbox until the session next runs, and a newer one replaces it.
+
+Docket writes the default skills when they're missing and never overwrites one you've edited (delete it to get the
+default back). Old `prompts/plan.md` and `prompts/build.md` edits move into the matching skill once, and `prompts/`
+becomes `prompts.old/`. To react to an event that has no default, add a skill. For example,
+`.claude/skills/on-pr-merged/SKILL.md`:
+
+```markdown
+---
+name: on-pr-merged
+description: Docket runs this when one of the item's pull requests is merged. Don't run it on your own.
+---
+
+A pull request on this item was merged. Read the event's JSON file ($ARGUMENTS): `pr` is its number and `data` its
+details. If it was the bottom of a stack, rebase the next branch onto the base (`gh stack sync`) and push. Tell me
+in one line what you did.
+```
+
+Or `.claude/skills/on-item-done/SKILL.md`, to tidy up once you mark an item done:
+
+```markdown
+---
+name: on-item-done
+description: Docket runs this when the user marks the item done. Don't run it on your own.
+---
+
+The user marked this item done ($ARGUMENTS has its title and pull requests). Delete merged local branches in the
+worktree, and comment "Done" on the issue if it's still open. Change no code.
+```
 
 Both docs live in the item's data folder. Docket's own state for them is in `items/<slug>/`: `flow.json` (the stage,
 what you last saw, who wrote each line), `comments.json` (threads; only Docket writes it) and the delivery
 `outbox/`. You comment in threads; Claude replies with the `reply_comment` tool and asks with `add_comment`, and only
 you resolve a thread.
 
-Comments queue until you press Submit, which writes one batch per session to `outbox/<plan|build>/`. A working
+Comments on the plan and the Artifact queue until you press Submit, which writes one batch per session to
+`outbox/<plan|build>/` (a pull request's comments go as one `comments.submitted` event instead). A working
 session picks its batches up through its own hooks (`comments_hook.py`): after each tool call (`PostToolUse`), or when
 it tries to stop (`Stop` sends it back to answer them). For an idle session, Docket types them in with
 `herdr agent prompt`; a session blocked on a dialog is left alone until the dialog is answered. Every deliverer claims
@@ -210,7 +274,7 @@ this and sends the UI each session's state (`agent-status`). `doc_guard.py` (Pre
 read-only for a planning session that was already running when you pressed Implement.
 
 The Claude panel follows the step you're on: the docket's session on Item, the planning session on Plan, the build
-session on Artifact. On an item it starts collapsed (the docs are where you steer; open it with Chat or the footer
+session on Artifact, and on Review the session that works on the selected pull request. On an item it starts collapsed (the docs are where you steer; open it with Chat or the footer
 toggle, and it remembers). Each chat stays attached while you switch steps. When a session waits on a permission
 dialog, the item header says so with **Open chat**, and another step's waiting session shows ⚠ on its step.
 

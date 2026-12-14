@@ -74,3 +74,12 @@ export function prStatus(p: PrInfo): { label: string; kind: string } {
 }
 
 export const CHECKS_TEXT: Record<Exclude<PrChecks, "">, string> = { passing: "Checks pass", failing: "Checks fail", pending: "Checks running" };
+
+/** Why the item looks finished at its source, if it does: every pull request merged or closed, or
+ * the source closed it. Only a hint: Done is yours to set. */
+export function finishedAtSource(item: Item, prs: PrInfo[]): string | null {
+  if (prs.length && prs.every((p) => p.state === "merged" || p.state === "closed"))
+    return prs.length === 1 ? `#${prs[0].number} is ${prs[0].state}.` : "All its pull requests are merged or closed.";
+  if (item.sourceState === "closed") return "The source closed it.";
+  return null;
+}

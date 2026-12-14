@@ -513,8 +513,15 @@ pub fn set_user_tags(state: State<AppState>, slug: String, tags: Tags) -> Result
 
 /// Set Docket's own status for an item (triage, todo, in progress, done, declined).
 #[tauri::command]
+/// Set an item's status (yours to set; Docket never does). Setting it done sends `item.done` to its
+/// sessions, for a docket skill to tidy up.
 pub fn set_status(state: State<AppState>, slug: String, status: Status) -> Result<(), String> {
-    state.0.set_status(&slug, status).map(|_| ())
+    let was = state.0.store.read_item(&slug).ok().flatten().map(|r| r.status);
+    state.0.set_status(&slug, status)?;
+    if status == Status::Done && was != Some(Status::Done) {
+        flow::item_done(&state.0.store, &slug)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]

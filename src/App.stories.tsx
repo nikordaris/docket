@@ -237,6 +237,22 @@ export const ItemReviewSubmit: Story = {
   },
 };
 
+/** Review: every PR merged, so a banner says so. The item stays in progress until you press Mark done. */
+export const ItemReviewMerged: Story = {
+  parameters: demo({
+    storage: WEB,
+    state: (s: State) => {
+      const i = s.items.find((x) => x.title.startsWith("Dark mode"))!;
+      for (const p of (i.payload as { prs: { state: string }[] }).prs) p.state = "merged";
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await c.findByText(/is merged\. Done is yours to decide\./);
+  },
+};
+
 /** Planning: the plan draft with Edit and Implement, and a thread on it. */
 export const ItemFlowPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.steps": JSON.stringify({ [RATE_LIMIT]: "plan" }) } }),

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, PLAN_DOC, ARTIFACT_DOC, DIFF_DOC, REVIEW_DOC, threadOpen, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
-import { itemPrs, selectedPr } from "./lib/prs";
+import { finishedAtSource, itemPrs, selectedPr } from "./lib/prs";
 import { BranchSwitcher } from "./PrList";
 import { ChangesView } from "./ChangesView";
 import { DocView } from "./Viewer";
@@ -42,7 +42,7 @@ export function ItemTab(props: {
   onPr?: (pr: number) => void;
 }) {
   const { item, flow, step } = props;
-  const [busy, setBusy] = useState<"plan" | "implement" | "summarize" | "refresh" | null>(null);
+  const [busy, setBusy] = useState<"plan" | "implement" | "summarize" | "refresh" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writing = useWriting(flow);
   const stage = flow?.stage ?? "read";
@@ -71,6 +71,18 @@ export function ItemTab(props: {
   };
   const summarize = () => pr && run("summarize", () => api.summarize(item.slug, String(pr.number)).then(() => props.onStep("summary")));
   const refresh = () => item.docket && run("refresh", () => api.syncNow(item.docket!.name, item.source));
+  const finished = item.status === "done" ? null : finishedAtSource(item, prs);
+  // Done is yours: it never follows the source. Ask first if threads or comments would be left behind.
+  const markDone = () =>
+    run("done", async () => {
+      const open = flow?.threads.filter(threadOpen).length ?? 0;
+      const unsent = flow?.threads.flatMap((t) => t.messages).filter((m) => m.state === "queued").length ?? 0;
+      if (open || unsent) {
+        const parts = [open ? `${open} open thread${open > 1 ? "s" : ""}` : "", unsent ? `${unsent} unsent comment${unsent > 1 ? "s" : ""}` : ""].filter(Boolean);
+        if (!(await ask(`This item has ${parts.join(" and ")}.\n\nMark it done anyway? They stay as they are.`, "Mark done"))) return;
+      }
+      await api.setStatus(item.slug, "done");
+    });
 
   const buildPlan = async () => {
     setBusy("plan");
@@ -207,6 +219,11 @@ export function ItemTab(props: {
               Submit review{prUnsent ? ` (${prUnsent})` : ""}…
             </button>
           )}
+          {topOf(shown) === "review" && item.status !== "done" && !finished && (
+            <button onClick={markDone} disabled={!!busy} title="Your task is finished: set the item done. Docket never does this for you.">
+              Mark done
+            </button>
+          )}
           {topOf(shown) !== "review" && stage === "read" && (
             <button className="primary" onClick={buildPlan} disabled={!!busy}>
               {busy === "plan" ? "Starting…" : "Build plan"}
@@ -250,6 +267,14 @@ export function ItemTab(props: {
             </button>
           )}
         </nav>
+      )}
+      {finished && (
+        <div className="done-banner" role="status">
+          <span>{finished} Done is yours to decide.</span>
+          <button onClick={markDone} disabled={!!busy}>
+            Mark done
+          </button>
+        </div>
       )}
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">

@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   syncNow: vi.fn(async () => {}),
   addComment: vi.fn(async () => ({})),
   submitReview: vi.fn(async () => 1),
+  setStatus: vi.fn(async () => {}),
 }));
 const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -248,5 +249,28 @@ describe("ItemTab", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Submit review (2)…" }));
     expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["send_to_agent", "comment_on_pr"]);
+  });
+
+  it("says when every PR is merged or closed, but only you mark the item done", async () => {
+    const pr = (number: number, state: string) => ({ number, branch: `b${number}`, base: "main", author: "me", role: "author", state, review: "", checks: "" });
+    const open = flow({
+      threads: [{ id: "t1", doc: "plan.md", quote: "x", by: "you", kind: "comment", resolved: false, readonly: false, messages: [] }],
+    });
+    tab(open, "summary", vi.fn(), { ...item, payload: { prs: [pr(7, "merged"), pr(8, "closed")] } });
+    const banner = screen.getByRole("status");
+    expect(banner.textContent).toContain("All its pull requests are merged or closed.");
+    ask.ask.mockResolvedValueOnce(false);
+    fireEvent.click(within(banner).getByRole("button", { name: "Mark done" }));
+    await waitFor(() => expect(ask.ask).toHaveBeenCalledWith(expect.stringContaining("1 open thread"), "Mark done"));
+    expect(api.setStatus).not.toHaveBeenCalled();
+    fireEvent.click(within(banner).getByRole("button", { name: "Mark done" }));
+    await waitFor(() => expect(api.setStatus).toHaveBeenCalledWith("s-1", "done"));
+    cleanup();
+    tab(flow(), "summary", vi.fn(), { ...item, status: "done", payload: { prs: [pr(7, "merged")] } });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    cleanup();
+    tab(flow(), "summary", vi.fn(), { ...item, payload: { prs: [pr(7, "merged"), pr(8, "open")] } });
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

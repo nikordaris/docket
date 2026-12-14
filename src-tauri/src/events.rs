@@ -34,6 +34,8 @@ pub const PR_CHECKS_CHANGED: &str = "pr.checks_changed";
 pub const PR_MERGED: &str = "pr.merged";
 pub const PR_CLOSED: &str = "pr.closed";
 pub const ITEM_CLOSED_AT_SOURCE: &str = "item.closed_at_source";
+/// You set the item done (it's your task list: Docket never does). No default skill.
+pub const ITEM_DONE: &str = "item.done";
 
 /// The skills every docket gets, as `(event type, SKILL.md)`.
 pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
