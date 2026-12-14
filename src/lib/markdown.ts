@@ -85,14 +85,31 @@ const defaultFence = md.renderer.rules.fence!;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const t = tokens[idx];
   const lang = t.info.trim().split(/\s+/)[0].toLowerCase();
-  if (lang === "diff" || lang === "patch") return renderDiff(t.content);
+  const attrs = self.renderAttrs(t);
+  if (lang === "diff" || lang === "patch") return renderDiff(t.content).replace("<pre", `<pre${attrs}`);
   if (lang && hljs.getLanguage(lang)) {
     const cls = md.utils.escapeHtml(lang);
-    return `<pre><code class="hljs language-${cls}">${highlight(t.content, lang)}</code></pre>\n`;
+    return `<pre${attrs}><code class="hljs language-${cls}">${highlight(t.content, lang)}</code></pre>\n`;
   }
   return defaultFence(tokens, idx, options, env, self);
 };
 
 export function renderMarkdown(src: string): string {
   return md.render(src);
+}
+
+/**
+ * Markdown with each block tagged with the source lines it came from (`data-line`, `data-line-end`,
+ * 0-based, end exclusive), so a doc's blocks can be matched to line diffs and line authors.
+ */
+export function renderMarkdownLines(src: string): string {
+  const env = {};
+  const tokens = md.parse(src, env);
+  for (const t of tokens) {
+    if (t.map && t.block && t.nesting >= 0 && !t.hidden) {
+      t.attrSet("data-line", String(t.map[0]));
+      t.attrSet("data-line-end", String(t.map[1]));
+    }
+  }
+  return md.renderer.render(tokens, md.options, env);
 }

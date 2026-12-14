@@ -38,6 +38,8 @@ function pane(o: Partial<Parameters<typeof DocPane>[0]> = {}) {
       text={"# Built\n\nThe client retries three times, then gives up."}
       editable={false}
       empty="none"
+      seen={null}
+      authors={[]}
       threads={[]}
       canComment
       queued={0}
@@ -162,5 +164,38 @@ describe("DocPane threads", () => {
     expect(document.querySelector('mark.anchor[data-thread="t1"]')).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
     expect(document.querySelector("mark.anchor")).toBeNull();
+  });
+});
+
+describe("DocPane highlights", () => {
+  const before = "# Built\n\nThe client retries.\n\n- one\n- two\n";
+  const now = "# Built\n\nThe client retries three times.\n\n- one\n- two\n- three\n";
+
+  it("marks what changed since you last looked until Mark read, though it's recorded as seen at once", async () => {
+    pane({ text: now, seen: before });
+    const changed = Array.from(document.querySelectorAll(".doc .changed")).map((e) => e.textContent);
+    expect(changed).toEqual(["The client retries three times.", "three"]);
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith("s-1", "artifact.md"));
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+    expect(document.querySelectorAll(".doc .changed")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Mark read" })).toBeNull();
+  });
+
+  it("marks nothing new the first time you see a doc", () => {
+    pane({ text: now, seen: null });
+    expect(document.querySelectorAll(".doc .changed")).toHaveLength(0);
+  });
+
+  it("shows Claude's blocks only where you've written some of the doc too", () => {
+    const mixed: ("you" | "claude")[] = ["you", "you", "claude", "you", "you", "claude", "claude"];
+    pane({ doc: "plan.md", text: now, seen: now, authors: mixed });
+    expect(Array.from(document.querySelectorAll(".doc .by-claude")).map((e) => e.textContent)).toEqual([
+      "The client retries three times.",
+      "two",
+      "three",
+    ]);
+    cleanup();
+    pane({ text: now, seen: now, authors: mixed.map(() => "claude") });
+    expect(document.querySelectorAll(".doc .by-claude")).toHaveLength(0);
   });
 });

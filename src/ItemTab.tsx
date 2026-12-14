@@ -159,13 +159,15 @@ export function ItemTab(props: {
           )
         ) : flow ? (
           <DocPane
-            key={shown}
+            key={`${item.slug}:${shown}`}
             slug={item.slug}
             doc={docOf(shown)!}
             text={docText(flow, docOf(shown)!)}
             editable={shown === "plan" && stage === "plan"}
             note={shown === "plan" && stage === "build" ? "Locked: the plan is read-only since Implement." : undefined}
             empty={shown === "plan" ? "Claude is drafting the plan…" : "Claude writes the Artifact as it builds: what was built, and why."}
+            seen={flow.docs[docOf(shown)!]?.seen ?? null}
+            authors={flow.docs[docOf(shown)!]?.authors ?? []}
             threads={flow.threads}
             canComment={shown === "plan" ? stage === "plan" : stage === "build"}
             queued={queued(flow)}
