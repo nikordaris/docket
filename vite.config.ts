@@ -9,7 +9,8 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
   // Dev data holds cloned workspaces with their own tests; never run those.
-  test: { exclude: [...configDefaults.exclude, "**/.docket-dev/**"] },
+  // The first test in a big file pays for its imports; CI runners can take over the 5s default.
+  test: { exclude: [...configDefaults.exclude, "**/.docket-dev/**"], testTimeout: 15_000 },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
