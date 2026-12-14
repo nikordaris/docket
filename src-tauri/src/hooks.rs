@@ -194,8 +194,8 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             sb
         }
         Mode::Review => {
-            // Reviews someone else's pull request: reads the code and the web, writes only its
-            // review summaries in the item's folder. Plan and Artifact aren't its to change.
+            // Reviews the item's pull requests (yours too): reads the code and the web, writes only
+            // its review summaries in the item's folder. Plan and Artifact aren't its to change.
             deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
             deny.extend(edit_rules(&s.data.join(crate::flow::PLAN)));
             deny.extend(edit_rules(&s.data.join(crate::flow::ARTIFACT)));
@@ -627,7 +627,7 @@ mod tests {
         let plan = run_hook(&cmd(Mode::Plan));
         assert!(plan.contains("locked"), "{plan}");
 
-        // The review session: someone else's PRs, read-only, and where each PR's files are.
+        // The review session: the item's PRs, read-only, and where each PR's files are.
         let review = run_hook(&cmd(Mode::Review));
         assert!(review.contains("review session") && review.contains("Change no code") && review.contains("review.md"), "{review}");
         assert!(review.contains(&item.join("prs").display().to_string()), "{review}");

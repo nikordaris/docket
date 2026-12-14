@@ -197,13 +197,16 @@ told to continue (`gh pr checkout`) in the item's worktree before changing code.
 stacks show as an indented chain). Press **Review PR** and Claude reviews it: it comments on lines in
 **Changes** (the diff), and writes **Summary** (`prs/<n>/review.md`): what changed and why, for a person, and its
 verdict. Reply to its comments, or resolve the ones you disagree with. Comment yourself in either tab: select text in
-the summary, or press **+** beside a diff line; threads show inline, under the passage or line. **Submit review…** opens a dialog:
+the summary, or press **+** beside a diff line; threads show inline, under the passage or line. The Review step's chat
+is the **review session**, on your pull requests too: it reviews and answers your comments, and can read and run `gh`,
+but not change code. **Submit review…** opens a dialog:
 
-- On someone else's pull request (the **review session** works on it: it can read and run `gh`, but not change code):
-  **Comment**, **Approve**, **Request changes** (posted as one GitHub review), or **Ask Claude** (answered here,
-  nothing posted).
-- On yours (the **build session**): **Send to Claude** (it answers each thread and fixes what it agrees with), or
+- On someone else's pull request: **Comment**, **Approve**, **Request changes** (posted as one GitHub review), or
+  **Ask Claude** (the review session answers, nothing posted).
+- On yours: **Send to Claude** (the **build session** answers each thread and fixes what it agrees with), or
   **Comment on the PR**.
+
+**Discard all** (in the dialog, and beside Submit on the plan and the Artifact) throws away every unsent comment there.
 
 A pull request built elsewhere arrives already at Review: its Build step is the PR's description, and nothing is
 planned after the fact. The GitHub source folds every PR that closes an issue into that issue's item.

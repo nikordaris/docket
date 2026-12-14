@@ -42,6 +42,7 @@ describe("mock backend", () => {
       replyComment: () => api.replyComment(slug, "t1", "ok"),
       resolveThread: () => api.resolveThread(slug, "t1"),
       discardComment: () => api.discardComment(slug, "m0"),
+      discardUnsent: () => api.discardUnsent(slug),
       submitComments: () => api.submitComments(slug),
       restartSession: () => api.restartSession(slug, "plan"),
       submitReview: () => api.submitReview(slug, "412", "send_to_agent", "Please tidy this up"),

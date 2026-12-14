@@ -402,12 +402,13 @@ fn check_doc(doc: &str) -> Result<(), String> {
     }
 }
 
-/// The session that answers a thread: the doc's session, or for a pull request's docs the one that
-/// works on that pull request (see [`mode_for_pr`]).
-pub fn thread_mode(store: &Store, slug: &str, t: &Thread) -> Option<Mode> {
-    match (t.doc.as_str(), &t.pr) {
-        (d, Some(pr)) if is_pr_doc(d) => Some(mode_for_pr(store, slug, pr)),
-        (d, _) => Mode::for_doc(d),
+/// Whether session `mode` may comment on doc `doc` (of pull request `pr`): its own doc; a pull
+/// request's docs for the review session, and for the build session too when the pull request is
+/// yours (Send to Claude has it answer your comments as it changes the code).
+pub fn may_comment(store: &Store, slug: &str, mode: Mode, doc: &str, pr: Option<&str>) -> bool {
+    match pr {
+        Some(pr) if is_pr_doc(doc) => mode == Mode::Review || (mode == Mode::Build && mode_for_pr(store, slug, pr) == Mode::Build),
+        _ => Mode::for_doc(doc) == Some(mode),
     }
 }
 
@@ -714,6 +715,30 @@ pub fn discard(store: &Store, slug: &str, message: &str) -> Result<(), String> {
     write_comments(store, slug, &all)
 }
 
+/// Discard every unsent message in one place: pull request `pr`'s threads, or with none the plan's
+/// and the Artifact's. Threads left with no messages go too. Returns how many messages went.
+pub fn discard_unsent(store: &Store, slug: &str, pr: Option<&str>) -> Result<usize, String> {
+    let _g = lock();
+    let mut all = read_comments(store, slug);
+    let mut n = 0;
+    for t in all.threads.iter_mut() {
+        let here = match pr {
+            Some(pr) => is_pr_doc(&t.doc) && t.pr.as_deref() == Some(pr),
+            None => !is_pr_doc(&t.doc),
+        };
+        if here {
+            let before = t.messages.len();
+            t.messages.retain(|m| m.state != MsgState::Queued);
+            n += before - t.messages.len();
+        }
+    }
+    if n > 0 {
+        all.threads.retain(|t| !t.messages.is_empty());
+        write_comments(store, slug, &all)?;
+    }
+    Ok(n)
+}
+
 /// Submit every queued message: one outbox batch per session that answers them. Returns how
 /// many messages went out.
 pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
@@ -749,8 +774,8 @@ pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
 }
 
 /// What you do with a pull request's comments in the Submit dialog. Reviewers comment, approve,
-/// request changes, or ask the review session; authors send them to the build session or post them
-/// as a comment (GitHub doesn't let you approve your own pull request).
+/// request changes, or ask the review session; authors send them to the build session (to change
+/// the code) or post them as a comment (GitHub doesn't let you approve your own pull request).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewAction {
@@ -771,10 +796,16 @@ impl ReviewAction {
     fn for_author(self) -> bool {
         matches!(self, ReviewAction::SendToAgent | ReviewAction::CommentOnPr)
     }
+
+    /// The session that handles it: the build session when it may change the code (yours, sent to
+    /// Claude), else the Review step's review session.
+    pub fn mode(self) -> Mode {
+        if self == ReviewAction::SendToAgent { Mode::Build } else { Mode::Review }
+    }
 }
 
 /// Submit a pull request's queued comments with an action: one `comments.submitted` event for the
-/// session that works on it, whose skill posts them or answers them. Approving and requesting changes
+/// session that handles it (see [`ReviewAction::mode`]), whose skill posts them or answers them. Approving and requesting changes
 /// work with no comments; the others need some, or a `body`. Returns how many messages went out.
 pub fn submit_review(store: &Store, slug: &str, pr: &str, action: ReviewAction, body: Option<String>) -> Result<usize, String> {
     let dir = pr_dir(store, slug, pr)?;
@@ -784,7 +815,7 @@ pub fn submit_review(store: &Store, slug: &str, pr: &str, action: ReviewAction, 
         return Err(if author { "that's for reviewers; you wrote this pull request".into() } else { "that's for the pull request's author".into() });
     }
     let body = body.filter(|b| !b.trim().is_empty());
-    let mode = mode_for_pr(store, slug, pr);
+    let mode = action.mode();
     let _g = lock();
     let mut all = read_comments(store, slug);
     let mut ids = vec![];
@@ -881,8 +912,9 @@ pub fn item_pr(store: &Store, slug: &str, pr: &str) -> Option<serde_json::Value>
     item.payload.get("prs")?.as_array()?.iter().find(|p| p.get("number").map(|n| n.to_string().trim_matches('"') == pr).unwrap_or(false)).cloned()
 }
 
-/// The session that works on pull request `pr`: the build session for yours (it can change them),
-/// the review session for anyone else's.
+/// The session that works on pull request `pr`'s code: the build session for yours (it can change
+/// them), the review session for anyone else's. Where news of the pull request goes; the Review step
+/// itself always talks to the review session.
 pub fn mode_for_pr(store: &Store, slug: &str, pr: &str) -> Mode {
     match item_pr(store, slug, pr).and_then(|p| p.get("role").and_then(|r| r.as_str()).map(str::to_string)).as_deref() {
         Some("author") => Mode::Build,
@@ -913,13 +945,13 @@ pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
     Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
 }
 
-/// Review, on the Review step: ask the session that works on `pr` (see [`mode_for_pr`]) to review it:
+/// Review, on the Review step: ask the review session to review `pr` (yours too: a fresh look):
 /// comments on lines of its changes, and a summary for a person to read. Returns that session, for
 /// the app to open.
 pub fn request_review(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
     let dir = pr_dir(store, slug, pr)?;
     let info = item_pr(store, slug, pr).ok_or_else(|| format!("the item has no pull request `{pr}`"))?;
-    let mode = mode_for_pr(store, slug, pr);
+    let mode = Mode::Review;
     let data = serde_json::json!({
         "pr": info,
         "description": dir.join(crate::sync::PR_DOC),
@@ -1268,13 +1300,14 @@ mod tests {
 
 
     #[test]
-    fn review_asks_the_session_that_works_on_the_pr() {
+    fn review_asks_the_review_session() {
         let (_t, store) = setup();
         let mut i = store.read_item(SLUG).unwrap().unwrap();
         i.payload = serde_json::json!({ "prs": [{ "number": 7, "role": "author" }, { "number": 8, "role": "reviewer" }] });
         store.write_item(&i).unwrap();
-        assert_eq!(request_review(&store, SLUG, "7").unwrap(), Mode::Build, "yours: the build session");
+        assert_eq!(request_review(&store, SLUG, "7").unwrap(), Mode::Review, "yours too: the Review step's session");
         assert_eq!(request_review(&store, SLUG, "8").unwrap(), Mode::Review, "someone else's: the review session");
+        assert_eq!(claim(&store, SLUG, Mode::Review).unwrap().event.unwrap().pr.as_deref(), Some("7"));
         let e = claim(&store, SLUG, Mode::Review).unwrap().event.unwrap();
         assert_eq!((e.kind.as_str(), e.pr.as_deref()), (crate::events::REVIEW_REQUESTED, Some("8")));
         let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
@@ -1340,9 +1373,13 @@ mod tests {
         with_prs(&store);
         // At any stage: an import is still at Read.
         let t = add_comment(&store, SLUG, on_line("8", "why?"), Author::You).unwrap();
-        assert_eq!(thread_mode(&store, SLUG, &t), Some(Mode::Review));
+        let answers = |t: &Thread, m| may_comment(&store, SLUG, m, &t.doc, t.pr.as_deref());
+        assert!(answers(&t, Mode::Review));
+        assert!(!answers(&t, Mode::Build), "someone else's: not the build session");
         let s = add_comment(&store, SLUG, NewComment { doc: REVIEW_DOC.into(), pr: Some("7".into()), ..comment(REVIEW_DOC, "risky?") }, Author::You).unwrap();
-        assert_eq!(thread_mode(&store, SLUG, &s), Some(Mode::Build), "yours: the build session");
+        assert!(answers(&s, Mode::Review), "yours: the Review step's session");
+        assert!(answers(&s, Mode::Build), "and the build session, when you send it your comments");
+        assert!(!answers(&s, Mode::Plan));
         assert!(add_comment(&store, SLUG, NewComment { pr: None, ..on_line("8", "x") }, Author::You).unwrap_err().contains("needs `pr`"));
         assert!(add_comment(&store, SLUG, NewComment { line: None, ..on_line("8", "x") }, Author::You).unwrap_err().contains("line"));
         assert!(add_comment(&store, SLUG, NewComment { pr: Some("../x".into()), ..on_line("8", "x") }, Author::You).is_err());
@@ -1386,6 +1423,31 @@ mod tests {
         submit_review(&store, SLUG, "8", ReviewAction::AskAgent, None).unwrap();
         assert_eq!(std::fs::read_dir(outbox_dir(&store, SLUG, Mode::Review)).unwrap().count(), 2);
         assert!(mark_posted(&store, SLUG, &["nope".into()], "u").is_err());
+        // Yours, sent to Claude: the build session, which can change the code.
+        add_comment(&store, SLUG, on_line("7", "fix it"), Author::You).unwrap();
+        submit_review(&store, SLUG, "7", ReviewAction::SendToAgent, None).unwrap();
+        assert_eq!(claim(&store, SLUG, Mode::Build).unwrap().event.unwrap().pr.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn unsent_messages_are_discarded_all_at_once_per_pull_request_or_flow_docs() {
+        let (_t, store) = setup();
+        with_prs(&store);
+        start_plan(&store, SLUG).unwrap();
+        let sent = add_comment(&store, SLUG, on_line("8", "sent"), Author::You).unwrap();
+        submit_review(&store, SLUG, "8", ReviewAction::AskAgent, None).unwrap();
+        add_comment(&store, SLUG, on_line("8", "one"), Author::You).unwrap();
+        reply(&store, SLUG, &sent.id, "and more", Author::You).unwrap();
+        add_comment(&store, SLUG, on_line("8", "two"), Author::You).unwrap();
+        add_comment(&store, SLUG, on_line("7", "other pr"), Author::You).unwrap();
+        add_comment(&store, SLUG, comment(PLAN, "plan"), Author::You).unwrap();
+        assert_eq!(discard_unsent(&store, SLUG, Some("8")).unwrap(), 3);
+        let left = read_comments(&store, SLUG).threads;
+        assert_eq!(left.len(), 3, "the sent thread stays, with its sent message; #7's and the plan's are untouched");
+        assert_eq!(left.iter().find(|t| t.id == sent.id).unwrap().messages.len(), 1);
+        assert_eq!(discard_unsent(&store, SLUG, None).unwrap(), 1);
+        assert_eq!(discard_unsent(&store, SLUG, None).unwrap(), 0);
+        assert_eq!(read_comments(&store, SLUG).threads.len(), 2);
     }
 
     #[test]

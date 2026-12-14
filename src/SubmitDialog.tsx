@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReviewAction } from "./lib/api";
+import { ask } from "./lib/ask";
 
 interface Choice {
   action: ReviewAction;
@@ -35,6 +36,8 @@ export function SubmitDialog(props: {
   /** Your unsent messages on this pull request. */
   queued: number;
   onSubmit: (action: ReviewAction, body: string | null) => Promise<void>;
+  /** Throw away every unsent comment on the pull request. */
+  onDiscard: () => Promise<void>;
   onClose: () => void;
 }) {
   const choices = CHOICES[props.role];
@@ -54,6 +57,19 @@ export function SubmitDialog(props: {
     setError(null);
     try {
       await props.onSubmit(action, body.trim() || null);
+      onClose();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+  const discard = async () => {
+    const n = props.queued;
+    if (!(await ask(`Discard your ${n} unsent ${n === 1 ? "comment" : "comments"} on #${props.pr}? This can't be undone.`, "Discard"))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.onDiscard();
       onClose();
     } catch (e) {
       setError(String(e));
@@ -88,6 +104,11 @@ export function SubmitDialog(props: {
         />
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
+          {props.queued > 0 && (
+            <button className="danger discard-all" disabled={busy} onClick={discard} title="Throw away every unsent comment on this pull request">
+              Discard all ({props.queued})
+            </button>
+          )}
           <button onClick={onClose}>Cancel</button>
           <button className="primary" disabled={empty || busy} onClick={submit} title={empty ? "Add a comment or a message first" : undefined}>
             {busy ? "Submitting…" : "Submit"}

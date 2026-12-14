@@ -447,7 +447,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let (slug, thread) = (slug()?, str_arg(args, "thread")?);
             if let Caller::ItemAs(_, m) = caller {
                 let t = crate::flow::read_comments(&inner.store, &slug).threads.into_iter().find(|t| t.id == thread);
-                if let Some(t) = t.filter(|t| crate::flow::thread_mode(&inner.store, &slug, t) != Some(*m)) {
+                if let Some(t) = t.filter(|t| !crate::flow::may_comment(&inner.store, &slug, *m, &t.doc, t.pr.as_deref())) {
                     return Err(format!("thread `{thread}` is on {}; another session answers it", t.doc));
                 }
             }
@@ -456,14 +456,10 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         "add_comment" => {
             let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
             let slug = slug()?;
-            if let Caller::ItemAs(_, m) = caller {
-                let mine = match &c.pr {
-                    Some(pr) if crate::flow::is_pr_doc(&c.doc) => crate::flow::mode_for_pr(&inner.store, &slug, pr) == *m,
-                    _ => c.doc == m.doc(),
-                };
-                if !mine {
-                    return Err(format!("this session comments on {}, not {}", m.doc(), c.doc));
-                }
+            if let Caller::ItemAs(_, m) = caller
+                && !crate::flow::may_comment(&inner.store, &slug, *m, &c.doc, c.pr.as_deref())
+            {
+                return Err(format!("this session comments on {}, not {}", m.doc(), c.doc));
             }
             to_value(crate::flow::add_comment(&inner.store, &slug, c, crate::flow::Author::Claude)?)
         }

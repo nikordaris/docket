@@ -27,5 +27,5 @@ Post the user's words as they wrote them. Don't add your own, and don't reply in
 
 Reply to each thread with the docket `reply_comment` tool, even when you change nothing. Treat `data.body` as a note on all of them.
 
-- **The build session** (you wrote the pull request): check out its branch first (`gh pr checkout <number>`), change the code only where you agree or the user asks, push, and keep `review.md` true.
-- **The review session** (someone else's pull request): explain, check the code, or say what you'd ask the author. Change no code, and post nothing to GitHub.
+- **The build session** (Send to Claude, on the user's own pull request): check out its branch first (`gh pr checkout <number>`), change the code only where you agree or the user asks, push, and keep `review.md` true.
+- **The review session** (Ask Claude): explain, check the code, or say what you'd ask the author (or, on the user's own pull request, what you'd change). Change no code, and post nothing to GitHub.

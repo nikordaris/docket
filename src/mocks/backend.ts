@@ -108,7 +108,7 @@ export const handlers = {
   requestReview: ({ slug, pr }, s) => {
     const p = ((item(s, slug).payload as { prs?: { number: number; role: string }[] } | null)?.prs ?? []).find((x) => String(x.number) === pr);
     if (!p) throw new Error(`the item has no pull request \`${pr}\``);
-    const mode: Mode = p.role === "author" ? "build" : "review";
+    const mode: Mode = "review";
     startSession(s, slug, mode);
     // The fake session comments on a line and writes its summary a moment later.
     setTimeout(() => {
@@ -202,6 +202,20 @@ export const handlers = {
     f.threads = f.threads.filter((t) => t.messages.length);
     changed("items-changed");
   },
+  discardUnsent: ({ slug, pr }, s) => {
+    const f = flowOf(s, slug);
+    const prDoc = (d: string) => d === "review.md" || d === "changes.diff";
+    let n = 0;
+    for (const t of f.threads) {
+      if (pr ? !(prDoc(t.doc) && t.pr === pr) : prDoc(t.doc)) continue;
+      const kept = t.messages.filter((m) => m.state !== "queued");
+      n += t.messages.length - kept.length;
+      t.messages = kept;
+    }
+    f.threads = f.threads.filter((t) => t.messages.length);
+    changed("items-changed");
+    return n;
+  },
   restartSession: ({ slug, mode }, s) => {
     startSession(s, slug, mode);
   },
@@ -214,7 +228,7 @@ export const handlers = {
     if (!threads.length && !body && action !== "approve" && action !== "request_changes") throw new Error("nothing to submit: add a comment or a message");
     const sent = threads.flatMap((t) => t.messages.filter((m) => m.state === "queued"));
     for (const m of sent) m.state = "submitted";
-    startSession(s, slug, p.role === "author" ? "build" : "review");
+    startSession(s, slug, action === "send_to_agent" ? "build" : "review");
     changed("items-changed");
     // The fake skill: posts the review, or answers each thread.
     setTimeout(() => {

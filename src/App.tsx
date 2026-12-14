@@ -36,8 +36,8 @@ const errorChats = (msg: string): Record<Mode, Chat> => ({ plan: { state: "error
 const SESSION_NAME: Record<Mode, string> = { plan: "planning", build: "build", review: "review" };
 const SESSION_ABOUT: Record<Mode, string> = {
   plan: "The planning session researches and writes the plan; it changes no code.",
-  build: "The build session builds the locked plan and writes the Artifact. It also reviews and changes your pull requests.",
-  review: "The review session reviews pull requests that aren't yours: it reviews them (comments on the changes and a summary) and answers your comments, and changes no code.",
+  build: "The build session builds the locked plan and writes the Artifact. It also changes your pull requests when you send it your review comments.",
+  review: "The review session reviews pull requests, yours too: it comments on the changes, writes a summary, and answers your comments. It changes no code; Send to Claude on your own pull request goes to the build session.",
 };
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };

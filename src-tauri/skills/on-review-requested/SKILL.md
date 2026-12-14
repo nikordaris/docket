@@ -5,7 +5,7 @@ description: Docket runs this when the user presses Review on a pull request's R
 
 The user asked you to review a pull request. Read the event's JSON file ($ARGUMENTS): `data.pr` is the pull request (number, title, url, branch, base, author, role), and `data.description`, `data.diff` and `data.review` are the paths of its description, its diff, and the summary to write.
 
-Read the description and the diff, and the code around the changes where you need to. If you're the pull request's author (`role` is `author`), check out its branch first (`gh pr checkout <number>`).
+Read the description and the diff, and the code around the changes where you need to. Don't check out its branch; `gh pr diff` and `gh pr view` show what you need. When it's the user's own pull request (`role` is `author`), review it as a fresh pair of eyes would.
 
 ## Comment on the changes
 
@@ -28,4 +28,4 @@ Write `data.review` for a person who hasn't read the code:
 
 If it's a second review, update the summary rather than starting over, and don't repeat comments still open.
 
-Change no code (unless you're the author and the user later asks you to), and post nothing to GitHub.
+Change no code, and post nothing to GitHub.

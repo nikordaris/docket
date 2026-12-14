@@ -10,10 +10,12 @@ const api = vi.hoisted(() => ({
   replyComment: vi.fn(async () => {}),
   resolveThread: vi.fn(async () => {}),
   discardComment: vi.fn(async () => {}),
+  discardUnsent: vi.fn(async () => 1),
   submitComments: vi.fn(async () => {}),
 }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./lib/ask", () => ({ ask: vi.fn(async () => true) }));
 
 import { DocPane } from "./DocPane";
 
@@ -112,6 +114,8 @@ describe("DocPane threads", () => {
     expect(screen.getByText("unsent")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await waitFor(() => expect(api.discardComment).toHaveBeenCalledWith("s-1", "m5"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard all" }));
+    await waitFor(() => expect(api.discardUnsent).toHaveBeenCalledWith("s-1"));
   });
 
   it("plan threads are read-only after the lock, and selections go to the chat", () => {

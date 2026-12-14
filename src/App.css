@@ -419,3 +419,6 @@ table.diff tr.line-threads .thread, table.diff tr.line-threads .composer { max-w
 .modal .choice > span { display: flex; flex-direction: column; gap: 1px; }
 .modal textarea { min-height: 64px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.modal-actions .discard-all { margin-right: auto; }
+button.danger { color: var(--err); }
+.submit-bar > span { flex: 1; }

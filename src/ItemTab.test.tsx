@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   syncNow: vi.fn(async () => {}),
   addComment: vi.fn(async () => ({})),
   submitReview: vi.fn(async () => 1),
+  discardUnsent: vi.fn(async () => 2),
   setStatus: vi.fn(async () => {}),
 }));
 const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
@@ -249,6 +250,14 @@ describe("ItemTab", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Submit review (2)…" }));
     expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["send_to_agent", "comment_on_pr"]);
+    // Or throw them all away, after asking.
+    ask.ask.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "Discard all (2)" }));
+    await waitFor(() => expect(ask.ask).toHaveBeenCalledWith(expect.stringContaining("2 unsent comments on #7"), "Discard"));
+    expect(api.discardUnsent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Discard all (2)" }));
+    await waitFor(() => expect(api.discardUnsent).toHaveBeenCalledWith("s-1", "7"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("says when every PR is merged or closed, but only you mark the item done", async () => {

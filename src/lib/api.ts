@@ -301,6 +301,8 @@ export const api = {
   resolveThread: (slug: string, thread: string) => invoke<Thread>("resolve_thread", { slug, thread }),
   /** Delete one of your messages that isn't submitted yet. */
   discardComment: (slug: string, message: string) => invoke<void>("discard_comment", { slug, message }),
+  /** Discard every unsent message on pull request `pr`, or with none on the plan and the Artifact. */
+  discardUnsent: (slug: string, pr?: string) => invoke<number>("discard_unsent", { slug, pr: pr ?? null }),
   /** Send every queued comment and reply. Resolves to how many went. */
   submitComments: (slug: string) => invoke<number>("submit_comments", { slug }),
   restartSession: (slug: string, mode: Mode) => invoke<void>("restart_session", { slug, mode }),

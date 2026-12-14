@@ -20,10 +20,12 @@ export function docOf(step: Step): FlowDoc | null {
   return step === "plan" ? PLAN_DOC : step === "artifact" ? ARTIFACT_DOC : null;
 }
 
-/** The item session behind a step; the item step's chat is the docket's session. A pull request's
- * steps are the build session's when it's yours, else the review session's. */
+/** The item session behind a step; the item step's chat is the docket's session. The Review step is
+ * always the review session's (yours too); an imported pull request's Build step is the build
+ * session's when it's yours, else the review session's. */
 export function modeOf(step: Step, role?: "author" | "reviewer"): Mode | null {
-  if (step === "description" || step === "summary" || step === "changes") return role === "author" ? "build" : "review";
+  if (step === "summary" || step === "changes") return "review";
+  if (step === "description") return role === "author" ? "build" : "review";
   return step === "plan" ? "plan" : step === "artifact" ? "build" : null;
 }
 

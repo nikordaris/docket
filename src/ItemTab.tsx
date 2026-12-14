@@ -55,7 +55,7 @@ export function ItemTab(props: {
   const [submitting, setSubmitting] = useState(false);
   const prKey = pr ? String(pr.number) : undefined;
   const prUnsent = prQueued(flow, prKey);
-  const prSession = pr?.role === "author" ? "build session" : "review session";
+  const prSession = "review session";
   const topOf = (s: Step): Top => (SUBS.build.includes(s) ? "build" : SUBS.review.includes(s) ? "review" : "item");
 
   const run = async (what: NonNullable<typeof busy>, f: () => Promise<unknown>) => {
@@ -359,6 +359,9 @@ export function ItemTab(props: {
           role={pr.role}
           queued={prUnsent}
           onClose={() => setSubmitting(false)}
+          onDiscard={async () => {
+            await api.discardUnsent(item.slug, String(pr.number));
+          }}
           onSubmit={async (action, body) => {
             await api.submitReview(item.slug, String(pr.number), action, body);
           }}

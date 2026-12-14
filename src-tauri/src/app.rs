@@ -669,6 +669,14 @@ pub fn discard_comment(state: State<AppState>, slug: String, message: String) ->
     flow::discard(&state.0.store, &slug, &message)
 }
 
+/// Discard every unsent comment and reply on pull request `pr`, or with none on the plan and the
+/// Artifact. Returns how many went.
+#[tauri::command]
+pub fn discard_unsent(state: State<AppState>, slug: String, pr: Option<String>) -> Result<usize, String> {
+    check_slug(&slug)?;
+    flow::discard_unsent(&state.0.store, &slug, pr.as_deref())
+}
+
 /// Submit every queued comment and reply. Returns how many went out.
 #[tauri::command]
 pub fn submit_comments(state: State<AppState>, slug: String) -> Result<usize, String> {
@@ -695,7 +703,7 @@ pub async fn submit_review(state: State<'_, AppState>, slug: String, pr: String,
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let n = flow::submit_review(&s.store, &slug, &pr, action, body)?;
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::mode_for_pr(&s.store, &slug, &pr)).map_err(err)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, action.mode()).map_err(err)?;
         Ok(n)
     })
     .await

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, threadOpen, type LineRef, type Thread } from "./lib/api";
+import { ask } from "./lib/ask";
 
 /** Where a new comment goes: the passage you selected (or the diff line). */
 export interface Draft {
@@ -42,6 +43,16 @@ export function ThreadsBar(props: {
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
           </span>
+          <button
+            className="danger"
+            onClick={async () => {
+              const n = props.queued;
+              if (await ask(`Discard your ${n} unsent ${n === 1 ? "comment" : "comments"}? This can't be undone.`, "Discard")) await props.run(() => api.discardUnsent(props.slug));
+            }}
+            title="Throw away every unsent comment on the plan and the Artifact"
+          >
+            Discard all
+          </button>
           <button className="primary" onClick={() => props.run(() => api.submitComments(props.slug))}>
             Submit ({props.queued})
           </button>
