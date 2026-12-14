@@ -162,8 +162,9 @@ each session with `--mcp-config` pointing at a config it writes (`sessions/docke
 `items/<slug>/mcp.json`). That config runs `docket mcp --socket … --as <caller>`, the app's own binary as a small
 stdio MCP server that passes each tool call to the socket. Nothing goes in your global Claude config.
 The caller picks the tools: a docket's session (`--as docket:<name>`) gets that docket's items, sources and workspace plugins, and nothing of other dockets; an item session gets
-`get_item`, `tag_item` and `set_item_status` for its own item only, plus `reply_comment` and `add_comment` for the
-comment threads on its plan and Artifact (it can't resolve them; you do). `delete_source` asks first; through Remote
+`get_item`, `tag_item`, `set_item_status` and `refresh_item` (fetch it from its source now) for its own item only,
+plus `get_threads`, `reply_comment` and `add_comment` for the comment threads on its docs (it can't resolve them; you
+do). `delete_source` asks first; through Remote
 Control the prompt reaches your phone. If the app isn't running, calls fail with a message saying so and work
 again once it's back; the session keeps going. Roles keep sessions on their own work; they aren't a security boundary
 against other programs running as you.
@@ -192,6 +193,10 @@ The plan starts with **Existing work**: open pull requests already working on th
 branch, state and what it already does, and where the build picks up: continue on a PR's branch, build on top of it, or
 start fresh. You decide by editing that section or commenting on it. The build session checks out the branch it's
 told to continue (`gh pr checkout`) in the item's worktree before changing code.
+
+When the build is ready, press **Open PR**: the build session commits, pushes and opens the pull request with a line
+that files it under the item (`Closes <repo>#<issue>` for a GitHub issue), then has Docket fetch the item, which takes
+it to Review. Opened one yourself? **Check for PR** looks for it now instead of at the next sync.
 
 **Review** shows the item's pull requests, one at a time (pick one in the side panel or the header's branch switcher;
 stacks show as an indented chain). Press **Review PR** and Claude reviews it: it comments on lines in
@@ -223,7 +228,8 @@ event runs a **skill** in the docket's `.claude/skills/`, which is shown in the 
 | Event | When | Default skill |
 |---|---|---|
 | `plan.requested` | Build plan | `on-plan-requested`: research and write `plan.md` |
-| `build.requested` | Implement | `on-build-requested`: build the plan, keep `artifact.md`, open the PR |
+| `build.requested` | Implement | `on-build-requested`: build the plan, keep `artifact.md` |
+| `pr.requested` | Open PR | `on-pr-requested`: push and open the PR that closes the item, then `refresh_item` |
 | `review.requested` | Review PR | `on-review-requested`: comment on the changes, write the PR's `review.md` |
 | `comments.submitted` | Submit review | `on-comments-submitted`: post the review (then `mark_posted`), or answer the threads |
 | `item.done` | You set the item done | none |

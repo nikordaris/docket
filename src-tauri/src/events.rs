@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 pub const PLAN_REQUESTED: &str = "plan.requested";
 /// Implement: the build session builds the locked plan.
 pub const BUILD_REQUESTED: &str = "build.requested";
+/// Open PR, on Build: the build session opens the item's pull request (which takes it to Review).
+pub const PR_REQUESTED: &str = "pr.requested";
 /// Summarize, on Review: write a pull request's review summary.
 pub const REVIEW_REQUESTED: &str = "review.requested";
 /// Submit, on a pull request's comments: post them as a review, or have the session answer them.
@@ -41,6 +43,7 @@ pub const ITEM_DONE: &str = "item.done";
 pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
     (PLAN_REQUESTED, include_str!("../skills/on-plan-requested/SKILL.md")),
     (BUILD_REQUESTED, include_str!("../skills/on-build-requested/SKILL.md")),
+    (PR_REQUESTED, include_str!("../skills/on-pr-requested/SKILL.md")),
     (REVIEW_REQUESTED, include_str!("../skills/on-review-requested/SKILL.md")),
     (COMMENTS_SUBMITTED, include_str!("../skills/on-comments-submitted/SKILL.md")),
 ];

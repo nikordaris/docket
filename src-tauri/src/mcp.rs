@@ -141,6 +141,12 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             ),
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
             tool(
+                "refresh_item",
+                "Fetch this item from its source again now (normally Docket does it every few minutes): after you open \
+                 its pull request, so it shows under the item. Returns the item's pull requests.",
+                obj(json!({}), &[]),
+            ),
+            tool(
                 "get_threads",
                 "The comment threads on this item's docs, with every message and its state (queued: the user hasn't \
                  sent it yet; submitted/delivered: sent to a session; posted: on the pull request), and whether the user \
@@ -451,6 +457,17 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let d = docket()?;
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
+        "refresh_item" => {
+            let slug = slug()?;
+            let r = inner.store.read_item(&slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+            let d = r.docket.as_ref().ok_or("this item isn't in a docket")?;
+            inner.sync_one(&d.name, &r.source);
+            let now = inner.store.read_item(&slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+            if let Some(e) = inner.status.lock().unwrap().get(&crate::app::source_key(&d.name, &r.source)).and_then(|s| s.last_error.clone()) {
+                return Err(format!("fetching from source `{}` failed: {e}", r.source));
+            }
+            Ok(json!({ "prs": now.payload.get("prs").cloned().unwrap_or(json!([])) }))
+        }
         "get_threads" => {
             let open = args.get("open").and_then(|v| v.as_bool()).unwrap_or(false);
             let threads: Vec<_> = crate::flow::read_comments(&inner.store, &slug()?).threads.into_iter().filter(|t| !open || !t.resolved).collect();
@@ -748,7 +765,7 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "get_threads", "reply_comment", "add_comment", "mark_posted"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "refresh_item", "get_threads", "reply_comment", "add_comment", "mark_posted"]);
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
@@ -806,6 +823,8 @@ mod tests {
         assert_eq!(all[0]["messages"][1]["body"], "more");
         crate::flow::resolve(&inner.store, a, t["id"].as_str().unwrap()).unwrap();
         assert_eq!(call(&inner, &me, "get_threads", &json!({ "open": true })).unwrap(), json!([]));
+        let e = call(&inner, &me, "refresh_item", &json!({})).unwrap_err();
+        assert!(e.contains("no source `manual`"), "a failed fetch says why: {e}");
         assert_eq!(crate::flow::read_comments(&inner.store, b).threads[0].messages.len(), 1, "not the other item");
     }
 
@@ -948,7 +967,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));

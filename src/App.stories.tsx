@@ -274,6 +274,33 @@ export const ItemFlowArtifact: Story = {
   },
 };
 
+/** An issue built here with no pull request yet: Open PR has the build session open one, which takes it to Review. */
+export const ItemFlowOpenPr: Story = {
+  parameters: demo({
+    storage: WEB,
+    state: (s) => {
+      const readme = slugOf(s, "README");
+      s.items.find((i) => i.slug === readme)!.status = "in_progress";
+      s.flows[readme] = {
+        stage: "build",
+        planLockedAt: null,
+        plan: "# Plan: fix the local setup docs\n",
+        artifact: "# README setup fixed\n\nThe setup section now matches `npm run dev`.\n",
+        docs: {},
+        threads: [],
+      };
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("README: local setup is out of date"));
+    await userEvent.click(await c.findByRole("button", { name: /^Build/ }));
+    await userEvent.click(await c.findByRole("button", { name: "Open PR" }));
+    // The fake build session opens #420, and Review opens.
+    await waitFor(() => expect(c.getByRole("button", { name: /^Review/ })).toBeEnabled(), { timeout: 3000 });
+  },
+};
+
 /** Threads beside the Artifact in every state; replying to Claude's question queues it until Submit. */
 export const ItemFlowThreads: Story = {
   parameters: demo({ storage: { ...WEB, "docket.steps": JSON.stringify({ [CHECKOUT]: "artifact" }) } }),

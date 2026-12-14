@@ -42,7 +42,7 @@ export function ItemTab(props: {
   onPr?: (pr: number) => void;
 }) {
   const { item, flow, step } = props;
-  const [busy, setBusy] = useState<"plan" | "implement" | "review" | "refresh" | "done" | null>(null);
+  const [busy, setBusy] = useState<"plan" | "implement" | "pr" | "review" | "refresh" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writing = useWriting(flow);
   const stage = flow?.stage ?? "read";
@@ -71,6 +71,7 @@ export function ItemTab(props: {
   };
   const review = () => pr && run("review", () => api.requestReview(item.slug, String(pr.number)).then(() => props.onStep("changes")));
   const refresh = () => item.docket && run("refresh", () => api.syncNow(item.docket!.name, item.source));
+  const openPr = () => run("pr", () => api.requestPr(item.slug));
   const finished = item.status === "done" ? null : finishedAtSource(item, prs);
   // Done is yours: it never follows the source. Ask first if threads or comments would be left behind.
   const markDone = () =>
@@ -187,7 +188,7 @@ export function ItemTab(props: {
                 disabled={!on}
                 aria-current={here ? "step" : undefined}
                 onClick={here ? undefined : () => props.onStep(target)}
-                title={t === "review" && !on ? "Review opens once the item has a pull request" : TOP_LABEL[t]}
+                title={t === "review" && !on ? (stage === "build" ? "Review opens once the item has a pull request: press Open PR" : "Review opens once the item has a pull request") : TOP_LABEL[t]}
               >
                 {done && <span className="tick">✓</span>}
                 {blocked && (
@@ -237,6 +238,23 @@ export function ItemTab(props: {
             <button className="primary" onClick={buildPlan} disabled={!!busy}>
               {busy === "plan" ? "Starting…" : "Build plan"}
             </button>
+          )}
+          {topOf(shown) !== "review" && stage === "build" && !pr && (
+            <>
+              {item.docket && (
+                <button onClick={refresh} disabled={!!busy} title="Look for the item's pull request at the source now, e.g. one you opened yourself">
+                  {busy === "refresh" ? "Checking…" : "Check for PR"}
+                </button>
+              )}
+              <button
+                className="primary"
+                onClick={openPr}
+                disabled={!!busy}
+                title="The build is ready: Claude commits, pushes and opens the pull request (linked to this item), which takes it to Review"
+              >
+                {busy === "pr" ? "Starting…" : "Open PR"}
+              </button>
+            </>
           )}
           {topOf(shown) !== "review" && stage === "plan" && (
             <button className="primary" onClick={implement} disabled={!!busy || !!notReady} title={notReady ?? "Lock the plan and start building it"}>

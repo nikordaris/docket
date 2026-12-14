@@ -290,6 +290,8 @@ export const api = {
   implement: (slug: string, force = false) => invoke<Unsettled | null>("implement", { slug, force }),
   /** Ask the session that works on pull request `pr` to write its review summary; returns that session. */
   requestReview: (slug: string, pr: string) => invoke<Mode>("request_review", { slug, pr }),
+  /** Open PR, on Build: the build session opens the item's pull request, which takes it to Review. */
+  requestPr: (slug: string) => invoke<void>("request_pr", { slug }),
   prDocs: (slug: string, pr: string) => invoke<PrDocs>("pr_docs", { slug, pr }),
   /** Save your edit of the plan (only before it locks). */
   saveDoc: (slug: string, doc: FlowDoc, text: string) => invoke<void>("save_doc", { slug, doc, text }),

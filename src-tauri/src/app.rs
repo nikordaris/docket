@@ -66,7 +66,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// Sync status and timers are kept per `<docket>/<source>`.
-fn source_key(ws: &str, name: &str) -> String {
+pub(crate) fn source_key(ws: &str, name: &str) -> String {
     format!("{ws}/{name}")
 }
 
@@ -106,7 +106,7 @@ impl Inner {
         HerdrCli { tools: self.tools(), session: session::session_from_env() }
     }
 
-    fn sync_one(&self, ws: &str, name: &str) {
+    pub(crate) fn sync_one(&self, ws: &str, name: &str) {
         let _guard = self.sync_lock.lock().unwrap();
         let res = sync::sync(&self.store, ws, name);
         let key = source_key(ws, name);
@@ -606,6 +606,20 @@ pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<b
         }
         session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Build).map_err(err)?;
         Ok(None)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Open PR, on the Build step: ask the build session to open the item's pull request, and open it.
+#[tauri::command]
+pub async fn request_pr(state: State<'_, AppState>, slug: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        flow::request_pr(&s.store, &slug)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Build).map_err(err)?;
+        Ok(())
     })
     .await
     .map_err(err)?

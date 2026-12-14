@@ -23,6 +23,7 @@ describe("mock backend", () => {
       readDocs: () => api.readDocs(slug),
       prDocs: () => api.prDocs(slug, "412"),
       requestReview: () => api.requestReview(slug, "412"),
+      requestPr: () => api.requestPr(slug).catch(() => {}),
       itemRoots: () => api.itemRoots(slug),
       docketRoots: () => api.docketRoots("web-app"),
       setUserTags: () => api.setUserTags(slug, { a: "b" }),

@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   prDocs: vi.fn(async (_slug: string, _pr: string): Promise<{ description: string | null; diff: string | null; review: string | null }> => ({ description: "# The PR", diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null })),
   requestReview: vi.fn(async () => "review" as const),
   syncNow: vi.fn(async () => {}),
+  requestPr: vi.fn(async () => {}),
   addComment: vi.fn(async () => ({})),
   submitReview: vi.fn(async () => 1),
   discardUnsent: vi.fn(async () => 2),
@@ -84,6 +85,24 @@ describe("ItemTab", () => {
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.getByText(/Locked/)).toBeTruthy();
     expect(stepButton(/^(✓ ?)?Plan/).textContent).toContain("(locked)");
+  });
+
+  it("once built, Open PR asks the build session for the pull request that takes it to Review", async () => {
+    const issue = { ...item, tags: { kind: "issue", repo: "o/r", issue: "1" } };
+    tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "artifact", vi.fn(), issue);
+    expect((stepButton(/^Review$/) as HTMLButtonElement).disabled).toBe(true);
+    expect(stepButton(/^Review$/).title).toContain("Open PR");
+    fireEvent.click(screen.getByRole("button", { name: "Open PR" }));
+    await waitFor(() => expect(api.requestPr).toHaveBeenCalledWith("s-1"));
+    // Or one you opened yourself: look for it now.
+    fireEvent.click(screen.getByRole("button", { name: "Check for PR" }));
+    await waitFor(() => expect(api.syncNow).toHaveBeenCalledWith("web", "gh"));
+    cleanup();
+    // With a pull request, Review is open and the buttons go.
+    const prs = [{ number: 7, branch: "b", base: "main", author: "me", role: "author", state: "open", review: "", checks: "" }];
+    tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "artifact", vi.fn(), { ...issue, payload: { prs } });
+    expect((stepButton(/^Review/) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Open PR" })).toBeNull();
   });
 
   it("Implement asks first when the plan has open threads or unsent comments", async () => {

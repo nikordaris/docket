@@ -975,6 +975,29 @@ pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
     Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
 }
 
+/// Open PR, on the Build step: ask the build session to open the item's pull request, with the line
+/// that files it under the item (`Closes <repo>#<issue>` for a GitHub issue), so the next sync takes
+/// the item to Review. Only while building.
+pub fn request_pr(store: &Store, slug: &str) -> Result<(), String> {
+    if read(store, slug).stage != Stage::Build {
+        return Err("Open PR is for an item that's being built: press Implement first".into());
+    }
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let closes = match (item.tags.get("repo"), item.tags.get("issue")) {
+        (Some(repo), Some(n)) => format!("Closes {repo}#{n}"),
+        _ => String::new(),
+    };
+    let data = serde_json::json!({
+        "item": { "id": item.id, "title": item.title, "url": item.tags.get("url"), "tags": item.tags },
+        "closes": closes,
+        "artifact": doc_dir(store, slug).join(ARTIFACT),
+    });
+    match crate::events::emit(store, slug, Mode::Build, crate::events::PR_REQUESTED, data)? {
+        Some(_) => Ok(()),
+        None => Err(format!("there's no `{}` skill in this docket", crate::events::skill_name(crate::events::PR_REQUESTED))),
+    }
+}
+
 /// Review, on the Review step: ask the review session to review `pr` (yours too: a fresh look):
 /// comments on lines of its changes, and a summary for a person to read. Returns that session, for
 /// the app to open.
@@ -1341,6 +1364,26 @@ mod tests {
         // A working session's hooks are told to run the skill.
         let b = Batch { id: "x".into(), event: Some(e.clone()), ..Default::default() };
         assert_eq!(render_batch(&b, Path::new("/d")), format!("{}\n", e.instruction()));
+    }
+
+    #[test]
+    fn open_pr_asks_the_build_session_to_open_one_that_closes_the_issue() {
+        let (_t, store) = setup();
+        assert!(request_pr(&store, SLUG).unwrap_err().contains("Implement"), "not before building");
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.tags.insert("repo".into(), "acme/api".into());
+        i.tags.insert("issue".into(), "12".into());
+        store.write_item(&i).unwrap();
+        start_plan(&store, SLUG).unwrap();
+        write(&store, PLAN, "# Plan\n");
+        implement(&store, SLUG, true).unwrap().unwrap();
+        while claim(&store, SLUG, Mode::Build).is_some() {}
+        request_pr(&store, SLUG).unwrap();
+        let e = claim(&store, SLUG, Mode::Build).unwrap().event.unwrap();
+        assert_eq!((e.kind.as_str(), e.skill.as_str()), (crate::events::PR_REQUESTED, "on-pr-requested"));
+        let ev: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
+        assert_eq!(ev["data"]["closes"], "Closes acme/api#12");
+        assert!(ev["data"]["artifact"].as_str().unwrap().ends_with(ARTIFACT));
     }
 
     #[test]

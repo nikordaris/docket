@@ -122,7 +122,7 @@ function pr(
 }
 
 /** One entry of an item's `payload.prs`, as the GitHub plugin lists it. */
-const prInfo = (repo: string, number: number, branch: string, o: Record<string, unknown> = {}) => ({
+export const prInfo = (repo: string, number: number, branch: string, o: Record<string, unknown> = {}) => ({
   number,
   title: `PR ${number}`,
   url: `https://github.com/${repo}/pull/${number}`,

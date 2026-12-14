@@ -8,7 +8,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, findItem, itemDir, skillFiles, type State } from "./fixtures";
+import { HOME, defaultState, emptyFlow, findItem, itemDir, prInfo, skillFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
 import { threadOpen, type AgentState, type Flow, type Mode, type Thread } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
@@ -105,6 +105,19 @@ export const handlers = {
     mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
   prDocs: ({ slug, pr }, s) => structuredClone(s.prDocs[`${slug}:${pr}`] ?? { description: null, diff: null, review: null }),
+  requestPr: ({ slug }, s) => {
+    if (flowOf(s, slug).stage !== "build") throw new Error("Open PR is for an item that's being built: press Implement first");
+    startSession(s, slug, "build");
+    // The fake build session opens the pull request (Closes the issue), and the item picks it up.
+    setTimeout(() => {
+      const i = item(s, slug);
+      const repo = i.tags.repo ?? "acme/web-app";
+      const p = prInfo(repo, 420, `docket/${slug.slice(-6)}`, { title: i.title, review: "pending", checks: "pending" });
+      i.payload = { ...((i.payload as object | null) ?? {}), prs: [p] };
+      s.prDocs[`${slug}:420`] = { description: `Closes ${repo}#${i.tags.issue ?? "1"}`, diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null };
+      changed("items-changed");
+    }, 400);
+  },
   requestReview: ({ slug, pr }, s) => {
     const p = ((item(s, slug).payload as { prs?: { number: number; role: string }[] } | null)?.prs ?? []).find((x) => String(x.number) === pr);
     if (!p) throw new Error(`the item has no pull request \`${pr}\``);
