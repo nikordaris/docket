@@ -272,7 +272,7 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .hide-chat { font-size: 16px; line-height: 1; }
 tr.reviewing td { background: var(--sel); }
 
-/* The item's pinned tab: header, the Item → Plan → Artifact stepper, and the step's doc. */
+/* The item's pinned tab: header, the Item → Build → Review stepper (Build's Plan | Artifact tabs), and the step's doc. */
 .item-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .item-head { display: flex; align-items: center; gap: 12px; padding: 8px 16px 4px; }
 .item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -291,6 +291,13 @@ tr.reviewing td { background: var(--sel); }
 .step .count { font-size: 11px; color: var(--muted); }
 .step .count.question { color: var(--warn); font-weight: 600; }
 .step-action { margin-left: auto; }
+.subtabs { display: flex; gap: 4px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
+.subtab { display: inline-flex; align-items: center; gap: 5px; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 10px 6px; background: none; }
+.subtab.on { border-bottom-color: var(--accent); color: var(--accent); }
+.subtab:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+.subtab .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.subtab .count { font-size: 11px; color: var(--muted); }
+.subtab .count.question { color: var(--warn); font-weight: 600; }
 .item-error { padding: 6px 16px; }
 .step-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dot.pulse { animation: pulse 1.2s ease-in-out infinite; }

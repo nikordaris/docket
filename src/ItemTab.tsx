@@ -4,15 +4,21 @@ import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
-import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
+import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, unread } from "./lib/flow";
 
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
 
 const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact" };
+/** The stepper: the item, Build (the plan, then the Artifact), then Review. */
+type Top = "item" | "build" | "review";
+const TOP: Top[] = ["item", "build", "review"];
+const TOP_LABEL: Record<Top, string> = { item: "Item", build: "Build", review: "Review" };
+const BUILD_DOCS: Step[] = ["plan", "artifact"];
 
 /**
- * The item's pinned tab: a progress flow (the issue or PR → Plan → Artifact) with one action button
+ * The item's pinned tab: a progress flow (the issue or PR → Build → Review; Build holds the Plan and
+ * the Artifact) with one action button
  * that follows the stage (Build plan, then Implement, then none). Pressing it moves you to the next
  * step; nothing else ever switches the step.
  */
@@ -114,32 +120,38 @@ export function ItemTab(props: {
         </button>
       </header>
       <nav className="stepper" aria-label="Item flow">
-        {STEPS.map((s, i) => {
-          const on = can.includes(s);
-          const st = stepState(s);
-          const done = (s === "item" && stage !== "read") || (s === "plan" && stage === "build");
+        {TOP.map((t, i) => {
+          const subs = t === "build" ? BUILD_DOCS : t === "review" ? [] : [t as Step];
+          const on = t === "build" ? stage !== "read" : t === "review" ? false : true;
+          const here = t === "build" ? BUILD_DOCS.includes(shown) : shown === t;
+          const sts = subs.map(stepState).filter((x) => !!x);
+          const done = t === "item" && stage !== "read";
+          const blocked = !here && subs.some((s) => stateFor(props.states, item, s) === "blocked");
+          const threads = sts.reduce((n, x) => n + x.threads, 0);
+          const questions = sts.reduce((n, x) => n + x.questions, 0);
+          const writingNow = sts.some((x) => x.writing);
+          const go = () => (t === "build" ? props.onStep(stage === "build" ? "artifact" : "plan") : props.onStep(t as Step));
           return (
-            <span key={s} className="step-wrap">
+            <span key={t} className="step-wrap">
               {i > 0 && <span className="step-line" />}
               <button
-                className={`step ${shown === s ? "on" : ""} ${done ? "done" : ""}`}
+                className={`step ${here ? "on" : ""} ${done ? "done" : ""}`}
                 disabled={!on}
-                aria-current={shown === s ? "step" : undefined}
-                onClick={() => props.onStep(s)}
-                title={s === "plan" && stage === "build" ? "Plan (locked)" : LABEL[s]}
+                aria-current={here ? "step" : undefined}
+                onClick={here ? undefined : go}
+                title={t === "review" ? "Review opens once the item has a pull request" : TOP_LABEL[t]}
               >
                 {done && <span className="tick">✓</span>}
-                {s !== shown && stateFor(props.states, item, s) === "blocked" && (
+                {blocked && (
                   <span className="count question" title="Its Claude session is waiting on you in chat">
                     ⚠
                   </span>
                 )}
-                {s === "item" ? sourceKind(item) : LABEL[s]}
-                {s === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
-                {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
-                {st?.unread && !st.writing && <span className="unread" aria-label="Changed since you looked" />}
-                {!!st?.threads && <span className="count" title="Open threads">💬{st.threads}</span>}
-                {!!st?.questions && <span className="count question" title="Questions from Claude">?{st.questions}</span>}
+                {t === "item" ? sourceKind(item) : TOP_LABEL[t]}
+                {writingNow && <span className="dot busy pulse" aria-label="Claude is writing" />}
+                {!here && sts.some((x) => x.unread) && !writingNow && <span className="unread" aria-label="Changed since you looked" />}
+                {!here && !!threads && <span className="count" title="Open threads">💬{threads}</span>}
+                {!here && !!questions && <span className="count question" title="Questions from Claude">?{questions}</span>}
               </button>
             </span>
           );
@@ -157,6 +169,30 @@ export function ItemTab(props: {
           )}
         </span>
       </nav>
+      {BUILD_DOCS.includes(shown) && (
+        <nav className="subtabs" aria-label="Build">
+          {BUILD_DOCS.map((s) => {
+            const st = stepState(s);
+            return (
+              <button
+                key={s}
+                className={`subtab ${shown === s ? "on" : ""}`}
+                disabled={!can.includes(s)}
+                aria-current={shown === s ? "page" : undefined}
+                onClick={() => props.onStep(s)}
+                title={s === "plan" && stage === "build" ? "Plan (locked)" : LABEL[s]}
+              >
+                {LABEL[s]}
+                {s === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
+                {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
+                {st?.unread && !st.writing && <span className="unread" aria-label="Changed since you looked" />}
+                {!!st?.threads && <span className="count" title="Open threads">💬{st.threads}</span>}
+                {!!st?.questions && <span className="count question" title="Questions from Claude">?{st.questions}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">
         {shown === "item" ? (

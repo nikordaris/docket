@@ -51,8 +51,10 @@ describe("ItemTab", () => {
     tab(flow());
     expect(screen.getByText("source doc: the PR")).toBeTruthy();
     expect((stepButton(/^(✓ ?)?PR/) as HTMLButtonElement).disabled).toBe(false);
-    expect((stepButton(/^(✓ ?)?Plan/) as HTMLButtonElement).disabled).toBe(true);
-    expect((stepButton(/^Artifact/) as HTMLButtonElement).disabled).toBe(true);
+    expect((stepButton(/^Build$/) as HTMLButtonElement).disabled).toBe(true);
+    expect((stepButton(/^Review$/) as HTMLButtonElement).disabled).toBe(true);
+    // Build's Plan and Artifact tabs only show inside Build.
+    expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Build plan" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Implement" })).toBeNull();
   });
@@ -114,25 +116,45 @@ describe("ItemTab", () => {
   });
 
   it("marks steps with unread changes and open threads and questions", () => {
-    tab(
-      flow({
-        stage: "build",
-        plan: "# Plan",
-        artifact: "# Built\nmore",
-        docs: { "artifact.md": { seen: "# Built", authors: [] } },
-        threads: [
-          { id: "t1", doc: "artifact.md", quote: "x", by: "claude", kind: "question", pick: "A", resolved: false, readonly: false, messages: [] },
-          { id: "t2", doc: "artifact.md", quote: "y", by: "you", kind: "comment", resolved: false, readonly: false, messages: [] },
-          { id: "t3", doc: "plan.md", quote: "z", by: "you", kind: "comment", resolved: false, readonly: true, messages: [] },
-        ],
-      }),
-      "item",
-    );
+    const f = flow({
+      stage: "build",
+      plan: "# Plan",
+      artifact: "# Built\nmore",
+      docs: { "artifact.md": { seen: "# Built", authors: [] } },
+      threads: [
+        { id: "t1", doc: "artifact.md", quote: "x", by: "claude", kind: "question", pick: "A", resolved: false, readonly: false, messages: [] },
+        { id: "t2", doc: "artifact.md", quote: "y", by: "you", kind: "comment", resolved: false, readonly: false, messages: [] },
+        { id: "t3", doc: "plan.md", quote: "z", by: "you", kind: "comment", resolved: false, readonly: true, messages: [] },
+      ],
+    });
+    // From outside, Build sums up its docs.
+    tab(f, "item");
+    const build = stepButton(/^Build/);
+    expect(build.querySelector(".unread")).toBeTruthy();
+    expect(build.textContent).toContain("💬1");
+    expect(build.textContent).toContain("?1");
+    cleanup();
+    // Inside, each tab has its own.
+    tab(f, "plan");
     const artifact = stepButton(/^Artifact/);
     expect(artifact.querySelector(".unread")).toBeTruthy();
     expect(artifact.textContent).toContain("💬1");
     expect(artifact.textContent).toContain("?1");
     expect(stepButton(/^(✓ ?)?Plan/).textContent).not.toContain("💬"), "read-only threads aren't open";
+  });
+
+  it("Build opens the doc the stage is on, and its tabs switch between them", () => {
+    const { onStep } = tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "item");
+    fireEvent.click(stepButton(/^Build/));
+    expect(onStep).toHaveBeenLastCalledWith("artifact");
+    cleanup();
+    const second = tab(flow({ stage: "plan", plan: "# Plan" }), "item");
+    fireEvent.click(stepButton(/^Build/));
+    expect(second.onStep).toHaveBeenLastCalledWith("plan");
+    cleanup();
+    const third = tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "artifact");
+    fireEvent.click(stepButton(/^(✓ ?)?Plan/));
+    expect(third.onStep).toHaveBeenLastCalledWith("plan");
   });
 
   it("a step not reached yet falls back to the item", () => {
