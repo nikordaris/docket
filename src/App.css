@@ -271,3 +271,31 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .end-session { font-size: 12px; }
 .hide-chat { font-size: 16px; line-height: 1; }
 tr.reviewing td { background: var(--sel); }
+
+/* The item's pinned tab: header, the Item → Plan → Artifact stepper, and the step's doc. */
+.item-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.item-head { display: flex; align-items: center; gap: 12px; padding: 8px 16px 4px; }
+.item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.item-status.blocked { color: var(--err); }
+.item-chat { margin-left: auto; }
+.stepper { display: flex; align-items: center; gap: 0; padding: 4px 16px 8px; border-bottom: 1px solid var(--line); }
+.step-wrap { display: inline-flex; align-items: center; }
+.step-line { width: 24px; height: 1px; background: var(--line); margin: 0 4px; }
+.step { display: inline-flex; align-items: center; gap: 5px; border-radius: 14px; padding: 3px 12px; }
+.step.on { border-color: var(--accent); color: var(--accent); background: var(--sel); }
+.step:disabled { color: var(--muted); opacity: 0.5; cursor: default; border-style: dashed; }
+.step:disabled:hover { border-color: var(--line); }
+.step .tick { color: #2e9e5b; }
+.step .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.step .count { font-size: 11px; color: var(--muted); }
+.step .count.question { color: var(--warn); font-weight: 600; }
+.step-action { margin-left: auto; }
+.item-error { padding: 6px 16px; }
+.step-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.doc-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.doc-tools { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 6px 16px 0; min-height: 28px; }
+.doc-tools .muted { margin-right: auto; }
+.doc-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }

@@ -145,6 +145,41 @@ export const ItemNoSession: Story = {
   },
 };
 
+/** Slugs the fixtures give: `<docket>-<number in hex, 12 wide>`. */
+const CHECKOUT = "web-app-00000000019c";
+const RATE_LIMIT = "api-000000000058";
+
+/** The item tab on the Item step: the PR, with Build plan, and Plan and Artifact greyed out. */
+export const ItemFlowRead: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await c.findByRole("button", { name: "Build plan" });
+  },
+};
+
+/** Planning: the plan draft with Edit and Implement, and a thread on it. */
+export const ItemFlowPlan: Story = {
+  parameters: demo({ storage: { "docket.docket": "api", "docket.steps": JSON.stringify({ [RATE_LIMIT]: "plan" }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    await c.findByRole("button", { name: "Implement" });
+    await c.findByText("Plan: rate-limit the public search endpoint");
+  },
+};
+
+/** Building: the Artifact, new since you looked, with Claude writing and a question waiting. */
+export const ItemFlowArtifact: Story = {
+  parameters: demo({ storage: { ...WEB, "docket.steps": JSON.stringify({ [CHECKOUT]: "artifact" }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText("Checkout keeps the cart across expired sessions");
+  },
+};
+
 /** Herdr isn't installed: a banner says sessions can't start and links to Settings. */
 export const SetupNeeded: Story = {
   parameters: demo({

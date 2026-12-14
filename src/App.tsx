@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type DocTab, type Docket, type Item, type Page } from "./lib/api";
+import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Page, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
+import { ItemTab } from "./ItemTab";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
@@ -120,6 +121,12 @@ export default function App() {
   const [slug, setSlug] = useState<string | null>(null);
   const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** The open item's flow: its stage, plan, Artifact and threads. */
+  const [flow, setFlow] = useState<Flow | null>(null);
+  /** What each Claude session is doing (items' and dockets'). */
+  const [agentStates, setAgentStates] = useState<AgentState[]>([]);
+  /** The step each item's tab is on (kept across restarts). */
+  const [steps, setSteps] = useState<Record<string, Step>>(() => loadJson("docket.steps", {}));
   const [chat, setChat] = useState<Chat>({ state: "none" });
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
@@ -160,6 +167,7 @@ export default function App() {
   });
   useEffect(() => localStorage.setItem("docket.docketTabs", JSON.stringify(docketTabs)), [docketTabs]);
   useEffect(() => localStorage.setItem("docket.active", JSON.stringify(activeBy)), [activeBy]);
+  useEffect(() => localStorage.setItem("docket.steps", JSON.stringify(steps)), [steps]);
   const nav = currentNav(hist);
   const inItem = nav.ctx.startsWith("item:");
   /** The tabs of the docket context shown, and what the main panel shows. Sources, Settings and
@@ -207,7 +215,7 @@ export default function App() {
   };
   const goBack = () => step(histBack);
   const goForward = () => step(histForward);
-  const openItemCtx = (s: string) => go({ ctx: `item:${s}`, tab: activeBy[`item:${s}`] ?? "doc.md" });
+  const openItemCtx = (s: string) => go({ ctx: `item:${s}`, tab: activeBy[`item:${s}`] ?? "item" });
   /** Make a docket current and show its context, on the tab it was last on. */
   const openDocket = (d: string) => {
     const ctx = docketCtxKey(d);
@@ -260,11 +268,21 @@ export default function App() {
     if (!slug) return;
     api.readDocs(slug).then(setTabs);
     api.readSelection(slug).then(setSelection);
+    api.readFlow(slug).then(setFlow);
   }, [slug]);
 
   useEffect(loadItems, [loadItems]);
   // The last item's docs would stand in for this one's until they load (and its tab would look gone).
-  useEffect(() => setTabs([]), [slug]);
+  useEffect(() => {
+    setTabs([]);
+    setFlow(null);
+  }, [slug]);
+  // Sessions' states: the last known now, then each change.
+  useEffect(() => {
+    api.agentStatuses().then((a) => setAgentStates(a ?? []));
+    const un = listen<AgentState[]>("agent-status", (e) => setAgentStates(e.payload));
+    return () => void un.then((u) => u());
+  }, []);
   useEffect(loadItem, [loadItem]);
   useEvent("items-changed", loadItems);
   useEvent("items-changed", loadItem);
@@ -546,8 +564,27 @@ export default function App() {
             <Viewer
               key={item.slug}
               ctx={nav.ctx}
-              fixed={tabs.map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> }))}
-              defaultTab="doc.md"
+              fixed={[
+                {
+                  id: "item",
+                  label: "Item",
+                  render: () => (
+                    <ItemTab
+                      item={item}
+                      flow={flow}
+                      doc={tabs.find((t) => t.name === "doc.md") ?? null}
+                      step={steps[item.slug] ?? "item"}
+                      onStep={(st) => setSteps((all) => ({ ...all, [item.slug]: st }))}
+                      states={agentStates}
+                      onChat={() => !chatOpen && toggleChat()}
+                      onSelect={onSelect}
+                    />
+                  ),
+                },
+                // The item step shows doc.md; notes keep their own tabs.
+                ...tabs.filter((t) => t.name !== "doc.md").map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
+              ]}
+              defaultTab="item"
               active={nav.tab}
               onActivate={(id, replace) => go({ ctx: nav.ctx, tab: id }, replace)}
               loadRoots={() => api.itemRoots(item.slug)}

@@ -122,7 +122,76 @@ export type Page =
   | { kind: "source"; docket: string; name: string | null }
   | { kind: "workspace"; docket: string; name: string };
 
-export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
+/** An item's step: the item itself (issue or PR), its plan, its Artifact. */
+export type Step = "item" | "plan" | "artifact";
+/** How far the item's flow has got: reading it, shaping the plan, building (the plan is locked). */
+export type Stage = "read" | "plan" | "build";
+/** One of an item's two Claude sessions. */
+export type Mode = "plan" | "build";
+export type Author = "you" | "claude";
+export const PLAN_DOC = "plan.md";
+export const ARTIFACT_DOC = "artifact.md";
+export type FlowDoc = typeof PLAN_DOC | typeof ARTIFACT_DOC;
+
+export interface Message {
+  id: string;
+  author: Author;
+  body: string;
+  at: number;
+  /** `queued` until you press Submit; `submitted` until the session has it. */
+  state: "queued" | "submitted" | "delivered";
+}
+
+/** A comment thread on the plan or the Artifact, attached to a passage of it. */
+export interface Thread {
+  id: string;
+  doc: FlowDoc;
+  quote: string;
+  heading?: string;
+  by: Author;
+  /** `question`: Claude asking about a preference, with what it would pick. */
+  kind: "comment" | "question";
+  pick?: string;
+  resolved: boolean;
+  /** On the plan, left open when it locked: kept to read, closed to new messages. */
+  readonly: boolean;
+  messages: Message[];
+}
+
+export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
+
+export interface Flow {
+  stage: Stage;
+  planLockedAt: number | null;
+  plan: string | null;
+  artifact: string | null;
+  /** Per doc: the text when you last looked, and who wrote each line. */
+  docs: Partial<Record<FlowDoc, { seen: string; authors: Author[] }>>;
+  threads: Thread[];
+}
+
+export interface NewComment {
+  doc: FlowDoc;
+  quote: string;
+  heading?: string | null;
+  body: string;
+}
+
+/** Why Implement wants a confirmation. */
+export interface Unsettled {
+  openThreads: number;
+  unsent: number;
+}
+
+/** What a Claude session is doing: an item's planning or build session, or a docket's. */
+export interface AgentState {
+  slug?: string;
+  mode?: Mode;
+  docket?: string;
+  status: "idle" | "working" | "blocked" | "done" | "unknown";
+}
+
+export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
   | { kind: "home" }
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };
@@ -172,12 +241,34 @@ export const api = {
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
   readSelection: (slug: string) => invoke<Selection | null>("read_selection", { slug }),
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
-  /** Opens in the item's docket, whose workspace plugins prepare it then (e.g. a worktree). */
-  openItem: (slug: string) => invoke<Session>("open_item", { slug }),
+  /** Open one of the item's Claude sessions (without a mode: the one that fits its stage), in its docket,
+   * whose workspace plugins prepare it then (e.g. a worktree). */
+  openItem: (slug: string, mode?: Mode) => invoke<Session>("open_item", { slug, mode }),
   /** End the item's Claude session and release its workspace plugins' folders (e.g. delete the worktree). It
    * stays in its docket. Resolves to cleanup failures, if any. */
   closeItem: (slug: string, force = false) => invoke<string[]>("close_item", { slug, force }),
-  sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
+  /** Whether one of the item's Claude sessions runs (without a mode: any). */
+  sessionAlive: (slug: string, mode?: Mode) => invoke<boolean>("session_alive", { slug, mode }),
+  readFlow: (slug: string) => invoke<Flow>("read_flow", { slug }),
+  /** Move to the Plan step and start the planning session, which drafts the plan. */
+  buildPlan: (slug: string) => invoke<Session>("build_plan", { slug }),
+  /** Lock the plan and start the build session. Resolves to what's unsettled (and does nothing) unless
+   * nothing is or `force`. */
+  implement: (slug: string, force = false) => invoke<Unsettled | null>("implement", { slug, force }),
+  /** Save your edit of the plan (only before it locks). */
+  saveDoc: (slug: string, doc: FlowDoc, text: string) => invoke<void>("save_doc", { slug, doc, text }),
+  /** You've looked at `doc`: nothing in it is new any more. */
+  markSeen: (slug: string, doc: FlowDoc) => invoke<void>("mark_seen", { slug, doc }),
+  addComment: (slug: string, comment: NewComment) => invoke<Thread>("add_comment", { slug, comment }),
+  replyComment: (slug: string, thread: string, body: string) => invoke<Thread>("reply_comment", { slug, thread, body }),
+  /** Resolve a thread (accepting Claude's answer or pick is the same). Only you can. */
+  resolveThread: (slug: string, thread: string) => invoke<Thread>("resolve_thread", { slug, thread }),
+  /** Delete one of your messages that isn't submitted yet. */
+  discardComment: (slug: string, message: string) => invoke<void>("discard_comment", { slug, message }),
+  /** Send every queued comment and reply. Resolves to how many went. */
+  submitComments: (slug: string) => invoke<number>("submit_comments", { slug }),
+  /** What each Claude session is doing; changes come as `agent-status` events. */
+  agentStatuses: () => invoke<AgentState[]>("agent_statuses"),
   ptySpawn: (term: TermSpec, cols: number, rows: number, onData: (s: string) => void) => {
     const ch = new Channel<string>();
     ch.onmessage = onData;

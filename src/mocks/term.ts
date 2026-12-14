@@ -34,6 +34,7 @@ export function termKey(t: TermSpec): string {
     case "agent":
       return `agent:${t.agent}`;
     case "chat":
+      return t.mode ? `chat:${t.slug}:${t.mode}` : `chat:${t.slug}`;
     case "shell":
       return `${t.kind}:${t.slug}`;
     case "docket-shell":
