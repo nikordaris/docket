@@ -48,8 +48,34 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 | Command | Stdin | Stdout |
 | --- | --- | --- |
 | `<exec> list` | nothing | `{"items": [Item, ...]}` |
-| `<exec> render` | one Item (JSON) | Markdown, saved as the item's `doc.md` |
-| `<exec> check` | one Item (JSON) | `{"state": "open"}` or `{"state": "closed"}` |
+| `<exec> render` | one Item (JSON) | Markdown, saved as the item's `doc.md`; or JSON, see below |
+| `<exec> check` | one Item (JSON) | `{"state": "open"}` or `{"state": "closed"}`, optionally with `"reason": "merged"` |
+
+### `render` with pull requests
+
+An item can have pull requests (an issue and the PRs that close it, or a stack of PRs). Then `render` prints
+JSON instead of Markdown:
+
+```json
+{
+  "doc": "# The issue\n...",
+  "prs": {
+    "41": { "description": "# The PR\n...", "diff": "diff --git a/x b/x\n..." }
+  }
+}
+```
+
+- `doc` is the item's `doc.md`. Output that doesn't start with `{` is Markdown and means `doc` alone.
+- Each `prs` key (the PR's number, or any id made of letters, digits, `-` and `_`) gets a folder,
+  `prs/<key>/`, with `pr.md` (the description) and `changes.diff` (a unified diff). Docket shows them in the
+  item's Build and Review steps. Keep whole files when cutting a diff, and say so in the description.
+- The 5 MB limit is for the whole output.
+
+List the item's PRs in `payload.prs`, in the order to show them (stacks bottom first), each with
+`number`, `title`, `url`, `branch`, `base`, `author`, `role` (`author` if it's the user's, else `reviewer`),
+`state` (`open`, `draft`, `merged` or `closed`), `review` (`approved`, `changes_requested` or `pending`),
+`checks` (`passing`, `failing`, `pending` or empty) and `updatedAt`. Set the `pr` and `role` tags to a PR to
+start with, so workspace plugins can check it out.
 
 ## Item
 

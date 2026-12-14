@@ -257,6 +257,35 @@ pub fn parse_list(out: &str) -> Result<Vec<SourceItem>, SourceError> {
     Ok(l.items)
 }
 
+/// What `render` gives: the item's document, and per pull request its description and diff.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Rendered {
+    pub doc: String,
+    #[serde(default)]
+    pub prs: std::collections::BTreeMap<String, PrDocs>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct PrDocs {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub diff: String,
+}
+
+/// `render`'s output: a JSON object with `doc` (and optionally `prs`), or plain Markdown, which is
+/// the doc alone. Output that starts with `{` but isn't such an object is an error, not a doc.
+pub fn parse_render(out: &str) -> Result<Rendered, SourceError> {
+    if !out.trim_start().starts_with('{') {
+        return Ok(Rendered { doc: out.to_string(), prs: Default::default() });
+    }
+    let r: Rendered = serde_json::from_str(out).map_err(|e| SourceError::BadOutput { cmd: "render".into(), msg: e.to_string() })?;
+    if let Some(bad) = r.prs.keys().find(|k| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        return Err(SourceError::BadOutput { cmd: "render".into(), msg: format!("bad pull request key `{bad}`") });
+    }
+    Ok(r)
+}
+
 pub fn parse_check(out: &str) -> Result<CheckState, SourceError> {
     serde_json::from_str::<CheckOutput>(out)
         .map(|c| c.state)

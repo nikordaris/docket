@@ -49,7 +49,7 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
             continue;
         }
         let input = serde_json::to_vec(item).expect("serializable");
-        let doc = match run("render", Some(&input)) {
+        let doc = match run("render", Some(&input)).and_then(|o| source::parse_render(&o)) {
             Ok(d) => d,
             Err(e) => {
                 report.errors.push(format!("{}: {e}", item.id));
@@ -59,7 +59,7 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         // Merge against the record as it is now, not as it was before the render.
         store.update_item(&slug, |now| {
             let rec = merge(store, now.as_ref(), ws, source, &slug, item);
-            write_atomic(&store.item_dir(&slug).join("doc.md"), doc.as_bytes()).ok()?;
+            write_docs(&store.item_dir(&slug), &doc).ok()?;
             Some(rec)
         })?;
         if existing.is_some() {
@@ -96,6 +96,24 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         }
     }
     Ok(report)
+}
+
+/// Per pull request, in `items/<slug>/prs/<n>/`: its description and its diff.
+pub const PRS: &str = "prs";
+pub const PR_DOC: &str = "pr.md";
+pub const PR_DIFF: &str = "changes.diff";
+
+/// Write what `render` gave into the item's folder: `doc.md`, and each PR's files. PRs the item no
+/// longer has keep their folder (comments and reviews may point at it).
+fn write_docs(dir: &std::path::Path, r: &source::Rendered) -> std::io::Result<()> {
+    write_atomic(&dir.join("doc.md"), r.doc.as_bytes())?;
+    for (n, d) in &r.prs {
+        let p = dir.join(PRS).join(n);
+        std::fs::create_dir_all(&p)?;
+        write_atomic(&p.join(PR_DOC), d.description.as_bytes())?;
+        write_atomic(&p.join(PR_DIFF), d.diff.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn merge(store: &Store, existing: Option<&ItemRecord>, ws: &str, source: &str, slug: &str, item: &SourceItem) -> ItemRecord {
@@ -182,7 +200,7 @@ case "$1" in
     [ -f $CTL/render.edits_tags ] && python3 -c 'import glob,json
 for f in glob.glob("../../items/*/item.json"):
     d=json.load(open(f)); d["userTags"]["race"]="kept"; json.dump(d,open(f,"w"))'
-    echo "# rendered"; cat ;;
+    if [ -f $CTL/render.out ]; then cat > /dev/null; cat $CTL/render.out; else echo "# rendered"; cat; fi ;;
   check) cat > /dev/null; cat $CTL/check.out ;;
 esac
 "##;
@@ -237,6 +255,38 @@ esac
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01"), ("b", "2026-01-02")]));
         ctl(&s, "check.out", r#"{"state":"open"}"#);
         (t, s)
+    }
+
+    #[test]
+    fn render_can_give_each_pull_request_its_own_files() {
+        let (_t, s) = setup();
+        ctl(&s, "render.out", r##"{"doc":"# Issue 7","prs":{"10":{"description":"# Fix","diff":"diff --git a/x b/x\n+y\n"}}}"##);
+        sync_with(&s, WS, "fake", quick()).unwrap();
+        let slug = crate::source::item_slug(WS, "fake", "a");
+        let dir = s.item_dir(&slug);
+        assert_eq!(fs::read_to_string(dir.join("doc.md")).unwrap(), "# Issue 7");
+        assert_eq!(fs::read_to_string(dir.join("prs/10/pr.md")).unwrap(), "# Fix");
+        assert_eq!(fs::read_to_string(dir.join("prs/10/changes.diff")).unwrap(), "diff --git a/x b/x\n+y\n");
+        // The docket's copy of the item gets them too, next to whatever Claude wrote there.
+        let item = s.read_item(&slug).unwrap().unwrap();
+        let data = item.docket.as_ref().unwrap().cwd.clone();
+        fs::create_dir_all(data.join("prs/10")).unwrap();
+        fs::write(data.join("prs/10/review.md"), "mine").unwrap();
+        crate::docket::mirror(&s, WS, &item).unwrap();
+        assert_eq!(fs::read_to_string(data.join("prs/10/pr.md")).unwrap(), "# Fix");
+        assert_eq!(fs::read_to_string(data.join("prs/10/review.md")).unwrap(), "mine");
+        // Output that looks like JSON but isn't a render is an error, not a doc.
+        ctl(&s, "render.out", r#"{"prs":{}}"#);
+        ctl(&s, "list.out", &list_json(&[("a", "2026-03-01")]));
+        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        assert!(r.errors.iter().any(|e| e.contains("render")), "{:?}", r.errors);
+        assert_eq!(fs::read_to_string(dir.join("doc.md")).unwrap(), "# Issue 7", "unchanged");
+    }
+
+    #[test]
+    fn parse_render_takes_markdown_or_json() {
+        assert_eq!(crate::source::parse_render("# Hi\n").unwrap().doc, "# Hi\n");
+        assert!(crate::source::parse_render(r#"{"doc":"d","prs":{"../x":{}}}"#).is_err(), "keys are folder names");
     }
 
     #[test]

@@ -392,6 +392,17 @@ pub fn mirror(store: &Store, ws: &str, item: &ItemRecord) -> std::io::Result<Pat
     if let Ok(doc) = fs::read(src.join("doc.md")) {
         write_atomic(&dir.join("doc.md"), &doc)?;
     }
+    // Each pull request's description and diff, from the source. Claude's files there (its review)
+    // are left alone.
+    for e in fs::read_dir(src.join(crate::sync::PRS)).into_iter().flatten().flatten() {
+        let to = dir.join(crate::sync::PRS).join(e.file_name());
+        for f in [crate::sync::PR_DOC, crate::sync::PR_DIFF] {
+            if let Ok(b) = fs::read(e.path().join(f)) {
+                fs::create_dir_all(&to)?;
+                write_atomic(&to.join(f), &b)?;
+            }
+        }
+    }
     if first {
         for e in fs::read_dir(src.join("notes")).into_iter().flatten().flatten() {
             let to = dir.join("notes").join(e.file_name());
