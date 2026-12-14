@@ -210,6 +210,33 @@ export const ItemReviewChanges: Story = {
   },
 };
 
+/** Review: comments on lines of the changes, one already posted to GitHub, and Submit. */
+export const ItemReviewThreads: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Search results flicker when typing fast"));
+    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
+    await c.findByText("250 ms feels slow on a fast connection. Could the wait be a prop?");
+  },
+};
+
+/** Review: the Submit dialog for someone else's pull request (approve, request changes, comment, or ask Claude). */
+export const ItemReviewSubmit: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Search results flicker when typing fast"));
+    await userEvent.click(await c.findByRole("button", { name: /PRs ▾/ }));
+    await userEvent.click(within(await c.findByRole("listbox", { name: "Show pull request" })).getByRole("option", { name: /#396/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Submit review/ }));
+    await c.findByRole("dialog");
+  },
+};
+
 /** Planning: the plan draft with Edit and Implement, and a thread on it. */
 export const ItemFlowPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.steps": JSON.stringify({ [RATE_LIMIT]: "plan" }) } }),

@@ -393,3 +393,24 @@ table.diff tr.add td { background: color-mix(in srgb, #2e9e5b 12%, transparent);
 table.diff tr.del td { background: color-mix(in srgb, var(--err) 12%, transparent); }
 table.diff tr.hunk td { color: var(--muted); background: color-mix(in srgb, var(--accent) 8%, transparent); padding: 2px 8px; }
 .subtab-action { margin-left: auto; font-size: 12px; }
+table.diff td.code { position: relative; padding-left: 26px; }
+.line-add { position: absolute; left: 4px; top: 1px; width: 18px; height: 18px; padding: 0; line-height: 16px; font-size: 13px; color: #fff; background: var(--accent); border-color: var(--accent); border-radius: 4px; opacity: 0; }
+table.diff tr:hover .line-add, .line-add:focus-visible { opacity: 1; }
+table.diff tr.has-threads td.ln { box-shadow: inset 3px 0 0 var(--accent); }
+table.diff tr.line-threads td { padding: 6px 8px 8px 26px; background: var(--bg); font-family: inherit; white-space: normal; }
+table.diff tr.line-threads .thread, table.diff tr.line-threads .composer { max-width: 640px; margin-bottom: 6px; font-family: system-ui, sans-serif; }
+.changes-view > .submit-bar, .changes-view > .awaiting, .changes-view > .error { margin-bottom: 8px; }
+.changes-view .outdated { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin-bottom: 12px; }
+.thread-line { font-family: var(--mono, ui-monospace, monospace); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.35); }
+.modal { width: min(460px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / 0.25); }
+.modal h2 { margin: 0; font-size: 15px; }
+.modal p { margin: 0; }
+.modal .choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: none; }
+.modal .choice { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.modal .choice.on { border-color: var(--accent); background: var(--sel); }
+.modal .choice input { margin-top: 3px; }
+.modal .choice > span { display: flex; flex-direction: column; gap: 1px; }
+.modal textarea { min-height: 64px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }

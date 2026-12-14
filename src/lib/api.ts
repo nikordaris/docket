@@ -140,20 +140,43 @@ export type Author = "you" | "claude";
 export const PLAN_DOC = "plan.md";
 export const ARTIFACT_DOC = "artifact.md";
 export type FlowDoc = typeof PLAN_DOC | typeof ARTIFACT_DOC;
+/** A pull request's review summary and its changes, in `prs/<n>/`. */
+export const REVIEW_DOC = "review.md";
+export const DIFF_DOC = "changes.diff";
+export type ThreadDoc = FlowDoc | typeof REVIEW_DOC | typeof DIFF_DOC;
+
+/** The diff line a thread is on: `new` for added and unchanged lines, `old` for removed ones. */
+export interface LineRef {
+  path: string;
+  side: "new" | "old";
+  line: number;
+}
+
+/** What you do with a pull request's comments: reviewers post them (or ask Claude); authors send
+ * them to Claude or post them as a comment. */
+export type ReviewAction = "comment" | "approve" | "request_changes" | "ask_agent" | "send_to_agent" | "comment_on_pr";
 
 export interface Message {
   id: string;
   author: Author;
   body: string;
   at: number;
-  /** `queued` until you press Submit; `submitted` until the session has it. */
-  state: "queued" | "submitted" | "delivered";
+  /** `queued` until you press Submit; `submitted` until the session has it; `posted` once its skill
+   * posted it to the source. */
+  state: "queued" | "submitted" | "delivered" | "posted";
 }
 
-/** A comment thread on the plan or the Artifact, attached to a passage of it. */
+/** A comment thread on the plan, the Artifact, or a pull request's summary or changes, attached to a
+ * passage (or a diff line) of it. */
 export interface Thread {
   id: string;
-  doc: FlowDoc;
+  doc: ThreadDoc;
+  /** The pull request, for threads on its summary or changes. */
+  pr?: string;
+  /** For threads on the changes: the line (`quote` is its text). */
+  line?: LineRef;
+  /** Where its skill posted it, once it did. */
+  posted?: string;
   quote: string;
   heading?: string;
   by: Author;
@@ -179,10 +202,12 @@ export interface Flow {
 }
 
 export interface NewComment {
-  doc: FlowDoc;
+  doc: ThreadDoc;
   quote: string;
   heading?: string | null;
   body: string;
+  pr?: string;
+  line?: LineRef;
 }
 
 /** Why Implement wants a confirmation. */
@@ -278,6 +303,8 @@ export const api = {
   discardComment: (slug: string, message: string) => invoke<void>("discard_comment", { slug, message }),
   /** Send every queued comment and reply. Resolves to how many went. */
   submitComments: (slug: string) => invoke<number>("submit_comments", { slug }),
+  submitReview: (slug: string, pr: string, action: ReviewAction, body: string | null) =>
+    invoke<number>("submit_review", { slug, pr, action, body }),
   /** What each Claude session is doing; changes come as `agent-status` events. */
   agentStatuses: () => invoke<AgentState[]>("agent_statuses"),
   ptySpawn: (term: TermSpec, cols: number, rows: number, onData: (s: string) => void) => {

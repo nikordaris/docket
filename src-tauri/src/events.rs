@@ -24,6 +24,8 @@ pub const PLAN_REQUESTED: &str = "plan.requested";
 pub const BUILD_REQUESTED: &str = "build.requested";
 /// Summarize, on Review: write a pull request's review summary.
 pub const SUMMARY_REQUESTED: &str = "summary.requested";
+/// Submit, on a pull request's comments: post them as a review, or have the session answer them.
+pub const COMMENTS_SUBMITTED: &str = "comments.submitted";
 /// What sync saw change in an item's pull requests. No default skills: the user adds them.
 pub const PR_OPENED: &str = "pr.opened";
 pub const PR_UPDATED: &str = "pr.updated";
@@ -38,6 +40,7 @@ pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
     (PLAN_REQUESTED, include_str!("../skills/on-plan-requested/SKILL.md")),
     (BUILD_REQUESTED, include_str!("../skills/on-build-requested/SKILL.md")),
     (SUMMARY_REQUESTED, include_str!("../skills/on-summary-requested/SKILL.md")),
+    (COMMENTS_SUBMITTED, include_str!("../skills/on-comments-submitted/SKILL.md")),
 ];
 
 /// The folder of skills, inside a docket's (or Docket's own) folder.
@@ -171,6 +174,22 @@ pub fn emit(store: &Store, slug: &str, mode: Mode, kind: &str, data: serde_json:
 /// [`emit`] for an event about pull request `pr`. One still waiting in the outbox for the same
 /// type and PR is replaced, so a session that wasn't running gets the latest of each, not a backlog.
 pub fn emit_for(store: &Store, slug: &str, mode: Mode, kind: &str, pr: Option<&str>, data: serde_json::Value) -> Result<Option<EventRef>, String> {
+    let ev = emit_batch(store, slug, mode, kind, pr, data, vec![])?;
+    Ok(ev)
+}
+
+/// [`emit_for`], delivering your messages `message_ids` with it (they're marked delivered when the
+/// session gets the event). Such events never replace one another; others replace the one still
+/// waiting for the same type and pull request.
+pub fn emit_batch(
+    store: &Store,
+    slug: &str,
+    mode: Mode,
+    kind: &str,
+    pr: Option<&str>,
+    data: serde_json::Value,
+    message_ids: Vec<String>,
+) -> Result<Option<EventRef>, String> {
     let skills = skills_dir(store, slug);
     if let Some(base) = skills.parent().and_then(Path::parent) {
         ensure_skills(base).map_err(|e| e.to_string())?;
@@ -185,10 +204,10 @@ pub fn emit_for(store: &Store, slug: &str, mode: Mode, kind: &str, pr: Option<&s
     let event = serde_json::json!({ "type": kind, "item": slug, "mode": mode.as_str(), "pr": pr, "at": now(), "data": data });
     write_atomic(&path, &serde_json::to_vec_pretty(&event).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let ev = EventRef { kind: kind.to_string(), skill: skill_name(kind), path, pr: pr.map(str::to_string) };
-    if pr.is_some() {
+    if pr.is_some() && message_ids.is_empty() {
         flow::drop_waiting(store, slug, mode, |b| b.event.as_ref().is_some_and(|e| e.kind == ev.kind && e.pr == ev.pr));
     }
-    let b = Batch { id: format!("{id}-e{}", mode.as_str()), event: Some(ev.clone()), ..Default::default() };
+    let b = Batch { id: format!("{id}-e{}", mode.as_str()), event: Some(ev.clone()), message_ids, ..Default::default() };
     flow::enqueue(store, slug, mode, &b)?;
     Ok(Some(ev))
 }

@@ -88,6 +88,7 @@ pub fn run() {
             app::resolve_thread,
             app::discard_comment,
             app::submit_comments,
+            app::submit_review,
             app::close_item,
             app::session_alive,
             app::pty_spawn,

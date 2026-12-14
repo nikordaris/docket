@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { api, threadOpen, type FlowDoc, type Thread } from "./lib/api";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, threadOpen, type LineRef, type Thread, type ThreadDoc } from "./lib/api";
 
-/** Where a new comment goes: the passage you selected. */
+/** Where a new comment goes: the passage you selected (or the diff line). */
 export interface Draft {
   quote: string;
   heading: string | null;
+  line?: LineRef;
+}
+
+/** Your sent messages Claude hasn't answered yet (posted ones are done). */
+export function awaitingReply(threads: Thread[]): Thread[] {
+  return threads.filter((t) => {
+    const last = t.messages[t.messages.length - 1];
+    return !t.resolved && last?.author === "you" && (last.state === "submitted" || last.state === "delivered");
+  });
 }
 
 /**
@@ -13,12 +23,18 @@ export interface Draft {
  */
 export function Threads(props: {
   slug: string;
-  doc: FlowDoc;
+  doc: ThreadDoc;
+  /** The pull request, for its summary's threads. */
+  pr?: string;
+  /** Who answers: "planning session", "build session"… */
+  session?: string;
+  /** Opens the Submit dialog instead of sending at once (a pull request's comments). */
+  onSubmit?: () => void;
   threads: Thread[];
   /** Threads whose quoted text is no longer in the doc. */
   missing: Set<string>;
   canComment: boolean;
-  /** Your unsent messages, on any doc (Submit sends them all). */
+  /** Your unsent messages that Submit sends. */
   queued: number;
   draft: Draft | null;
   onDraftDone: () => void;
@@ -40,10 +56,9 @@ export function Threads(props: {
   const open = threads.filter((t) => !t.resolved);
   const done = threads.filter((t) => t.resolved);
   // Your sent messages Claude hasn't answered yet: what happens after Submit, at a glance.
-  const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
-  const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
-  const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
-  const session = props.doc === "plan.md" ? "planning session" : "build session";
+  const awaiting = awaitingReply(open);
+  const sending = awaiting.some((t) => t.messages[t.messages.length - 1].state === "submitted");
+  const session = props.session ?? (props.doc === "plan.md" ? "planning session" : "build session");
 
   return (
     <aside className="threads" aria-label="Comments">
@@ -52,21 +67,12 @@ export function Threads(props: {
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
           </span>
-          <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
-            Submit ({props.queued})
+          <button className="primary" onClick={() => (props.onSubmit ? props.onSubmit() : run(() => api.submitComments(slug)))}>
+            {props.onSubmit ? "Submit…" : `Submit (${props.queued})`}
           </button>
         </div>
       )}
-      {awaiting.length > 0 && (
-        <div className="awaiting" role="status">
-          <span className="dot busy pulse" />
-          <span>
-            {sending
-              ? `Sending ${awaiting.length === 1 ? "your comment" : `${awaiting.length} comments`} to the ${session}…`
-              : `The ${session} has ${awaiting.length === 1 ? "your comment" : `${awaiting.length} comments`}; waiting for ${awaiting.length === 1 ? "its reply" : "replies"}.`}
-          </span>
-        </div>
-      )}
+      {awaiting.length > 0 && <Awaiting count={awaiting.length} sending={sending} session={session} />}
       {error && <div className="error">{error}</div>}
       {props.draft && (
         <Composer
@@ -74,7 +80,9 @@ export function Threads(props: {
           placeholder="Comment on this passage…"
           onCancel={props.onDraftDone}
           onSend={async (body) => {
-            const ok = await run(() => api.addComment(slug, { doc: props.doc, quote: props.draft!.quote, heading: props.draft!.heading, body }));
+            const ok = await run(() =>
+              api.addComment(slug, { doc: props.doc, quote: props.draft!.quote, heading: props.draft!.heading, body, pr: props.pr }),
+            );
             if (ok) props.onDraftDone();
           }}
         />
@@ -98,7 +106,22 @@ export function Threads(props: {
   );
 }
 
-function ThreadCard(props: {
+/** What happens after Submit, at a glance. */
+export function Awaiting(props: { count: number; sending: boolean; session: string }) {
+  const { count: n, session } = props;
+  return (
+    <div className="awaiting" role="status">
+      <span className="dot busy pulse" />
+      <span>
+        {props.sending
+          ? `Sending ${n === 1 ? "your comment" : `${n} comments`} to the ${session}…`
+          : `The ${session} has ${n === 1 ? "your comment" : `${n} comments`}; waiting for ${n === 1 ? "its reply" : "replies"}.`}
+      </span>
+    </div>
+  );
+}
+
+export function ThreadCard(props: {
   slug: string;
   thread: Thread;
   missing: boolean;
@@ -146,9 +169,27 @@ function ThreadCard(props: {
       <div className="thread-quote">
         {t.kind === "question" && <span className="badge warn">Question</span>}
         {props.missing && (
-          <span className="badge" title="The text this thread was on has been rewritten">
-            text changed
+          <span className="badge" title={t.line ? "This line isn't in the changes any more" : "The text this thread was on has been rewritten"}>
+            {t.line ? "outdated" : "text changed"}
           </span>
+        )}
+        {t.line && (
+          <span className="muted small thread-line">
+            {t.line.path}:{t.line.line}
+            {t.line.side === "old" ? " (removed)" : ""}
+          </span>
+        )}
+        {t.posted && (
+          <button
+            className="link small"
+            onClick={(e) => {
+              e.stopPropagation();
+              void openUrl(t.posted!);
+            }}
+            title={t.posted}
+          >
+            Posted ↗
+          </button>
         )}
         <blockquote>{t.quote}</blockquote>
       </div>
@@ -170,7 +211,8 @@ function ThreadCard(props: {
             </span>
           )}
           {m.state === "submitted" && <span className="draft-tag">sending…</span>}
-          {m.state === "delivered" && m.author === "you" && m === last && !t.resolved && (
+          {m.state === "posted" && <span className="draft-tag">posted</span>}
+          {m.state === "delivered" && m.author === "you" && m === last && !t.resolved && !t.posted && (
             <span className="draft-tag">delivered · waiting for Claude</span>
           )}
         </div>
@@ -211,7 +253,7 @@ function ThreadCard(props: {
   );
 }
 
-function Composer(props: { quote?: string; placeholder: string; onSend: (body: string) => void; onCancel: () => void }) {
+export function Composer(props: { quote?: string; placeholder: string; onSend: (body: string) => void; onCancel: () => void }) {
   const [body, setBody] = useState("");
   return (
     <div className="composer" onClick={(e) => e.stopPropagation()}>

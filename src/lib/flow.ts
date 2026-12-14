@@ -1,5 +1,5 @@
 /** The item's flow (Item → Plan → Artifact) as the item tab needs it. Pure. */
-import { ARTIFACT_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type FlowDoc, type Item, type Mode, type Stage, type Step } from "./api";
+import { ARTIFACT_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type FlowDoc, type Item, type Mode, type Stage, type Step, type Thread, type ThreadDoc } from "./api";
 
 export const STEPS: Step[] = ["item", "plan", "artifact"];
 
@@ -51,9 +51,20 @@ export function openQuestions(flow: Flow, doc: FlowDoc): number {
   return flow.threads.filter((t) => t.doc === doc && threadOpen(t) && t.kind === "question").length;
 }
 
-/** Your messages waiting for Submit. */
+/** Your messages on the plan and the Artifact waiting for Submit. */
 export function queued(flow: Flow, doc?: FlowDoc): number {
-  return flow.threads.filter((t) => !doc || t.doc === doc).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
+  return flow.threads.filter((t) => !t.pr && (!doc || t.doc === doc)).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
+}
+
+/** A pull request's threads (on its summary and changes, or one of them). */
+export function prThreads(flow: Flow | null, pr: number | string | undefined, doc?: ThreadDoc): Thread[] {
+  if (!flow || pr == null) return [];
+  return flow.threads.filter((t) => t.pr === String(pr) && (!doc || t.doc === doc));
+}
+
+/** Your messages on a pull request waiting for the Submit dialog. */
+export function prQueued(flow: Flow | null, pr: number | string | undefined): number {
+  return prThreads(flow, pr).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 
 /** The step shown for the one chosen: a step not reached yet (or gone) falls back to the item. */

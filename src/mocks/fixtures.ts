@@ -227,6 +227,9 @@ export function defaultState(): State {
       threads: [RATE_LIMIT_THREAD],
     },
   };
+  // The search stack: your comments on #401's summary and changes, one of them already posted.
+  const search = items.find((i) => i.tags.issue === "398");
+  if (search) flows[search.slug] = { ...emptyFlow(), threads: searchThreads() };
   const agents: AgentState[] = [
     { slug: live.slug, mode: "plan", status: "idle" },
     { slug: live.slug, mode: "build", status: "working" },
@@ -478,6 +481,48 @@ ${RATE_LIMIT_KEYS}
 - \`src/middleware/rateLimit.ts\` (new)
 - \`src/routes/search.ts\`: add the middleware
 `;
+
+function searchThreads(): Thread[] {
+  const at = NOW / 1000 - 10 * 60;
+  const thread = (id: string, o: Partial<Thread>, body: string, state: Thread["messages"][number]["state"]): Thread => ({
+    id,
+    doc: "changes.diff",
+    pr: "401",
+    quote: "",
+    by: "you",
+    kind: "comment",
+    resolved: false,
+    readonly: false,
+    messages: [{ id: `${id}m`, author: "you", body, at, state }],
+    ...o,
+  });
+  return [
+    thread(
+      "s1",
+      { line: { path: "src/search/SearchBox.tsx", side: "new", line: 8 }, quote: "  const debounced = useDebounced(query, 250);" },
+      "250 ms feels slow on a fast connection. Could the wait be a prop?",
+      "queued",
+    ),
+    thread(
+      "s2",
+      { line: { path: "src/search/SearchBox.tsx", side: "new", line: 11 }, quote: "    if (!debounced) return setResults([]);", posted: "https://github.com/acme/web-app/pull/401#pullrequestreview-1" },
+      "Nice: no request for an empty box.",
+      "posted",
+    ),
+    thread(
+      "s4",
+      { pr: "396", line: { path: "src/search/SearchBox.tsx", side: "new", line: 12 }, quote: "    search(debounced).then(setResults);" },
+      "A slow answer can still land after a newer one. Cancel the old request?",
+      "queued",
+    ),
+    thread(
+      "s3",
+      { doc: "review.md", quote: "An empty query clears the results without a request.", heading: "What changed" },
+      "Does it also drop a request that's already in flight?",
+      "queued",
+    ),
+  ];
+}
 
 const RATE_LIMIT_THREAD: Thread = {
   id: "t1",

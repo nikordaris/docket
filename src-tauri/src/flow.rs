@@ -139,6 +139,8 @@ pub enum MsgState {
     Submitted,
     /// The session has it (and everything Claude writes).
     Delivered,
+    /// Posted to the source (a pull request review) by the session's skill; see [`mark_posted`].
+    Posted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,11 +162,30 @@ pub enum Kind {
     Question,
 }
 
+/// A line of a pull request's diff that a thread is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineRef {
+    pub path: String,
+    /// `new` for added and unchanged lines, `old` for removed ones (GitHub's RIGHT and LEFT).
+    pub side: String,
+    pub line: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
     pub doc: String,
+    /// The pull request, for threads on its review summary or changes (`prs/<n>/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    /// For threads on the changes: the line. `quote` is its text, to find it again when the diff moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<LineRef>,
+    /// Where the thread was posted to the source, once it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted: Option<String>,
     /// The text it's attached to, and the heading above it.
     pub quote: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +278,10 @@ pub struct NewComment {
     pub kind: Kind,
     #[serde(default)]
     pub pick: Option<String>,
+    #[serde(default)]
+    pub pr: Option<String>,
+    #[serde(default)]
+    pub line: Option<LineRef>,
 }
 
 fn now() -> u64 {
@@ -312,10 +337,25 @@ fn read_doc(store: &Store, slug: &str, doc: &str) -> Option<String> {
     std::fs::read_to_string(doc_dir(store, slug).join(doc)).ok()
 }
 
+/// Whether `doc` is one of a pull request's commentable docs: its review summary or its changes.
+pub fn is_pr_doc(doc: &str) -> bool {
+    doc == REVIEW_DOC || doc == crate::sync::PR_DIFF
+}
+
 fn check_doc(doc: &str) -> Result<(), String> {
     match doc {
         PLAN | ARTIFACT => Ok(()),
-        _ => Err(format!("no doc `{doc}`: it's {PLAN} or {ARTIFACT}")),
+        d if is_pr_doc(d) => Ok(()),
+        _ => Err(format!("no doc `{doc}`: it's {PLAN}, {ARTIFACT}, or a pull request's {REVIEW_DOC} or {}", crate::sync::PR_DIFF)),
+    }
+}
+
+/// The session that answers a thread: the doc's session, or for a pull request's docs the one that
+/// works on that pull request (see [`mode_for_pr`]).
+pub fn thread_mode(store: &Store, slug: &str, t: &Thread) -> Option<Mode> {
+    match (t.doc.as_str(), &t.pr) {
+        (d, Some(pr)) if is_pr_doc(d) => Some(mode_for_pr(store, slug, pr)),
+        (d, _) => Mode::for_doc(d),
     }
 }
 
@@ -501,9 +541,19 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
             return Err("a question needs `pick`: what you would choose, and why".into());
         }
     }
+    let on_pr = is_pr_doc(&c.doc);
+    if on_pr {
+        let pr = c.pr.as_deref().ok_or("a comment on a pull request's docs needs `pr`")?;
+        pr_dir(store, slug, pr)?;
+        if (c.doc == crate::sync::PR_DIFF) != c.line.is_some() {
+            return Err(format!("comments on {} need `line`, and only those have one", crate::sync::PR_DIFF));
+        }
+    } else if c.pr.is_some() || c.line.is_some() {
+        return Err(format!("{} isn't a pull request's doc", c.doc));
+    }
     let _g = lock();
     let stage = read(store, slug).stage;
-    let ok = match c.doc.as_str() {
+    let ok = on_pr || match c.doc.as_str() {
         PLAN => stage == Stage::Plan,
         _ => stage == Stage::Build,
     };
@@ -518,6 +568,9 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
     let thread = Thread {
         id: all.id("t"),
         doc: c.doc,
+        pr: c.pr,
+        line: c.line,
+        posted: None,
         quote: c.quote,
         heading: c.heading.filter(|h| !h.trim().is_empty()),
         by: author,
@@ -628,6 +681,108 @@ pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
     }
     write_comments(store, slug, &all)?;
     Ok(n)
+}
+
+/// What you do with a pull request's comments in the Submit dialog. Reviewers comment, approve,
+/// request changes, or ask the review session; authors send them to the build session or post them
+/// as a comment (GitHub doesn't let you approve your own pull request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewAction {
+    Comment,
+    Approve,
+    RequestChanges,
+    AskAgent,
+    SendToAgent,
+    CommentOnPr,
+}
+
+impl ReviewAction {
+    /// Whether the skill posts it to the source (otherwise the session answers the threads).
+    pub fn posts(self) -> bool {
+        !matches!(self, ReviewAction::AskAgent | ReviewAction::SendToAgent)
+    }
+
+    fn for_author(self) -> bool {
+        matches!(self, ReviewAction::SendToAgent | ReviewAction::CommentOnPr)
+    }
+}
+
+/// Submit a pull request's queued comments with an action: one `comments.submitted` event for the
+/// session that works on it, whose skill posts them or answers them. Approving and requesting changes
+/// work with no comments; the others need some, or a `body`. Returns how many messages went out.
+pub fn submit_review(store: &Store, slug: &str, pr: &str, action: ReviewAction, body: Option<String>) -> Result<usize, String> {
+    let dir = pr_dir(store, slug, pr)?;
+    let info = item_pr(store, slug, pr).ok_or_else(|| format!("the item has no pull request `{pr}`"))?;
+    let author = info.get("role").and_then(|r| r.as_str()) == Some("author");
+    if author != action.for_author() {
+        return Err(if author { "that's for reviewers; you wrote this pull request".into() } else { "that's for the pull request's author".into() });
+    }
+    let body = body.filter(|b| !b.trim().is_empty());
+    let mode = mode_for_pr(store, slug, pr);
+    let _g = lock();
+    let mut all = read_comments(store, slug);
+    let mut ids = vec![];
+    let mut threads = vec![];
+    for t in all.threads.iter().filter(|t| t.pr.as_deref() == Some(pr) && is_pr_doc(&t.doc)) {
+        let new: Vec<&Message> = t.messages.iter().filter(|m| m.state == MsgState::Queued).collect();
+        if new.is_empty() {
+            continue;
+        }
+        ids.extend(new.iter().map(|m| m.id.clone()));
+        threads.push(serde_json::json!({
+            "id": t.id,
+            "doc": t.doc,
+            "path": t.line.as_ref().map(|l| &l.path),
+            "side": t.line.as_ref().map(|l| if l.side == "old" { "LEFT" } else { "RIGHT" }),
+            "line": t.line.as_ref().map(|l| l.line),
+            "heading": t.heading,
+            "quote": t.quote,
+            "messages": t.messages.iter().map(|m| serde_json::json!({ "id": m.id, "author": m.author, "body": m.body, "new": m.state == MsgState::Queued })).collect::<Vec<_>>(),
+        }));
+    }
+    if ids.is_empty() && body.is_none() && !matches!(action, ReviewAction::Approve | ReviewAction::RequestChanges) {
+        return Err("nothing to submit: add a comment or a message".into());
+    }
+    let data = serde_json::json!({
+        "action": action,
+        "posts": action.posts(),
+        "body": body,
+        "pr": info,
+        "threads": threads,
+        "review": dir.join(REVIEW_DOC),
+        "diff": dir.join(crate::sync::PR_DIFF),
+    });
+    let kind = crate::events::COMMENTS_SUBMITTED;
+    if crate::events::emit_batch(store, slug, mode, kind, Some(pr), data, ids.clone())?.is_none() {
+        return Err(format!("there's no `{}` skill in this docket to handle it", crate::events::skill_name(kind)));
+    }
+    for m in all.threads.iter_mut().flat_map(|t| t.messages.iter_mut()).filter(|m| ids.contains(&m.id)) {
+        m.state = MsgState::Submitted;
+    }
+    write_comments(store, slug, &all)?;
+    Ok(ids.len())
+}
+
+/// Record that a skill posted threads to the source (`url`: the review or comment): your messages in
+/// them become posted.
+pub fn mark_posted(store: &Store, slug: &str, thread_ids: &[String], url: &str) -> Result<Vec<Thread>, String> {
+    let _g = lock();
+    let mut all = read_comments(store, slug);
+    let mut out = vec![];
+    for id in thread_ids {
+        let t = all.thread_mut(id)?;
+        if t.pr.is_none() {
+            return Err(format!("thread `{id}` isn't on a pull request"));
+        }
+        t.posted = Some(url.to_string());
+        for m in t.messages.iter_mut().filter(|m| m.author == Author::You && matches!(m.state, MsgState::Submitted | MsgState::Delivered)) {
+            m.state = MsgState::Posted;
+        }
+        out.push(t.clone());
+    }
+    write_comments(store, slug, &all)?;
+    Ok(out)
 }
 
 /// Put a batch in a session's outbox.
@@ -1045,5 +1200,76 @@ mod tests {
         std::fs::create_dir_all(doc_dir(&store, SLUG).join("prs/8")).unwrap();
         std::fs::write(doc_dir(&store, SLUG).join("prs/8/changes.diff"), "diff").unwrap();
         assert_eq!(pr_docs(&store, SLUG, "8").unwrap(), PrDocs { description: None, diff: Some("diff".into()), review: None });
+    }
+
+    fn with_prs(store: &Store) {
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.payload = serde_json::json!({ "prs": [{ "number": 7, "role": "author" }, { "number": 8, "role": "reviewer" }] });
+        store.write_item(&i).unwrap();
+    }
+
+    fn on_line(pr: &str, body: &str) -> NewComment {
+        NewComment {
+            doc: crate::sync::PR_DIFF.into(),
+            quote: "let x = 1;".into(),
+            body: body.into(),
+            pr: Some(pr.into()),
+            line: Some(LineRef { path: "src/a.rs".into(), side: "new".into(), line: 12 }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pull_request_threads_need_their_pr_and_go_to_its_session() {
+        let (_t, store) = setup();
+        with_prs(&store);
+        // At any stage: an import is still at Read.
+        let t = add_comment(&store, SLUG, on_line("8", "why?"), Author::You).unwrap();
+        assert_eq!(thread_mode(&store, SLUG, &t), Some(Mode::Review));
+        let s = add_comment(&store, SLUG, NewComment { doc: REVIEW_DOC.into(), pr: Some("7".into()), ..comment(REVIEW_DOC, "risky?") }, Author::You).unwrap();
+        assert_eq!(thread_mode(&store, SLUG, &s), Some(Mode::Build), "yours: the build session");
+        assert!(add_comment(&store, SLUG, NewComment { pr: None, ..on_line("8", "x") }, Author::You).unwrap_err().contains("needs `pr`"));
+        assert!(add_comment(&store, SLUG, NewComment { line: None, ..on_line("8", "x") }, Author::You).unwrap_err().contains("line"));
+        assert!(add_comment(&store, SLUG, NewComment { pr: Some("../x".into()), ..on_line("8", "x") }, Author::You).is_err());
+        assert!(add_comment(&store, SLUG, NewComment { pr: Some("8".into()), ..comment(PLAN, "x") }, Author::You).is_err());
+        // Plain Submit leaves them for the Submit dialog.
+        assert_eq!(submit(&store, SLUG).unwrap(), 0);
+    }
+
+    #[test]
+    fn submitting_a_review_sends_one_event_with_its_threads() {
+        let (_t, store) = setup();
+        with_prs(&store);
+        let t = add_comment(&store, SLUG, on_line("8", "why?"), Author::You).unwrap();
+        add_comment(&store, SLUG, on_line("7", "other pr"), Author::You).unwrap();
+        assert!(submit_review(&store, SLUG, "8", ReviewAction::SendToAgent, None).unwrap_err().contains("author"));
+        assert!(submit_review(&store, SLUG, "7", ReviewAction::Approve, None).unwrap_err().contains("reviewers"));
+        assert_eq!(submit_review(&store, SLUG, "8", ReviewAction::Comment, Some("Nice".into())).unwrap(), 1, "only #8's");
+        let b = claim(&store, SLUG, Mode::Review).unwrap();
+        let e = b.event.clone().unwrap();
+        assert_eq!((e.kind.as_str(), e.pr.as_deref()), (crate::events::COMMENTS_SUBMITTED, Some("8")));
+        assert_eq!(b.message_ids, vec![t.messages[0].id.clone()]);
+        let ev: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
+        let d = &ev["data"];
+        assert_eq!((d["action"].as_str(), d["posts"].as_bool(), d["body"].as_str()), (Some("comment"), Some(true), Some("Nice")));
+        let th = &d["threads"][0];
+        assert_eq!((th["path"].as_str(), th["side"].as_str(), th["line"].as_u64()), (Some("src/a.rs"), Some("RIGHT"), Some(12)));
+        assert_eq!(th["messages"][0]["new"], true);
+        // Submitted, then delivered with the event, then posted by the skill.
+        let state = |store: &Store| read_comments(store, SLUG).threads[0].messages[0].state;
+        assert_eq!(state(&store), MsgState::Submitted);
+        settle_delivered(&store, SLUG).unwrap();
+        assert_eq!(state(&store), MsgState::Delivered);
+        let posted = mark_posted(&store, SLUG, &[t.id.clone()], "https://github.com/o/r/pull/8#pullrequestreview-1").unwrap();
+        assert_eq!(posted[0].posted.as_deref(), Some("https://github.com/o/r/pull/8#pullrequestreview-1"));
+        assert_eq!(state(&store), MsgState::Posted);
+        // Nothing queued: approve still goes, a comment needs something to say.
+        assert!(submit_review(&store, SLUG, "8", ReviewAction::Comment, None).unwrap_err().contains("nothing"));
+        assert_eq!(submit_review(&store, SLUG, "8", ReviewAction::Approve, None).unwrap(), 0);
+        // Two submits both wait; neither replaces the other.
+        add_comment(&store, SLUG, on_line("8", "again"), Author::You).unwrap();
+        submit_review(&store, SLUG, "8", ReviewAction::AskAgent, None).unwrap();
+        assert_eq!(std::fs::read_dir(outbox_dir(&store, SLUG, Mode::Review)).unwrap().count(), 2);
+        assert!(mark_posted(&store, SLUG, &["nope".into()], "u").is_err());
     }
 }

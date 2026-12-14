@@ -155,6 +155,8 @@ export const handlers = {
     const t: Thread = {
       id: `t${++nextId}`,
       doc: comment.doc,
+      pr: comment.pr,
+      line: comment.line,
       quote: comment.quote,
       heading: comment.heading ?? undefined,
       by: "you",
@@ -186,9 +188,36 @@ export const handlers = {
     f.threads = f.threads.filter((t) => t.messages.length);
     changed("items-changed");
   },
+  submitReview: ({ slug, pr, action, body }, s) => {
+    const p = ((item(s, slug).payload as { prs?: { number: number; role: string; url: string }[] } | null)?.prs ?? []).find((x) => String(x.number) === pr);
+    if (!p) throw new Error(`the item has no pull request \`${pr}\``);
+    const forAuthor = action === "send_to_agent" || action === "comment_on_pr";
+    if ((p.role === "author") !== forAuthor) throw new Error(forAuthor ? "that's for the pull request's author" : "that's for reviewers; you wrote this pull request");
+    const threads = flowOf(s, slug).threads.filter((t) => t.pr === pr && t.messages.some((m) => m.state === "queued"));
+    if (!threads.length && !body && action !== "approve" && action !== "request_changes") throw new Error("nothing to submit: add a comment or a message");
+    const sent = threads.flatMap((t) => t.messages.filter((m) => m.state === "queued"));
+    for (const m of sent) m.state = "submitted";
+    startSession(s, slug, p.role === "author" ? "build" : "review");
+    changed("items-changed");
+    // The fake skill: posts the review, or answers each thread.
+    setTimeout(() => {
+      const posts = action !== "ask_agent" && action !== "send_to_agent";
+      for (const t of threads) {
+        if (posts) {
+          t.posted = `${p.url}#pullrequestreview-1`;
+          for (const m of t.messages) if (m.author === "you" && m.state !== "queued") m.state = "posted";
+        } else {
+          for (const m of t.messages) if (m.state === "submitted") m.state = "delivered";
+          t.messages.push({ id: `m${++nextId}`, author: "claude", body: "Good catch: that's on purpose, the old call is cancelled first.", at: nowSecs(), state: "delivered" });
+        }
+      }
+      changed("items-changed");
+    }, 400);
+    return sent.length;
+  },
   submitComments: ({ slug }, s) => {
     let n = 0;
-    for (const t of flowOf(s, slug).threads)
+    for (const t of flowOf(s, slug).threads.filter((t) => !t.pr))
       for (const m of t.messages)
         if (m.state === "queued") {
           m.state = "submitted";

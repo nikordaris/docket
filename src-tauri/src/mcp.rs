@@ -89,8 +89,8 @@ impl Caller {
             }
             Caller::Item(_) | Caller::ItemAs(..) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Edit doc.md, notes, plan.md and artifact.md as files. Answer the user's comment threads on plan.md \
-                 and artifact.md with reply_comment, and ask with add_comment; comments.json is Docket's."
+                 Edit doc.md, notes, plan.md and artifact.md as files. Answer the user's comment threads on plan.md, \
+                 artifact.md and pull requests' review.md and changes.diff with reply_comment, and ask with add_comment; comments.json is Docket's."
             }
         }
     }
@@ -142,8 +142,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
             tool(
                 "reply_comment",
-                "Reply in one of the user's comment threads on plan.md or artifact.md (the thread id comes with their \
-                 comments). Always reply, even when you change nothing; change the doc or the code only if you agree \
+                "Reply in one of the user's comment threads on plan.md, artifact.md or a pull request's review.md or \
+                 changes.diff (the thread id comes with their comments). Always reply, even when you change nothing; change the doc or the code only if you agree \
                  or the user asks. You can't resolve threads; the user does.",
                 obj(json!({ "thread": { "type": "string" }, "body": { "type": "string" } }), &["thread", "body"]),
             ),
@@ -154,7 +154,14 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                  and why. Then keep working on whatever doesn't depend on the answer.",
                 obj(
                     json!({
-                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT] },
+                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT, crate::flow::REVIEW_DOC, crate::sync::PR_DIFF] },
+                        "pr": { "type": "string", "description": "The pull request, for its review.md or changes.diff." },
+                        "line": {
+                            "type": "object",
+                            "description": "For changes.diff: the line (quote is its text).",
+                            "properties": { "path": { "type": "string" }, "side": { "type": "string", "enum": ["new", "old"] }, "line": { "type": "integer" } },
+                            "required": ["path", "side", "line"],
+                        },
                         "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
                         "heading": { "type": "string", "description": "The heading above the passage." },
                         "body": { "type": "string" },
@@ -162,6 +169,18 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         "pick": { "type": "string" },
                     }),
                     &["doc", "quote", "body"],
+                ),
+            ),
+            tool(
+                "mark_posted",
+                "After posting the user's submitted comments to the source (a pull request review), record it: the \
+                 threads you posted and the URL of the review or comment.",
+                obj(
+                    json!({
+                        "threads": { "type": "array", "items": { "type": "string" }, "description": "Thread ids from the event." },
+                        "url": { "type": "string" },
+                    }),
+                    &["threads", "url"],
                 ),
             ),
         ],
@@ -427,21 +446,30 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         "reply_comment" => {
             let (slug, thread) = (slug()?, str_arg(args, "thread")?);
             if let Caller::ItemAs(_, m) = caller {
-                let doc = crate::flow::read_comments(&inner.store, &slug).threads.into_iter().find(|t| t.id == thread).map(|t| t.doc);
-                if doc.as_deref().is_some_and(|d| d != m.doc()) {
-                    return Err(format!("thread `{thread}` is on {}; the other session answers it", doc.unwrap()));
+                let t = crate::flow::read_comments(&inner.store, &slug).threads.into_iter().find(|t| t.id == thread);
+                if let Some(t) = t.filter(|t| crate::flow::thread_mode(&inner.store, &slug, t) != Some(*m)) {
+                    return Err(format!("thread `{thread}` is on {}; another session answers it", t.doc));
                 }
             }
             to_value(crate::flow::reply(&inner.store, &slug, &thread, &str_arg(args, "body")?, crate::flow::Author::Claude)?)
         }
         "add_comment" => {
             let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            let slug = slug()?;
             if let Caller::ItemAs(_, m) = caller {
-                if c.doc != m.doc() {
+                let mine = match &c.pr {
+                    Some(pr) if crate::flow::is_pr_doc(&c.doc) => crate::flow::mode_for_pr(&inner.store, &slug, pr) == *m,
+                    _ => c.doc == m.doc(),
+                };
+                if !mine {
                     return Err(format!("this session comments on {}, not {}", m.doc(), c.doc));
                 }
             }
-            to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
+            to_value(crate::flow::add_comment(&inner.store, &slug, c, crate::flow::Author::Claude)?)
+        }
+        "mark_posted" => {
+            let ids: Vec<String> = serde_json::from_value(args.get("threads").cloned().unwrap_or_default()).map_err(|_| "`threads` is a list of thread ids".to_string())?;
+            to_value(crate::flow::mark_posted(&inner.store, &slug()?, &ids, &str_arg(args, "url")?)?)
         }
         "add_workspace_plugin" => {
             let n = str_arg(args, "name")?;
@@ -711,7 +739,7 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "reply_comment", "add_comment"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "reply_comment", "add_comment", "mark_posted"]);
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
@@ -782,11 +810,27 @@ mod tests {
         .unwrap();
         let (plan, build) = (Caller::ItemAs(slug.into(), Mode::Plan), Caller::ItemAs(slug.into(), Mode::Build));
         let e = call(&inner, &build, "reply_comment", &json!({ "thread": on_plan.id, "body": "hi" })).unwrap_err();
-        assert!(e.contains("other session"), "{e}");
+        assert!(e.contains("another session"), "{e}");
         call(&inner, &plan, "reply_comment", &json!({ "thread": on_plan.id, "body": "because" })).unwrap();
         let e = call(&inner, &plan, "add_comment", &json!({ "doc": "artifact.md", "quote": "x", "body": "?" })).unwrap_err();
         assert!(e.contains("comments on plan.md"), "{e}");
         assert_eq!(names(&plan), names(&Caller::Item(slug.into())));
+
+        // Someone else's pull request: the review session answers its threads and records the post.
+        let mut i = inner.store.read_item(slug).unwrap().unwrap();
+        i.payload = json!({ "prs": [{ "number": 8, "role": "reviewer" }] });
+        inner.store.write_item(&i).unwrap();
+        let line = json!({ "path": "a.rs", "side": "new", "line": 3 });
+        let review = Caller::ItemAs(slug.into(), Mode::Review);
+        let on_diff: flow::Thread = serde_json::from_value(
+            call(&inner, &review, "add_comment", &json!({ "doc": "changes.diff", "pr": "8", "line": line, "quote": "x", "body": "?" })).unwrap(),
+        )
+        .unwrap();
+        assert!(call(&inner, &build, "reply_comment", &json!({ "thread": on_diff.id, "body": "hi" })).unwrap_err().contains("another session"));
+        call(&inner, &review, "reply_comment", &json!({ "thread": on_diff.id, "body": "ok" })).unwrap();
+        assert!(call(&inner, &build, "add_comment", &json!({ "doc": "changes.diff", "pr": "8", "line": line, "quote": "x", "body": "?" })).is_err());
+        let p = call(&inner, &review, "mark_posted", &json!({ "threads": [on_diff.id], "url": "https://x/r/1" })).unwrap();
+        assert_eq!(p[0]["posted"], "https://x/r/1");
     }
 
     #[test]
@@ -887,7 +931,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));

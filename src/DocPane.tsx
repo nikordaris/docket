@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
 import { selectionIn, type Selection } from "./lib/selection";
-import { api, type Author, type FlowDoc, type Thread } from "./lib/api";
+import { api, type Author, type FlowDoc, type Thread, type ThreadDoc } from "./lib/api";
 import { anchor } from "./lib/anchors";
 import { Threads, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
@@ -20,7 +20,12 @@ import type { FileTab } from "./lib/files";
  */
 export function DocPane(props: {
   slug: string;
-  doc: FlowDoc;
+  doc: ThreadDoc;
+  /** The pull request, for its review summary (not marked seen; Submit opens the dialog). */
+  pr?: string;
+  /** Who answers its threads. */
+  session?: string;
+  onSubmit?: () => void;
   text: string | null;
   editable: boolean;
   /** Shown while there's no doc yet. */
@@ -35,7 +40,7 @@ export function DocPane(props: {
   threads: Thread[];
   /** New comments allowed (not on the locked plan). */
   canComment: boolean;
-  /** Your unsent messages on any doc. */
+  /** Your unsent messages that Submit sends. */
   queued: number;
   /** A selection, when you can't comment: it goes to the chat instead. */
   onSelect: (s: Selection) => void;
@@ -68,11 +73,12 @@ export function DocPane(props: {
   }, [html, anchorKey, active, draft === null, changed, showAuthors, props.authors.join()]);
 
   // Seen when shown, and again when you leave (whatever arrived while you read it).
+  const seenDoc = props.pr ? null : (doc as FlowDoc);
   useEffect(() => {
-    if (text === null) return;
-    void api.markSeen(slug, doc).catch(() => {});
-  }, [slug, doc, text]);
-  useEffect(() => () => void api.markSeen(slug, doc).catch(() => {}), [slug, doc]);
+    if (text === null || !seenDoc) return;
+    void api.markSeen(slug, seenDoc).catch(() => {});
+  }, [slug, seenDoc, text]);
+  useEffect(() => () => void (seenDoc && api.markSeen(slug, seenDoc).catch(() => {})), [slug, seenDoc]);
   useEffect(() => {
     if (!props.editable) setDraft(null);
   }, [props.editable]);
@@ -80,7 +86,7 @@ export function DocPane(props: {
   const save = async () => {
     if (draft === null) return;
     try {
-      await api.saveDoc(slug, doc, draft);
+      await api.saveDoc(slug, doc as FlowDoc, draft);
       setDraft(null);
       setError(null);
     } catch (e) {
@@ -149,6 +155,9 @@ export function DocPane(props: {
         <Threads
           slug={slug}
           doc={doc}
+          pr={props.pr}
+          session={props.session}
+          onSubmit={props.onSubmit}
           threads={docThreads}
           missing={missing}
           canComment={props.canComment}

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Flow, Item, Step } from "./lib/api";
 
 const api = vi.hoisted(() => ({
@@ -11,6 +11,8 @@ const api = vi.hoisted(() => ({
   prDocs: vi.fn(async (_slug: string, _pr: string): Promise<{ description: string | null; diff: string | null; review: string | null }> => ({ description: "# The PR", diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null })),
   summarize: vi.fn(async () => "review" as const),
   syncNow: vi.fn(async () => {}),
+  addComment: vi.fn(async () => ({})),
+  submitReview: vi.fn(async () => 1),
 }));
 const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -207,7 +209,44 @@ describe("ItemTab", () => {
     api.prDocs.mockResolvedValueOnce({ description: null, diff: null, review: "# What changed" });
     const prs = [{ number: 7, branch: "fix", base: "main", author: "lee", role: "reviewer", state: "open", review: "pending", checks: "" }];
     tab(flow(), "summary", vi.fn(), { ...item, payload: { prs } });
-    expect(await screen.findByText("source doc: # What changed")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "What changed" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Summarize" })).toBeNull();
+    // Reviewers post or ask Claude; approving needs no comments.
+    fireEvent.click(screen.getByRole("button", { name: /^Submit review/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["comment", "approve", "request_changes", "ask_agent"]);
+    const submit = () => screen.getAllByRole("button", { name: "Submit" }).find((b) => dialog.contains(b))!;
+    expect((submit() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: /Approve/ }));
+    fireEvent.click(submit());
+    await waitFor(() => expect(api.submitReview).toHaveBeenCalledWith("s-1", "7", "approve", null));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("comments on a diff line, shows threads under their line, and authors get their own actions", async () => {
+    const prs = [{ number: 7, branch: "fix", base: "main", author: "me", role: "author", state: "open", review: "pending", checks: "" }];
+    const t = (id: string, line: number, quote: string) => ({
+      id,
+      doc: "changes.diff" as const,
+      pr: "7",
+      line: { path: "x.ts", side: "new" as const, line },
+      quote,
+      by: "you" as const,
+      kind: "comment" as const,
+      resolved: false,
+      readonly: false,
+      messages: [{ id: `m${id}`, author: "you" as const, body: `about ${quote}`, at: 0, state: "queued" as const }],
+    });
+    tab(flow({ threads: [t("t1", 9, "new"), t("t2", 3, "gone")] }), "changes", vi.fn(), { ...item, payload: { prs } });
+    expect(await screen.findByText("about new")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Outdated comments" })).getByText("about gone")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Comment on x.ts line 1" }));
+    fireEvent.change(screen.getByPlaceholderText("Comment on this line…"), { target: { value: "why?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(api.addComment).toHaveBeenCalledWith("s-1", { doc: "changes.diff", quote: "new", body: "why?", pr: "7", line: { path: "x.ts", side: "new", line: 1 } }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Submit review (2)…" }));
+    expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["send_to_agent", "comment_on_pr"]);
   });
 });

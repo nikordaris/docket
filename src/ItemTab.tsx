@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
+import { api, PLAN_DOC, ARTIFACT_DOC, DIFF_DOC, REVIEW_DOC, threadOpen, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { itemPrs, selectedPr } from "./lib/prs";
@@ -7,7 +7,8 @@ import { BranchSwitcher } from "./PrList";
 import { ChangesView } from "./ChangesView";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
-import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, unread } from "./lib/flow";
+import { SubmitDialog } from "./SubmitDialog";
+import { docOf, docText, modeOf, openQuestions, openThreads, prQueued, prThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, unread } from "./lib/flow";
 
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
@@ -51,6 +52,10 @@ export function ItemTab(props: {
   const shown = shownStep(flow, step, !!pr);
   const status = stateFor(props.states, item, shown, pr?.role);
   const docs = usePrDocs(item, pr?.number ?? null);
+  const [submitting, setSubmitting] = useState(false);
+  const prKey = pr ? String(pr.number) : undefined;
+  const prUnsent = prQueued(flow, prKey);
+  const prSession = pr?.role === "author" ? "build session" : "review session";
   const topOf = (s: Step): Top => (SUBS.build.includes(s) ? "build" : SUBS.review.includes(s) ? "review" : "item");
 
   const run = async (what: NonNullable<typeof busy>, f: () => Promise<unknown>) => {
@@ -112,6 +117,10 @@ export function ItemTab(props: {
   const notReady = !flow?.plan ? "Claude is still drafting the plan" : planning ? "Claude is still working on the plan" : null;
 
   const stepState = (s: Step) => {
+    if ((s === "summary" || s === "changes") && pr) {
+      const open = prThreads(flow, prKey, s === "summary" ? REVIEW_DOC : DIFF_DOC).filter(threadOpen);
+      return { unread: false, threads: open.length, questions: 0, writing: false };
+    }
     const doc = docOf(s);
     if (!doc || !flow) return null;
     const mode = modeOf(s);
@@ -189,6 +198,15 @@ export function ItemTab(props: {
               {busy === "summarize" ? "Starting…" : "Summarize"}
             </button>
           )}
+          {topOf(shown) === "review" && pr && docs && (
+            <button
+              className={docs.review || prUnsent ? "primary" : ""}
+              onClick={() => setSubmitting(true)}
+              title={pr.role === "author" ? "Send your comments to Claude, or post them on the pull request" : "Post your review, or ask Claude about it"}
+            >
+              Submit review{prUnsent ? ` (${prUnsent})` : ""}…
+            </button>
+          )}
           {topOf(shown) !== "review" && stage === "read" && (
             <button className="primary" onClick={buildPlan} disabled={!!busy}>
               {busy === "plan" ? "Starting…" : "Build plan"}
@@ -248,8 +266,24 @@ export function ItemTab(props: {
             <div className="doc-empty muted">{docs ? "The source hasn't given this pull request's description yet. Refresh to fetch it." : "Loading…"}</div>
           )
         ) : shown === "summary" ? (
-          docs?.review ? (
-            <DocView doc={{ name: "review.md", content: docs.review }} onSelect={props.onSelect} />
+          docs?.review && flow ? (
+            <DocPane
+              key={`${item.slug}:summary:${prKey}`}
+              slug={item.slug}
+              doc={REVIEW_DOC}
+              pr={prKey}
+              session={prSession}
+              onSubmit={() => setSubmitting(true)}
+              text={docs.review}
+              editable={false}
+              empty=""
+              seen={null}
+              authors={[]}
+              threads={prThreads(flow, prKey, REVIEW_DOC)}
+              canComment
+              queued={prUnsent}
+              onSelect={props.onSelect}
+            />
           ) : (
             <div className="doc-empty muted">
               {docs ? "No summary yet. Summarize asks Claude to write one: what changed, why, the risks, and its questions." : "Loading…"}
@@ -257,7 +291,16 @@ export function ItemTab(props: {
           )
         ) : shown === "changes" ? (
           docs?.diff != null ? (
-            <ChangesView diff={docs.diff} />
+            <ChangesView
+              key={`${item.slug}:changes:${prKey}`}
+              diff={docs.diff}
+              slug={item.slug}
+              pr={prKey}
+              threads={prThreads(flow, prKey, DIFF_DOC)}
+              queued={prUnsent}
+              session={prSession}
+              onSubmit={() => setSubmitting(true)}
+            />
           ) : (
             <div className="doc-empty muted">{docs ? "The source hasn't given this pull request's changes yet. Refresh to fetch them." : "Loading…"}</div>
           )
@@ -279,6 +322,17 @@ export function ItemTab(props: {
           />
         ) : null}
       </div>
+      {submitting && pr && (
+        <SubmitDialog
+          pr={pr.number}
+          role={pr.role}
+          queued={prUnsent}
+          onClose={() => setSubmitting(false)}
+          onSubmit={async (action, body) => {
+            await api.submitReview(item.slug, String(pr.number), action, body);
+          }}
+        />
+      )}
     </div>
   );
 }

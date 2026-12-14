@@ -43,6 +43,7 @@ describe("mock backend", () => {
       resolveThread: () => api.resolveThread(slug, "t1"),
       discardComment: () => api.discardComment(slug, "m0"),
       submitComments: () => api.submitComments(slug),
+      submitReview: () => api.submitReview(slug, "412", "send_to_agent", "Please tidy this up"),
       agentStatuses: () => api.agentStatuses(),
       ptySpawn: () => api.ptySpawn({ kind: "home" }, 80, 24, () => {}),
       ptyWrite: () => api.ptyWrite(1, "x"),

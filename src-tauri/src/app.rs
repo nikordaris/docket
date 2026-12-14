@@ -669,6 +669,22 @@ pub fn submit_comments(state: State<AppState>, slug: String) -> Result<usize, St
     flow::submit(&state.0.store, &slug)
 }
 
+/// Submit a pull request's queued comments with an action (the Submit dialog): a `comments.submitted`
+/// event for the session that works on it, which is opened if it isn't running. Returns how many
+/// messages went out.
+#[tauri::command]
+pub async fn submit_review(state: State<'_, AppState>, slug: String, pr: String, action: flow::ReviewAction, body: Option<String>) -> Result<usize, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let n = flow::submit_review(&s.store, &slug, &pr, action, body)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::mode_for_pr(&s.store, &slug, &pr)).map_err(err)?;
+        Ok(n)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// End the item's Claude session and release its workspace plugins' directories; it stays in its docket.
 /// Returns the plugins' release failures; then the directories stay on record unless `force`.
 #[tauri::command]

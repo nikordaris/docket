@@ -59,8 +59,8 @@ REVIEW_RULES = """You are this item's review session: you review pull requests o
   Docket keeps up to date; write your review summary for it there as review.md when asked.
 - Never post, comment or review on GitHub unless a Docket event's skill or the user asks."""
 
-THREAD_RULES = """The user comments on the plan and the Artifact in threads, in Docket. Their comments and replies reach you
-as hook context or a prompt, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
+THREAD_RULES = """The user comments on the plan, the Artifact and pull requests' review summaries and changes in threads, in
+Docket. Their comments and replies reach you as hook context, a prompt or a Docket event, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
 even when you change nothing; change the doc or the code only if you agree, or the user asks.
 Only the user resolves a thread. A reply to your question means pick that work back up. Never edit comments.json."""
 

@@ -72,3 +72,34 @@ export function parseDiff(text: string): DiffFile[] {
   }
   return files;
 }
+
+/** Where a diff line is: its file, side and number on that side. */
+export interface LineAt {
+  path: string;
+  side: "new" | "old";
+  line: number;
+}
+
+/** The side a thread on this line goes on: removed lines are on the old side, the rest on the new. */
+export function lineAt(path: string, l: DiffLine): LineAt {
+  return l.kind === "del" ? { path, side: "old", line: l.old! } : { path, side: "new", line: l.new! };
+}
+
+export const lineKey = (a: LineAt) => `${a.side}:${a.path}:${a.line}`;
+
+/**
+ * Find a thread's line again after the diff changed: in the same file and side, the line with the
+ * thread's text nearest its old number. `null` when that text is gone: the thread is outdated.
+ */
+export function anchorLine(files: DiffFile[], at: LineAt, quote: string): LineAt | null {
+  const f = files.find((x) => x.path === at.path);
+  if (!f) return null;
+  let best: LineAt | null = null;
+  for (const l of f.hunks.flatMap((h) => h.lines)) {
+    if (l.text !== quote) continue;
+    const here = lineAt(f.path, l);
+    if (here.side !== at.side) continue;
+    if (!best || Math.abs(here.line - at.line) < Math.abs(best.line - at.line)) best = here;
+  }
+  return best;
+}

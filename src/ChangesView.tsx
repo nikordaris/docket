@@ -1,10 +1,68 @@
-import { useMemo, useState } from "react";
-import { parseDiff } from "./lib/diff";
+import { Fragment, useMemo, useState } from "react";
+import { anchorLine, lineAt, lineKey, parseDiff, type LineAt } from "./lib/diff";
+import { api, DIFF_DOC, type Thread } from "./lib/api";
+import { Awaiting, awaitingReply, Composer, ThreadCard } from "./Threads";
 
-/** A pull request's changes: each file's hunks with old and new line numbers. Files fold. */
-export function ChangesView({ diff }: { diff: string }) {
-  const files = useMemo(() => parseDiff(diff), [diff]);
+/**
+ * A pull request's changes: each file's hunks with old and new line numbers. Files fold. Press + on a
+ * line to comment on it; threads show under their line, found again by their text when the diff
+ * moves, and as outdated when it's gone.
+ */
+export function ChangesView(props: {
+  diff: string;
+  slug?: string;
+  pr?: string;
+  /** This pull request's threads on its changes. */
+  threads?: Thread[];
+  /** Your unsent messages on this pull request (its summary too). */
+  queued?: number;
+  /** Who answers: "review session" or "build session". */
+  session?: string;
+  /** Opens the Submit dialog. */
+  onSubmit?: () => void;
+}) {
+  const { slug, pr, threads = [] } = props;
+  const files = useMemo(() => parseDiff(props.diff), [props.diff]);
   const [folded, setFolded] = useState<Set<string>>(new Set());
+  const [compose, setCompose] = useState<{ at: LineAt; text: string } | null>(null);
+  const [active, setActive] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (f: () => Promise<unknown>) => {
+    try {
+      setError(null);
+      await f();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    }
+  };
+  // Each thread's line now, by key; the rest are outdated.
+  const { byLine, outdated } = useMemo(() => {
+    const byLine = new Map<string, Thread[]>();
+    const outdated: Thread[] = [];
+    for (const t of threads) {
+      const at = t.line && anchorLine(files, t.line, t.quote);
+      if (!at) outdated.push(t);
+      else byLine.set(lineKey(at), [...(byLine.get(lineKey(at)) ?? []), t]);
+    }
+    return { byLine, outdated };
+  }, [files, threads]);
+  const canComment = !!(slug && pr);
+  const card = (t: Thread, missing: boolean) => (
+    <ThreadCard
+      key={t.id}
+      slug={slug!}
+      thread={t}
+      missing={missing}
+      active={active === t.id}
+      onActive={() => setActive(t.id)}
+      onDeactivate={() => active === t.id && setActive(null)}
+      run={run}
+    />
+  );
+  const awaiting = awaitingReply(threads);
+
   if (!files.length) return <div className="doc-empty muted">No changes.</div>;
   const total = files.reduce((n, f) => [n[0] + f.added, n[1] + f.removed], [0, 0]);
   return (
@@ -12,6 +70,29 @@ export function ChangesView({ diff }: { diff: string }) {
       <div className="changes-sum muted">
         {files.length} file{files.length > 1 ? "s" : ""} · <span className="add">+{total[0]}</span> <span className="del">−{total[1]}</span>
       </div>
+      {!!props.queued && props.onSubmit && (
+        <div className="submit-bar">
+          <span>
+            {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
+          </span>
+          <button className="primary" onClick={props.onSubmit}>
+            Submit…
+          </button>
+        </div>
+      )}
+      {awaiting.length > 0 && (
+        <Awaiting
+          count={awaiting.length}
+          sending={awaiting.some((t) => t.messages[t.messages.length - 1].state === "submitted")}
+          session={props.session ?? "session"}
+        />
+      )}
+      {error && <div className="error">{error}</div>}
+      {outdated.length > 0 && (
+        <section className="outdated" aria-label="Outdated comments">
+          {outdated.map((t) => card(t, true))}
+        </section>
+      )}
       {files.map((f) => {
         const isFolded = folded.has(f.path);
         return (
@@ -37,16 +118,53 @@ export function ChangesView({ diff }: { diff: string }) {
                       <tr key={`h${hi}`} className="hunk">
                         <td colSpan={3}>{h.header}</td>
                       </tr>,
-                      ...h.lines.map((l, li) => (
-                        <tr key={`${hi}-${li}`} className={l.kind}>
-                          <td className="ln">{l.old ?? ""}</td>
-                          <td className="ln">{l.new ?? ""}</td>
-                          <td className="code">
-                            <span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span>
-                            {l.text}
-                          </td>
-                        </tr>
-                      )),
+                      ...h.lines.map((l, li) => {
+                        const at = lineAt(f.path, l);
+                        const key = lineKey(at);
+                        const here = byLine.get(key) ?? [];
+                        const composing = compose && lineKey(compose.at) === key;
+                        return (
+                          <Fragment key={`${hi}-${li}`}>
+                            <tr className={`${l.kind}${here.length ? " has-threads" : ""}`}>
+                              <td className="ln">{l.old ?? ""}</td>
+                              <td className="ln">{l.new ?? ""}</td>
+                              <td className="code">
+                                {canComment && (
+                                  <button
+                                    className="line-add"
+                                    aria-label={`Comment on ${f.path} line ${at.line}${at.side === "old" ? " (removed)" : ""}`}
+                                    title="Comment on this line"
+                                    onClick={() => setCompose({ at, text: l.text })}
+                                  >
+                                    +
+                                  </button>
+                                )}
+                                <span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span>
+                                {l.text}
+                              </td>
+                            </tr>
+                            {(here.length > 0 || composing) && (
+                              <tr className="line-threads">
+                                <td colSpan={3}>
+                                  {here.map((t) => card(t, false))}
+                                  {composing && (
+                                    <Composer
+                                      placeholder="Comment on this line…"
+                                      onCancel={() => setCompose(null)}
+                                      onSend={async (body) => {
+                                        const ok = await run(() =>
+                                          api.addComment(slug!, { doc: DIFF_DOC, quote: compose.text, body, pr, line: compose.at }),
+                                        );
+                                        if (ok) setCompose(null);
+                                      }}
+                                    />
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      }),
                     ])}
                   </tbody>
                 </table>
