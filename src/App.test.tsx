@@ -7,10 +7,14 @@ import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing
 // default 1 s to appear (one took 1.13 s), so wait longer before calling it missing.
 configure({ asyncUtilTimeout: 5000 });
 
-const item = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
+const item: Record<string, unknown> = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 let dockets = [{ name: "web", plugins: [] }];
 /** The dockets whose file roots were asked for. */
 const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
+/** The open item's flow (null: none yet), and which of its sessions are running. */
+let flow: unknown = null;
+let alive: string[] = [];
+const termMounts = vi.hoisted(() => [] as string[]);
 vi.mock("./lib/api", () => ({
   api: new Proxy(
     {},
@@ -24,7 +28,11 @@ vi.mock("./lib/api", () => ({
               ? async (name: string | null) => (rootsAsked.push(name), [])
             : k === "openDocketSession"
               ? async (name: string) => `dk-docket-${name}`
-              : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
+              : k === "readFlow"
+                ? async () => flow
+                : k === "sessionAlive"
+                  ? async (_slug: string, mode: string) => alive.includes(mode)
+                  : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
     },
   ),
   effectiveTags: () => ({}),
@@ -33,8 +41,28 @@ vi.mock("./lib/api", () => ({
   STATUS_LABEL: {},
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("./ItemTab", () => ({ ItemTab: () => <div>item tab</div> }));
-vi.mock("./Term", () => ({ Term: ({ spec }: { spec: { kind: string } }) => <div>term:{spec.kind}</div> }));
+vi.mock("./ItemTab", () => ({
+  ItemTab: ({ onStep }: { onStep: (s: string) => void }) => (
+    <div>
+      item tab
+      {["item", "plan", "artifact"].map((s) => (
+        <button key={s} onClick={() => onStep(s)}>
+          step {s}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("./Term", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Term: ({ spec }: { spec: { kind: string; mode?: string } }) => {
+      const name = `term:${spec.kind}${spec.mode ? `:${spec.mode}` : ""}`;
+      useEffect(() => void termMounts.push(name), [name]);
+      return <div>{name}</div>;
+    },
+  };
+});
 vi.mock("./Viewer", async () => ({
   // Tabs, history buttons and the active fixed tab's view; enough to drive navigation. Loads its file
   // roots when they change, as the real one does.
@@ -138,6 +166,10 @@ afterEach(() => {
   localStorage.clear();
   dockets = [{ name: "web", plugins: [] }];
   rootsAsked.length = 0;
+  flow = null;
+  alive = [];
+  item.docket = null;
+  termMounts.length = 0;
 });
 
 const shell = () => screen.getByText("term:shell").closest("section") as HTMLElement;
@@ -364,5 +396,67 @@ describe("tabs and history", () => {
     fireEvent.keyDown(window, { key: "[", metaKey: true });
     await waitFor(() => expect(screen.queryByText("source page")).toBeNull());
     expect(screen.getByText("docket page web")).toBeTruthy();
+  });
+});
+
+describe("item chat panel", () => {
+  const building = { stage: "build", planLockedAt: 1, plan: "# P", artifact: "# A", docs: {}, threads: [] };
+  const openItem = async () => {
+    fireEvent.click(await screen.findByText("Item A"));
+    await screen.findByText("item tab");
+  };
+  const chatPanel = () => document.querySelector("section.chat") as HTMLElement | null;
+
+  it("starts collapsed on an item, though the docket's panel stays open", async () => {
+    dockets = [];
+    render(<App />);
+    await screen.findByText(/Pick a docket to manage it/);
+    await openItem();
+    expect(chatPanel()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+    expect(chatPanel()).not.toBeNull();
+  });
+
+  it("follows the step: docket, planning, then build session, keeping each chat running", async () => {
+    flow = building;
+    alive = ["plan", "build"];
+    localStorage.setItem("docket.itemChat", "1");
+    render(<App />);
+    await openItem();
+    expect(await screen.findByText(/isn't in a docket/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText("step plan"));
+    expect(await screen.findByText("Planning · Item A")).toBeTruthy();
+    expect(await screen.findByText("term:chat:plan")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("step artifact"));
+    expect(await screen.findByText("Build · Item A")).toBeTruthy();
+    expect(await screen.findByText("term:chat:build")).toBeTruthy();
+    // The planning chat is hidden, not closed.
+    expect((screen.getByText("term:chat:plan").closest(".chat-pane") as HTMLElement).hidden).toBe(true);
+
+    fireEvent.click(screen.getByText("step plan"));
+    await waitFor(() => expect((screen.getByText("term:chat:plan").closest(".chat-pane") as HTMLElement).hidden).toBe(false));
+    expect(termMounts.filter((t) => t === "term:chat:plan")).toHaveLength(1);
+  });
+
+  it("offers to start a step's session that isn't running", async () => {
+    flow = { ...building, stage: "plan", artifact: null };
+    localStorage.setItem("docket.itemChat", "1");
+    render(<App />);
+    await openItem();
+    fireEvent.click(screen.getByText("step plan"));
+    expect(await screen.findByRole("button", { name: "Start planning session" })).toBeTruthy();
+    // The Artifact isn't reached yet: that step falls back to the item.
+    fireEvent.click(screen.getByText("step artifact"));
+    expect(await screen.findByText(/isn't in a docket/)).toBeTruthy();
+  });
+
+  it("shows the docket's session on the item step", async () => {
+    item.docket = { name: "web", cwd: "/d", dirs: [] };
+    localStorage.setItem("docket.itemChat", "1");
+    render(<App />);
+    await openItem();
+    expect(await screen.findByText("Docket · web")).toBeTruthy();
   });
 });

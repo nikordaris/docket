@@ -191,7 +191,7 @@ export interface AgentState {
   status: "idle" | "working" | "blocked" | "done" | "unknown";
 }
 
-export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
+export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "shell"; slug: string; step?: "artifact" } | { kind: "agent"; agent: string }
   | { kind: "home" }
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };

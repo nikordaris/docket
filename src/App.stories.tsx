@@ -18,6 +18,9 @@ const demo = (d: DemoParams) => ({ demo: d });
 const changed = () => void emit("items-changed");
 /** Open the web-app docket, with its Claude panel. */
 const WEB = { "docket.docket": "web-app" };
+/** Slugs the fixtures give: `<docket>-<number in hex, 12 wide>`. */
+const CHECKOUT = "web-app-00000000019c";
+const RATE_LIMIT = "api-000000000058";
 
 /** Wait for every scripted terminal to finish playing. */
 async function transcriptsDone() {
@@ -102,14 +105,14 @@ export const DeleteSourceApproval: Story = {
   play: async () => transcriptsDone(),
 };
 
-/** An item open with its live Claude session, which tags its own item. (#6) */
+/** An item on its Artifact step, with the Claude panel open on the build session, which tags its own item. (#6) */
 export const ItemSession: Story = {
   parameters: demo({
-    storage: { ...WEB, "docket.files": "1" },
+    storage: { ...WEB, "docket.files": "1", "docket.itemChat": "1", "docket.steps": JSON.stringify({ [CHECKOUT]: "artifact" }) },
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
-        [`chat:${slug}`]: [
+        [`chat:${slug}:build`]: [
           welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
           you("Review this PR. Anything missing before it merges?"),
           toolCall("Read", "src/cart.ts"),
@@ -135,19 +138,20 @@ export const ItemSession: Story = {
   },
 };
 
-/** An item with no session yet: the start button and where it will run. */
+/** An item not planned yet, with the Claude panel open: on the item step it shows the docket's session. */
 export const ItemNoSession: Story = {
-  parameters: demo({ storage: WEB }),
+  parameters: demo({
+    storage: { ...WEB, "docket.itemChat": "1" },
+    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
+  }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
-    await c.findByText("Start Claude session");
+    await c.findByText("Docket · web-app");
+    await c.findByRole("button", { name: "Build plan" });
   },
 };
 
-/** Slugs the fixtures give: `<docket>-<number in hex, 12 wide>`. */
-const CHECKOUT = "web-app-00000000019c";
-const RATE_LIMIT = "api-000000000058";
 
 /** The item tab on the Item step: the PR, with Build plan, and Plan and Artifact greyed out. */
 export const ItemFlowRead: Story = {

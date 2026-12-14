@@ -676,6 +676,16 @@ fn item_cwd(store: &Store, slug: &str) -> std::path::PathBuf {
     crate::flow::doc_dir(store, slug)
 }
 
+/// Where an item's terminal opens: on the Artifact step, its worktree (the first directory its
+/// docket's workspaces prepared) once it has one; otherwise its folder.
+fn shell_cwd(store: &Store, slug: &str, step: Option<&str>) -> std::path::PathBuf {
+    let worktree = || store.read_item(slug).ok().flatten()?.docket?.dirs.into_iter().find(|d| d.is_dir());
+    match step {
+        Some("artifact") => worktree().unwrap_or_else(|| item_cwd(store, slug)),
+        _ => item_cwd(store, slug),
+    }
+}
+
 /// A folder the file explorer shows for an item.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Root {
@@ -734,8 +744,13 @@ pub enum TermKind {
         #[serde(default)]
         mode: Option<flow::Mode>,
     },
-    /// A plain login shell in the item's folder in its docket.
-    Shell { slug: String },
+    /// A plain login shell in the item's folder in its docket, or with `step: "artifact"` in its
+    /// worktree (the first directory its docket's workspaces prepared).
+    Shell {
+        slug: String,
+        #[serde(default)]
+        step: Option<String>,
+    },
     /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
     /// A plain login shell in the Docket folder: the all-dockets view, when no item is selected.
@@ -766,7 +781,7 @@ pub fn pty_spawn(
     rows: u16,
     on_data: Channel<String>,
 ) -> Result<u32, String> {
-    if let TermKind::Chat { slug, .. } | TermKind::Shell { slug } = &term {
+    if let TermKind::Chat { slug, .. } | TermKind::Shell { slug, .. } = &term {
         check_slug(slug)?;
     }
     if let TermKind::DocketShell { name } = &term {
@@ -802,8 +817,8 @@ pub fn pty_spawn(
         TermKind::Home => login_shell(&st.store.root),
         TermKind::SettingsShell => login_shell(&st.store.root),
         TermKind::DocketShell { name } => login_shell(&st.store.docket_dir(name)),
-        TermKind::Shell { slug } => {
-            let mut c = login_shell(&item_cwd(&st.store, slug));
+        TermKind::Shell { slug, step } => {
+            let mut c = login_shell(&shell_cwd(&st.store, slug, step.as_deref()));
             c.env("DOCKET_ITEM", st.store.item_dir(slug));
             c
         }
@@ -1209,6 +1224,23 @@ mod tests {
         assert_eq!(roots[0].path, a.cwd);
         assert_eq!(roots[1].label, "code/wt/one");
         assert!(super::item_roots_of(&store, "../x").is_err());
+    }
+
+    #[test]
+    fn the_artifact_steps_terminal_opens_in_the_worktree() {
+        let t = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(t.path());
+        crate::docket::tests::ready_docket(&store, "docket");
+        let mut item = crate::docket::tests::sample_item("manual-0123456789ab");
+        store.write_item(&item).unwrap();
+        let slug = item.slug.clone();
+        // No worktree yet: every step opens in the item's folder.
+        assert_eq!(super::shell_cwd(&store, &slug, Some("artifact")), store.item_dir(&slug));
+        let a = crate::docket::attach(&store, "docket", &item).unwrap();
+        item.docket = Some(crate::store::DocketBinding { name: "docket".into(), cwd: a.cwd.clone(), dirs: a.dirs() });
+        store.write_item(&item).unwrap();
+        assert_eq!(super::shell_cwd(&store, &slug, None), a.cwd);
+        assert_eq!(super::shell_cwd(&store, &slug, Some("artifact")), a.dirs()[0]);
     }
 
     #[test]
