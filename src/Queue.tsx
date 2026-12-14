@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Status, type Tags } from "./lib/api";
 import { docketDot } from "./lib/dots";
+import { itemPrs, selectedPr } from "./lib/prs";
+import { PrChip, PrRows } from "./PrList";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
 export const ALL_DOCKETS = "";
@@ -54,6 +56,8 @@ export function Queue({
   onSelect,
   home,
   showFilters = true,
+  prSel = {},
+  onPr,
 }: {
   items: Item[];
   dockets: Docket[];
@@ -68,6 +72,10 @@ export function Queue({
   onSelect: (slug: string) => void;
   /** Whether the filters show. Hidden, not unmounted, so they keep applying while folded away. */
   showFilters?: boolean;
+  /** The PR you picked per item (an item with several shows them as rows). */
+  prSel?: Record<string, number>;
+  /** Pick one of an item's PRs (and open the item). */
+  onPr?: (slug: string, pr: number) => void;
 }) {
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
@@ -108,7 +116,10 @@ export function Queue({
   ];
   const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);
 
-  const row = (i: Item) => (
+  const row = (i: Item) => {
+    const prs = itemPrs(i);
+    const pr = selectedPr(i, prs, prSel[i.slug]);
+    return (
     <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
       <div className="row1">
         <span className="title">{i.title}</span>
@@ -123,7 +134,18 @@ export function Queue({
           </span>
         )}
         {i.session && <span className="badge live">session</span>}
+        {prs.length === 1 && <PrChip pr={prs[0]} />}
       </div>
+      {prs.length > 1 && (
+        <PrRows
+          prs={prs}
+          selected={pr?.number ?? null}
+          onPick={(n) => {
+            onPr?.(i.slug, n);
+            onSelect(i.slug);
+          }}
+        />
+      )}
       {i.slug === selected && (
         <div className="tags" onClick={(e) => e.stopPropagation()}>
           {editing === i.slug ? (
@@ -165,7 +187,8 @@ export function Queue({
         </div>
       )}
     </li>
-  );
+    );
+  };
 
   return (
     <aside className="queue">

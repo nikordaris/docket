@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
+import { itemPrs, selectedPr } from "./lib/prs";
+import { BranchSwitcher } from "./PrList";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
 import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, unread } from "./lib/flow";
@@ -32,6 +34,9 @@ export function ItemTab(props: {
   states: AgentState[];
   onChat: () => void;
   onSelect: (s: Selection) => void;
+  /** The PR you picked, if the item has several. */
+  pr?: number;
+  onPr?: (pr: number) => void;
 }) {
   const { item, flow, step } = props;
   const [busy, setBusy] = useState<"plan" | "implement" | null>(null);
@@ -41,6 +46,8 @@ export function ItemTab(props: {
   const can = reached(stage);
   const shown = shownStep(flow, step);
   const status = stateFor(props.states, item, shown);
+  const prs = itemPrs(item);
+  const pr = selectedPr(item, prs, props.pr);
 
   const buildPlan = async () => {
     setBusy("plan");
@@ -105,6 +112,7 @@ export function ItemTab(props: {
         <span className="item-title" title={item.title}>
           {item.title}
         </span>
+        <BranchSwitcher prs={prs} selected={pr} onPick={(n) => props.onPr?.(n)} />
         {status && (
           <span className={`item-status ${status}`}>
             <span className={`dot ${status === "working" ? "busy pulse" : status === "blocked" ? "err" : "ok"}`} />

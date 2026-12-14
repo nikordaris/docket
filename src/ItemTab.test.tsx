@@ -161,4 +161,19 @@ describe("ItemTab", () => {
     tab(flow(), "artifact");
     expect(screen.getByText("source doc: the PR")).toBeTruthy();
   });
+
+  it("shows the selected PR, and lists the others to pick from", () => {
+    const prs = [
+      { number: 1, branch: "s1", base: "main", author: "me", role: "author", state: "open", review: "pending", checks: "" },
+      { number: 2, branch: "s2", base: "s1", author: "me", role: "author", state: "open", review: "pending", checks: "" },
+    ];
+    const onPr = vi.fn();
+    render(<ItemTab item={{ ...item, payload: { prs } }} flow={flow()} doc={null} step="item" onStep={() => {}} states={[]} onChat={() => {}} onSelect={() => {}} pr={2} onPr={onPr} />);
+    const current = screen.getByRole("button", { name: /#2/ });
+    expect(current.textContent).toContain("2 PRs");
+    fireEvent.click(current);
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    expect(onPr).toHaveBeenCalledWith(1);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
 });

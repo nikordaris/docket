@@ -141,4 +141,24 @@ describe("Queue status", () => {
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "todo" } });
     expect(api.setStatus).toHaveBeenCalledWith("t", "todo");
   });
+
+  it("shows an item's PRs as rows, stacks indented; picking one opens the item on it", () => {
+    const prs = [
+      { number: 1, branch: "s1", base: "main", author: "me", role: "author", state: "open", review: "approved", checks: "passing" },
+      { number: 2, branch: "s2", base: "s1", author: "me", role: "author", state: "draft", review: "pending", checks: "failing" },
+      { number: 9, branch: "x", base: "main", author: "lee", role: "reviewer", state: "merged", review: "pending", checks: "" },
+    ];
+    const onPr = vi.fn();
+    const { onSelect } = show({ items: [item("a", "prs", "web", { tags: { pr: "2" }, payload: { prs } }), item("b", "prs", "web", { payload: { prs: [prs[2]] } })], onPr, prSel: {} });
+    const rows = within(screen.getByRole("listbox", { name: "Pull requests" })).getAllByRole("option");
+    expect(rows.map((r) => r.textContent)).toEqual(["#1s1youapproved", "└#2s2youdraft", "#9x@leemerged"]);
+    // The source's starting PR until you pick one.
+    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    expect(rows[1].style.paddingLeft).not.toBe(rows[0].style.paddingLeft);
+    fireEvent.click(rows[2]);
+    expect(onPr).toHaveBeenCalledWith("a", 9);
+    expect(onSelect).toHaveBeenCalledWith("a");
+    // An item with one PR shows its chip in its row instead.
+    expect(screen.getAllByText("merged")).toHaveLength(2);
+  });
 });

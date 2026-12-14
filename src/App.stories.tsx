@@ -163,6 +163,18 @@ export const ItemFlowRead: Story = {
   },
 };
 
+/** An issue with a stack of three PRs and someone else's PR: rows in the side panel, and the item
+ * tab's switcher open on them. */
+export const ItemPrStack: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Search results flicker when typing fast"));
+    await userEvent.click(await c.findByRole("button", { name: /#401/ }));
+    await c.findByRole("listbox", { name: "Show pull request" });
+  },
+};
+
 /** Planning: the plan draft with Edit and Implement, and a thread on it. */
 export const ItemFlowPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.steps": JSON.stringify({ [RATE_LIMIT]: "plan" }) } }),

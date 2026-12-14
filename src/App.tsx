@@ -133,6 +133,9 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The step each item's tab is on (kept across restarts). */
   const [steps, setSteps] = useState<Record<string, Step>>(() => loadJson("docket.steps", {}));
+  /** The PR picked for each item with several (kept across restarts). */
+  const [prSel, setPrSel] = useState<Record<string, number>>(() => loadJson("docket.prs", {}));
+  const pickPr = (slug: string, pr: number) => setPrSel((all) => ({ ...all, [slug]: pr }));
   /** The item's planning and build sessions in the chat panel. */
   const [chats, setChats] = useState<Record<Mode, Chat>>(NO_CHATS);
   const setChat = (mode: Mode, c: Chat) => setChats((all) => ({ ...all, [mode]: c }));
@@ -178,6 +181,7 @@ export default function App() {
   useEffect(() => localStorage.setItem("docket.docketTabs", JSON.stringify(docketTabs)), [docketTabs]);
   useEffect(() => localStorage.setItem("docket.active", JSON.stringify(activeBy)), [activeBy]);
   useEffect(() => localStorage.setItem("docket.steps", JSON.stringify(steps)), [steps]);
+  useEffect(() => localStorage.setItem("docket.prs", JSON.stringify(prSel)), [prSel]);
   const nav = currentNav(hist);
   const inItem = nav.ctx.startsWith("item:");
   /** The tabs of the docket context shown, and what the main panel shows. Sources, Settings and
@@ -578,7 +582,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
+        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} prSel={prSel} onPr={pickPr} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active
@@ -641,6 +645,8 @@ export default function App() {
                       states={agentStates}
                       onChat={() => !chatOpen && toggleChat()}
                       onSelect={onSelect}
+                      pr={prSel[item.slug]}
+                      onPr={(n) => pickPr(item.slug, n)}
                     />
                   ),
                 },

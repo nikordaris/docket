@@ -118,6 +118,22 @@ function pr(
   };
 }
 
+/** One entry of an item's `payload.prs`, as the GitHub plugin lists it. */
+const prInfo = (repo: string, number: number, branch: string, o: Record<string, unknown> = {}) => ({
+  number,
+  title: `PR ${number}`,
+  url: `https://github.com/${repo}/pull/${number}`,
+  branch,
+  base: "main",
+  author: "nikordaris",
+  role: "author",
+  state: "open",
+  review: "pending",
+  checks: "passing",
+  updatedAt: ago(30),
+  ...o,
+});
+
 /** The default demo: two dockets with items in every status, sources and workspaces in every state. */
 export function defaultState(): State {
   const web = "web-app";
@@ -128,10 +144,30 @@ export function defaultState(): State {
       minutes: 12,
       session: "dk-3f9a1c2b7d10",
       userTags: { priority: "high" },
+      payload: { prs: [prInfo("acme/web-app", 412, "keep-cart", { title: "Checkout: keep the cart when the session expires" })] },
     }),
-    pr(web, "acme/web-app", 409, "Dark mode for the settings pages", { minutes: 95, author: "jules" }),
+    pr(web, "acme/web-app", 409, "Dark mode for the settings pages", {
+      minutes: 95,
+      author: "jules",
+      payload: { prs: [prInfo("acme/web-app", 409, "dark-settings", { author: "jules", role: "reviewer", review: "approved", checks: "pending" })] },
+    }),
     pr(web, "acme/web-app", 405, "Bump vite from 8.0.14 to 8.0.16", { minutes: 300, author: "dependabot" }),
-    pr(web, "acme/web-app", 398, "Search results flicker when typing fast", { kind: "issue", status: "todo", minutes: 1440, author: "maria" }),
+    // An issue with a stack of three PRs (yours) and someone else's take on it.
+    pr(web, "acme/web-app", 398, "Search results flicker when typing fast", {
+      kind: "issue",
+      status: "todo",
+      minutes: 1440,
+      author: "maria",
+      tags: { author: "maria", kind: "issue", issue: "398", pr: "401", role: "author", repo: "acme/web-app", url: "https://github.com/acme/web-app/issues/398" },
+      payload: {
+        prs: [
+          prInfo("acme/web-app", 401, "search/debounce", { title: "Search: debounce the input", review: "approved" }),
+          prInfo("acme/web-app", 402, "search/cancel", { base: "search/debounce", title: "Search: cancel stale requests", checks: "failing" }),
+          prInfo("acme/web-app", 403, "search/skeleton", { base: "search/cancel", title: "Search: keep results while loading", state: "draft", checks: "pending" }),
+          prInfo("acme/web-app", 396, "fix-flicker", { title: "Fix search flicker", author: "lee", role: "reviewer", review: "changes_requested", checks: "passing", updatedAt: ago(2000) }),
+        ],
+      },
+    }),
     pr(web, "acme/web-app", 377, "README: local setup is out of date", { kind: "issue", status: "todo", minutes: 2880 }),
     pr(web, "acme/web-app", 361, "Add an e2e test for password reset", { status: "done", minutes: 4320, sourceState: "closed" }),
     pr(api, "acme/api", 88, "Rate-limit the public search endpoint", { status: "in_progress", minutes: 40, author: "sam" }),
