@@ -611,13 +611,13 @@ pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<b
     .map_err(err)?
 }
 
-/// Open PR, on the Build step: ask the build session to open the item's pull request, and open it.
+/// Publish, on the Build step: ask the build session to publish the work (its `on-publish-requested` skill), and open it.
 #[tauri::command]
-pub async fn request_pr(state: State<'_, AppState>, slug: String) -> Result<(), String> {
+pub async fn publish(state: State<'_, AppState>, slug: String) -> Result<(), String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        flow::request_pr(&s.store, &slug)?;
+        flow::publish(&s.store, &slug)?;
         session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Build).map_err(err)?;
         Ok(())
     })

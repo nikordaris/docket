@@ -274,8 +274,8 @@ export const ItemFlowArtifact: Story = {
   },
 };
 
-/** An issue built here with no pull request yet: Open PR has the build session open one, which takes it to Review. */
-export const ItemFlowOpenPr: Story = {
+/** An issue built here with no pull request yet: Publish has the build session open one, which takes it to Review. */
+export const ItemFlowPublish: Story = {
   parameters: demo({
     storage: WEB,
     state: (s) => {
@@ -295,7 +295,7 @@ export const ItemFlowOpenPr: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("README: local setup is out of date"));
     await userEvent.click(await c.findByRole("button", { name: /^Build/ }));
-    await userEvent.click(await c.findByRole("button", { name: "Open PR" }));
+    await userEvent.click(await c.findByRole("button", { name: "Publish" }));
     // The fake build session opens #420, and Review opens.
     await waitFor(() => expect(c.getByRole("button", { name: /^Review/ })).toBeEnabled(), { timeout: 3000 });
   },

@@ -105,8 +105,8 @@ export const handlers = {
     mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
   prDocs: ({ slug, pr }, s) => structuredClone(s.prDocs[`${slug}:${pr}`] ?? { description: null, diff: null, review: null }),
-  requestPr: ({ slug }, s) => {
-    if (flowOf(s, slug).stage !== "build") throw new Error("Open PR is for an item that's being built: press Implement first");
+  publish: ({ slug }, s) => {
+    if (flowOf(s, slug).stage !== "build") throw new Error("Publish is for an item that's being built: press Implement first");
     startSession(s, slug, "build");
     // The fake build session opens the pull request (Closes the issue), and the item picks it up.
     setTimeout(() => {

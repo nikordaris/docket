@@ -278,7 +278,8 @@ tr.reviewing td { background: var(--sel); }
 .item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .item-status.blocked { color: var(--err); }
-.item-chat { margin-left: auto; }
+.item-sync, .item-chat { margin-left: auto; }
+.item-sync + .item-chat { margin-left: 0; }
 .stepper { display: flex; align-items: center; gap: 0; padding: 4px 16px 8px; border-bottom: 1px solid var(--line); }
 .step-wrap { display: inline-flex; align-items: center; }
 .step-line { width: 24px; height: 1px; background: var(--line); margin: 0 4px; }
@@ -395,7 +396,6 @@ table.diff .sign { display: inline-block; width: 1.2em; color: var(--muted); use
 table.diff tr.add td { background: color-mix(in srgb, #2e9e5b 12%, transparent); }
 table.diff tr.del td { background: color-mix(in srgb, var(--err) 12%, transparent); }
 table.diff tr.hunk td { color: var(--muted); background: color-mix(in srgb, var(--accent) 8%, transparent); padding: 2px 8px; }
-.subtab-action { margin-left: auto; font-size: 12px; }
 .done-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; font-size: 12px; background: color-mix(in srgb, #2e9e5b 10%, var(--panel)); border-bottom: 1px solid var(--line); }
 .done-banner button { flex: none; }
 table.diff td.code { position: relative; padding-left: 26px; }

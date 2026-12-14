@@ -975,12 +975,13 @@ pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
     Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
 }
 
-/// Open PR, on the Build step: ask the build session to open the item's pull request, with the line
-/// that files it under the item (`Closes <repo>#<issue>` for a GitHub issue), so the next sync takes
-/// the item to Review. Only while building.
-pub fn request_pr(store: &Store, slug: &str) -> Result<(), String> {
+/// Publish, on the Build step: ask the build session to publish the work, as the docket's
+/// `on-publish-requested` skill says (by default: push, and open the pull request or update the one
+/// already open, with the line that files it under the item, `Closes <repo>#<issue>` for a GitHub
+/// issue). The item's pull request takes it to Review. Only while building.
+pub fn publish(store: &Store, slug: &str) -> Result<(), String> {
     if read(store, slug).stage != Stage::Build {
-        return Err("Open PR is for an item that's being built: press Implement first".into());
+        return Err("Publish is for an item that's being built: press Implement first".into());
     }
     let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
     let closes = match (item.tags.get("repo"), item.tags.get("issue")) {
@@ -991,10 +992,12 @@ pub fn request_pr(store: &Store, slug: &str) -> Result<(), String> {
         "item": { "id": item.id, "title": item.title, "url": item.tags.get("url"), "tags": item.tags },
         "closes": closes,
         "artifact": doc_dir(store, slug).join(ARTIFACT),
+        "worktrees": item.docket.as_ref().map(|d| d.dirs.clone()).unwrap_or_default(),
+        "prs": item.payload.get("prs").cloned().unwrap_or(serde_json::json!([])),
     });
-    match crate::events::emit(store, slug, Mode::Build, crate::events::PR_REQUESTED, data)? {
+    match crate::events::emit(store, slug, Mode::Build, crate::events::PUBLISH_REQUESTED, data)? {
         Some(_) => Ok(()),
-        None => Err(format!("there's no `{}` skill in this docket", crate::events::skill_name(crate::events::PR_REQUESTED))),
+        None => Err(format!("there's no `{}` skill in this docket", crate::events::skill_name(crate::events::PUBLISH_REQUESTED))),
     }
 }
 
@@ -1367,9 +1370,9 @@ mod tests {
     }
 
     #[test]
-    fn open_pr_asks_the_build_session_to_open_one_that_closes_the_issue() {
+    fn publish_asks_the_build_session_with_the_line_that_closes_the_issue() {
         let (_t, store) = setup();
-        assert!(request_pr(&store, SLUG).unwrap_err().contains("Implement"), "not before building");
+        assert!(publish(&store, SLUG).unwrap_err().contains("Implement"), "not before building");
         let mut i = store.read_item(SLUG).unwrap().unwrap();
         i.tags.insert("repo".into(), "acme/api".into());
         i.tags.insert("issue".into(), "12".into());
@@ -1378,11 +1381,12 @@ mod tests {
         write(&store, PLAN, "# Plan\n");
         implement(&store, SLUG, true).unwrap().unwrap();
         while claim(&store, SLUG, Mode::Build).is_some() {}
-        request_pr(&store, SLUG).unwrap();
+        publish(&store, SLUG).unwrap();
         let e = claim(&store, SLUG, Mode::Build).unwrap().event.unwrap();
-        assert_eq!((e.kind.as_str(), e.skill.as_str()), (crate::events::PR_REQUESTED, "on-pr-requested"));
+        assert_eq!((e.kind.as_str(), e.skill.as_str()), (crate::events::PUBLISH_REQUESTED, "on-publish-requested"));
         let ev: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
         assert_eq!(ev["data"]["closes"], "Closes acme/api#12");
+        assert_eq!(ev["data"]["prs"], serde_json::json!([]), "what Docket knows, for the skill's check for an open one");
         assert!(ev["data"]["artifact"].as_str().unwrap().ends_with(ARTIFACT));
     }
 
