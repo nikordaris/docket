@@ -299,3 +299,30 @@ tr.reviewing td { background: var(--sel); }
 .doc-tools { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 6px 16px 0; min-height: 28px; }
 .doc-tools .muted { margin-right: auto; }
 .doc-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }
+
+/* Comment threads beside the plan and the Artifact */
+.doc-pane.with-threads { flex-direction: row; }
+.doc-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+mark.anchor { background: color-mix(in srgb, var(--warn) 22%, transparent); color: inherit; border-radius: 2px; cursor: pointer; }
+mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent); }
+.threads { width: 300px; flex-shrink: 0; border-left: 1px solid var(--line); overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.threads-empty { font-size: 12px; padding: 4px; }
+.submit-bar { position: sticky; top: -8px; z-index: 1; display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 8px; background: var(--sel); border: 1px solid var(--accent); border-radius: 6px; font-size: 12px; }
+.thread { border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.thread.active { border-color: var(--accent); }
+.thread.question { border-left: 3px solid var(--warn); }
+.thread.resolved { padding: 4px 8px; opacity: 0.75; }
+.thread blockquote, .composer blockquote { margin: 0; padding-left: 8px; border-left: 2px solid var(--line); color: var(--muted); max-height: 4.5em; overflow: hidden; }
+.thread-quote { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.thread .pick { background: color-mix(in srgb, var(--warn) 10%, transparent); padding: 4px 6px; border-radius: 4px; }
+.msg { display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
+.msg .who { font-weight: 600; }
+.msg.claude .who { color: var(--accent); }
+.msg .body { white-space: pre-wrap; flex-basis: 100%; }
+.msg.queued { border: 1px dashed var(--line); border-radius: 4px; padding: 4px; background: var(--bg); }
+.msg .draft-tag { font-size: 10px; color: var(--muted); margin-left: auto; }
+.thread-actions, .composer-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.composer-actions .muted { margin-right: auto; }
+.composer { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px; background: var(--panel); }
+.composer textarea { min-height: 60px; resize: vertical; font: inherit; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+.awaiting { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdown } from "./lib/markdown";
 import { selectionIn, type Selection } from "./lib/selection";
-import { api, type FlowDoc } from "./lib/api";
+import { api, type FlowDoc, type Thread } from "./lib/api";
+import { anchor } from "./lib/anchors";
+import { Threads, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
 import type { FileTab } from "./lib/files";
 
@@ -20,6 +22,13 @@ export function DocPane(props: {
   empty: string;
   /** Says why it can't be edited (e.g. locked). */
   note?: string;
+  /** This doc's threads. */
+  threads: Thread[];
+  /** New comments allowed (not on the locked plan). */
+  canComment: boolean;
+  /** Your unsent messages on any doc. */
+  queued: number;
+  /** A selection, when you can't comment: it goes to the chat instead. */
   onSelect: (s: Selection) => void;
 }) {
   const { slug, doc, text } = props;
@@ -27,6 +36,22 @@ export function DocPane(props: {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const html = useMemo(() => renderMarkdown(text ?? ""), [text]);
+  const [compose, setCompose] = useState<Draft | null>(null);
+  const [active, setActive] = useState<string | null>(null);
+  const [missing, setMissing] = useState<Set<string>>(new Set());
+
+  // Mark each thread's passage after every render of the doc (React leaves the marks alone until the
+  // HTML changes). Threads whose text is gone are listed as "text changed".
+  // Resolved threads aren't marked, unless you're looking at one (expanded or reopened).
+  const shownThreads = props.threads.filter((t) => !t.resolved || t.id === active);
+  const anchorKey = JSON.stringify(shownThreads.map((t) => [t.id, t.quote, t.heading]));
+  useLayoutEffect(() => {
+    if (!body.current) return;
+    const gone = anchor(body.current, shownThreads);
+    for (const m of Array.from(body.current.querySelectorAll("mark.anchor"))) m.classList.toggle("active", (m as HTMLElement).dataset.thread === active);
+    setMissing((was) => ([...was].sort().join() === [...gone].sort().join() ? was : gone));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, anchorKey, active, draft === null]);
 
   // Seen when shown, and again when you leave (whatever arrived while you read it).
   useEffect(() => {
@@ -52,8 +77,10 @@ export function DocPane(props: {
   const tab: FileTab | null =
     draft === null ? null : { path: doc, label: doc, content: draft, saved: text ?? "", readOnly: false, diskChanged: null, problem: null };
 
+  const docThreads = props.threads.filter((t) => t.doc === doc);
   return (
-    <div className="doc-pane">
+    <div className="doc-pane with-threads">
+      <div className="doc-main">
       <div className="doc-tools">
         {props.note && <span className="muted">{props.note}</span>}
         {error && <span className="error">{error}</span>}
@@ -81,6 +108,8 @@ export function DocPane(props: {
           ref={body}
           dangerouslySetInnerHTML={{ __html: html }}
           onClick={(e) => {
+            const mark = (e.target as HTMLElement).closest("mark.anchor") as HTMLElement | null;
+            if (mark?.dataset.thread) setActive(mark.dataset.thread);
             const a = (e.target as HTMLElement).closest("a");
             if (a) {
               e.preventDefault();
@@ -90,8 +119,28 @@ export function DocPane(props: {
           }}
           onMouseUp={() => {
             const s = body.current && selectionIn(body.current, doc);
-            if (s) props.onSelect(s);
+            if (!s) return;
+            if (props.canComment) setCompose({ quote: s.text, heading: s.heading ?? null });
+            else props.onSelect(s);
           }}
+        />
+      )}
+      </div>
+      {text !== null && (
+        <Threads
+          slug={slug}
+          doc={doc}
+          threads={docThreads}
+          missing={missing}
+          canComment={props.canComment}
+          queued={props.queued}
+          draft={compose}
+          onDraftDone={() => {
+            setCompose(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+          active={active}
+          onActive={setActive}
         />
       )}
     </div>

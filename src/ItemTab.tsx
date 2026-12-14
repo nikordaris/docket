@@ -4,7 +4,7 @@ import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
-import { docOf, docText, modeOf, openQuestions, openThreads, reached, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
+import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, sourceKind, stateFor, statusText, STEPS, unread } from "./lib/flow";
 
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
@@ -166,6 +166,9 @@ export function ItemTab(props: {
             editable={shown === "plan" && stage === "plan"}
             note={shown === "plan" && stage === "build" ? "Locked: the plan is read-only since Implement." : undefined}
             empty={shown === "plan" ? "Claude is drafting the plan…" : "Claude writes the Artifact as it builds: what was built, and why."}
+            threads={flow.threads}
+            canComment={shown === "plan" ? stage === "plan" : stage === "build"}
+            queued={queued(flow)}
             onSelect={props.onSelect}
           />
         ) : null}

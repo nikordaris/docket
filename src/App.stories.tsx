@@ -180,6 +180,20 @@ export const ItemFlowArtifact: Story = {
   },
 };
 
+/** Threads beside the Artifact in every state; replying to Claude's question queues it until Submit. */
+export const ItemFlowThreads: Story = {
+  parameters: demo({ storage: { ...WEB, "docket.steps": JSON.stringify({ [CHECKOUT]: "artifact" }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    const question = (await c.findByText(/I've gone with 7 days/)).closest(".thread") as HTMLElement;
+    await userEvent.click(within(question).getByRole("button", { name: "Reply" }));
+    await userEvent.type(within(question).getByPlaceholderText("Reply…"), "14 days: people come back after a fortnight.");
+    await userEvent.click(within(question).getByRole("button", { name: "Add" }));
+    await c.findByRole("button", { name: "Submit (2)" });
+  },
+};
+
 /** Herdr isn't installed: a banner says sessions can't start and links to Settings. */
 export const SetupNeeded: Story = {
   parameters: demo({

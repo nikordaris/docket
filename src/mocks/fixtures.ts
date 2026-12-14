@@ -161,7 +161,7 @@ export function defaultState(): State {
       plan: CHECKOUT_PLAN,
       artifact: CHECKOUT_ARTIFACT,
       docs: { "plan.md": { seen: CHECKOUT_PLAN, authors: [] }, "artifact.md": { seen: CHECKOUT_ARTIFACT_SEEN, authors: [] } },
-      threads: [CHECKOUT_QUESTION],
+      threads: CHECKOUT_THREADS,
     },
     [planning.slug]: {
       stage: "plan",
@@ -269,6 +269,62 @@ const CHECKOUT_QUESTION: Thread = {
     { id: "m1", author: "claude", body: "How long should a saved cart live? I've gone with 7 days and kept building.", at: NOW / 1000 - 5 * 60, state: "delivered" },
   ],
 };
+
+// Threads in every state: Claude's question, your unsent comment, an answered one you accepted, one
+// whose passage was rewritten, and a plan thread left open at the lock (read-only now).
+const CHECKOUT_THREADS: Thread[] = [
+  CHECKOUT_QUESTION,
+  {
+    id: "t2",
+    doc: "artifact.md",
+    quote: "merges with any items added while signed out",
+    heading: "Changed from the plan",
+    by: "you",
+    kind: "comment",
+    resolved: false,
+    readonly: false,
+    messages: [{ id: "m2", author: "you", body: "What happens to duplicates? Add the quantities?", at: NOW / 1000 - 60, state: "queued" }],
+  },
+  {
+    id: "t3",
+    doc: "artifact.md",
+    quote: "Page load runs before the user id is known.",
+    heading: "Decisions",
+    by: "you",
+    kind: "comment",
+    resolved: true,
+    readonly: false,
+    messages: [
+      { id: "m3", author: "you", body: "Is that true on the mobile web build too?", at: NOW / 1000 - 30 * 60, state: "delivered" },
+      { id: "m4", author: "claude", body: "Yes: both builds sign in through the same callback.", at: NOW / 1000 - 29 * 60, state: "delivered" },
+    ],
+  },
+  {
+    id: "t4",
+    doc: "artifact.md",
+    quote: "The cart is saved on every keystroke.",
+    heading: "What was built",
+    by: "you",
+    kind: "comment",
+    resolved: false,
+    readonly: false,
+    messages: [
+      { id: "m5", author: "you", body: "Every keystroke seems like a lot.", at: NOW / 1000 - 25 * 60, state: "delivered" },
+      { id: "m6", author: "claude", body: "Agreed: it now saves on every change to the cart instead. I've rewritten that line.", at: NOW / 1000 - 24 * 60, state: "delivered" },
+    ],
+  },
+  {
+    id: "t5",
+    doc: "plan.md",
+    quote: "No server change is needed, and the cart is small.",
+    heading: "Decisions",
+    by: "you",
+    kind: "comment",
+    resolved: false,
+    readonly: true,
+    messages: [{ id: "m7", author: "you", body: "Do we hit the localStorage quota with big carts?", at: NOW / 1000 - 50 * 60, state: "delivered" }],
+  },
+];
 
 const RATE_LIMIT_PLAN = `# Plan: rate-limit the public search endpoint
 
