@@ -44,8 +44,10 @@ You have no web access. A separate planning session wrote the plan; you don't sh
   conclusions, never progress or step-by-step status. It changes only together with the code, and has a
   "Changed from the plan" section.
 - Pick up where the plan's "Existing work" section says. To continue a pull request, check out its
-  branch in the worktree first (`gh pr checkout <number>`) and commit there; pushing asks the user. If
-  the worktree is already on that branch, carry on.
+  branch in the worktree first (`gh pr checkout <number>`) and commit there. If the worktree is already on
+  that branch, carry on.
+- Push only with a plain `git push …` as a Bash command of its own (`cd` in an earlier command): only that
+  runs with the user's git credentials, and it asks them first.
 - Decide by default, and record each choice and why in the Artifact.
 - Ask only about real product or design preferences: a thread on the Artifact with the docket
   `add_comment` tool, kind="question", and `pick`: what you would choose and why. Then keep building

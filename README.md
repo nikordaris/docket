@@ -308,7 +308,7 @@ dialog, the item header says so with **Open chat**, and another step's waiting s
 Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in
 the item's `settings.json` (`hooks.rs`). Shell commands run without prompting inside it, and there is no way out of it
 (`failIfUnavailable`, no unsandboxed retries), except `git push` from the build session: it runs outside the sandbox
-(`excludedCommands`) so it can use your SSH keys and credential helpers, and asks you first every time. They can reach only GitHub and the npm, PyPI, crates.io and Go
+(`excludedCommands`) so it can use your SSH keys and credential helpers, and asks you first every time. Only a plain `git push …` on its own leaves the sandbox; a hook (`push_guard.py`) turns back pushes chained to other commands, and tells Claude to run them alone. They can reach only GitHub and the npm, PyPI, crates.io and Go
 registries; other hosts are refused without asking. `GITHUB_TOKEN` and `GH_TOKEN` are hidden from them (`gh`'s own
 login still works), and `~/.ssh` and `~/.aws` are blocked. They can write to the item's folder and worktrees, and to
 the clone's shared `.git` so commits work, but not to its hooks or config, and to the package managers' download

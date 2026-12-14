@@ -14,6 +14,7 @@ const SELECTION_HOOK: &str = include_str!("../hooks/selection_hook.py");
 const SESSION_START: &str = include_str!("../hooks/session_start.py");
 const COMMENTS_HOOK: &str = include_str!("../hooks/comments_hook.py");
 const DOC_GUARD: &str = include_str!("../hooks/doc_guard.py");
+const PUSH_GUARD: &str = include_str!("../hooks/push_guard.py");
 
 /// Hosts an item session's shell commands may reach: GitHub and the package registries. Anything
 /// else is refused without asking (`strictAllowlist`). WebSearch and WebFetch are not covered;
@@ -85,6 +86,7 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
     write_atomic(&bin.join("comments_hook.py"), COMMENTS_HOOK.as_bytes())?;
     write_atomic(&bin.join("doc_guard.py"), DOC_GUARD.as_bytes())?;
+    write_atomic(&bin.join("push_guard.py"), PUSH_GUARD.as_bytes())?;
     Ok(bin)
 }
 
@@ -233,7 +235,11 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
             "PostToolUse": hook("comments_hook.py"),
             "Stop": hook("comments_hook.py"),
-            "PreToolUse": json!([{ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [cmd("doc_guard.py")] }]),
+            "PreToolUse": json!([
+                { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [cmd("doc_guard.py")] },
+                // Only a plain `git push` leaves the sandbox (see `UNSANDBOXED`).
+                { "matcher": "Bash", "hooks": [cmd("push_guard.py")] },
+            ]),
         },
         "permissions": {
             "defaultMode": "acceptEdits",
@@ -329,6 +335,31 @@ mod tests {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_push_runs_on_its_own_or_not_at_all() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path().join("dk"));
+        store.init().unwrap();
+        let tools = Tools::current();
+        let p = write_settings(&store, &tools, "s-abc", &store.item_dir("s-abc"), &[], Mode::Build).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][1]["matcher"], "Bash");
+        let cmd = v["hooks"]["PreToolUse"][1]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let run = |c: &str| run_hook_with(&cmd, &json!({ "tool_name": "Bash", "tool_input": { "command": c } }).to_string());
+        for ok in ["git push -u origin issue-1", "git push", "git status && git log", "echo pushed"] {
+            assert_eq!(run(ok), "", "{ok}");
+        }
+        for no in [
+            "git fetch -q origin main && git push -u origin b",
+            "cd /w && git push",
+            "git -c credential.helper='!gh auth git-credential' push https://github.com/o/r.git b",
+            "git push origin b 2>&1 | tail -3",
+            "git -C /w push",
+        ] {
+            assert!(run(no).contains("\"deny\""), "{no}");
+        }
     }
 
     /// The command of the `n`th hook for `event` in settings `v`.
