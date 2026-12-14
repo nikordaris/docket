@@ -327,15 +327,45 @@ pub fn view(store: &Store, slug: &str) -> FlowView {
     }
 }
 
-/// Build plan: from Read to Plan. Pressing it again later changes nothing.
+/// Build plan: from Read to Plan, with the planning session's first prompt waiting in its outbox.
+/// Pressing it again later changes nothing.
 pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     let _g = lock();
     let mut f = read(store, slug);
     if f.stage == Stage::Read {
         f.stage = Stage::Plan;
         write_flow(store, slug, &f)?;
+        enqueue_prompt(store, slug, Mode::Plan, plan_prompt(store, slug))?;
     }
     Ok(f.stage)
+}
+
+/// What Build plan asks the planning session to do.
+pub fn plan_prompt(store: &Store, slug: &str) -> String {
+    let dir = doc_dir(store, slug);
+    let item = store.read_item(slug).ok().flatten();
+    let what = item.as_ref().map(|i| format!("\"{}\" ({}, {})", i.title, i.source, i.id)).unwrap_or_else(|| slug.to_string());
+    format!(
+        "The user pressed Build plan for the Docket item {what}. Read the item in {doc} (the issue or PR as the \
+         source has it), study the code it touches, research what you need, and write the plan in {plan}: what to \
+         build and the decisions behind it, as conclusions. Name the relevant files and include the doc snippets and \
+         links the build depends on; the build session won't have your context. Change no code.",
+        doc = store.item_dir(slug).join("doc.md").display(),
+        plan = dir.join(PLAN).display(),
+    )
+}
+
+/// What Implement asks the build session to do.
+pub fn build_prompt(store: &Store, slug: &str) -> String {
+    let dir = doc_dir(store, slug);
+    format!(
+        "The user pressed Implement. The plan in {plan} is locked; build it. Keep {artifact} as an account of what \
+         was built and why, with a \"Changed from the plan\" section, updating it as you make decisions. Decide by \
+         default and record why there; ask only about real product or design preferences, as a question thread on \
+         the Artifact, and keep building what doesn't depend on the answer.",
+        plan = dir.join(PLAN).display(),
+        artifact = dir.join(ARTIFACT).display(),
+    )
 }
 
 /// Why Implement wants a confirmation first.
@@ -382,6 +412,7 @@ pub fn implement(store: &Store, slug: &str, force: bool) -> Result<Result<(), Un
     f.stage = Stage::Build;
     f.plan_locked_at = Some(now());
     write_flow(store, slug, &f)?;
+    enqueue_prompt(store, slug, Mode::Build, build_prompt(store, slug))?;
     let plan = doc_dir(store, slug).join(PLAN);
     let _ = set_readonly(&plan);
     Ok(Ok(()))
@@ -859,6 +890,9 @@ mod tests {
         let t = add_comment(&store, SLUG, comment(PLAN, "use middleware instead"), Author::You).unwrap();
         assert_eq!(t.messages[0].state, MsgState::Queued);
         reply(&store, SLUG, &t.id, "and log it", Author::You).unwrap();
+        // Only Build plan's opening prompt is waiting; comments wait for Submit.
+        let opening = claim(&store, SLUG, Mode::Plan).unwrap();
+        assert!(opening.prompt.unwrap().contains("Build plan") && opening.threads.is_empty());
         assert!(!has_outbox(&store, SLUG, Mode::Plan), "nothing sent before Submit");
 
         assert_eq!(submit(&store, SLUG).unwrap(), 2);
@@ -910,6 +944,22 @@ mod tests {
         let t = add_comment(&store, SLUG, comment(PLAN, "keep"), Author::You).unwrap();
         submit(&store, SLUG).unwrap();
         assert!(discard(&store, SLUG, &t.messages[0].id).unwrap_err().contains("already submitted"));
+    }
+
+    #[test]
+    fn each_button_queues_its_sessions_first_prompt_once() {
+        let (_t, store) = setup();
+        start_plan(&store, SLUG).unwrap();
+        start_plan(&store, SLUG).unwrap();
+        let p = claim(&store, SLUG, Mode::Plan).unwrap().prompt.unwrap();
+        assert!(p.contains("doc.md") && p.contains("plan.md") && p.contains("Change no code"), "{p}");
+        assert!(claim(&store, SLUG, Mode::Plan).is_none(), "once");
+        write(&store, PLAN, "# Plan\n");
+        implement(&store, SLUG, false).unwrap().unwrap();
+        implement(&store, SLUG, false).unwrap().unwrap();
+        let b = claim(&store, SLUG, Mode::Build).unwrap().prompt.unwrap();
+        assert!(b.contains("locked") && b.contains("artifact.md") && b.contains("Changed from the plan"), "{b}");
+        assert!(claim(&store, SLUG, Mode::Build).is_none(), "once");
     }
 
     #[test]

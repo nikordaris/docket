@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 const SELECTION_HOOK: &str = include_str!("../hooks/selection_hook.py");
 const SESSION_START: &str = include_str!("../hooks/session_start.py");
+const COMMENTS_HOOK: &str = include_str!("../hooks/comments_hook.py");
+const DOC_GUARD: &str = include_str!("../hooks/doc_guard.py");
 
 /// Hosts an item session's shell commands may reach: GitHub and the package registries. Anything
 /// else is refused without asking (`strictAllowlist`). WebSearch and WebFetch are not covered;
@@ -75,6 +77,8 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     let bin = store.bin_dir();
     write_atomic(&bin.join("selection_hook.py"), SELECTION_HOOK.as_bytes())?;
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
+    write_atomic(&bin.join("comments_hook.py"), COMMENTS_HOOK.as_bytes())?;
+    write_atomic(&bin.join("doc_guard.py"), DOC_GUARD.as_bytes())?;
     Ok(bin)
 }
 
@@ -169,10 +173,10 @@ pub struct SessionSettings<'a> {
 ///
 /// Both run sandboxed (see [`sandbox_json`]).
 pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
-    let hook = |script: &str| {
-        let cmd = format!("{} {}", hook_command(tools, &s.bin.join(script), s.item), s.mode.as_str());
-        json!([{ "hooks": [{ "type": "command", "command": cmd }] }])
+    let cmd = |script: &str| {
+        json!({ "type": "command", "command": format!("{} {}", hook_command(tools, &s.bin.join(script), s.item), s.mode.as_str()) })
     };
+    let hook = |script: &str| json!([{ "hooks": [cmd(script)] }]);
     let edit_rules = |p: &Path| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p)));
     let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
     let mut allow = crate::mcp::allow_rules();
@@ -199,7 +203,11 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
     json!({
         "hooks": {
             "SessionStart": hook("session_start.py"),
-            "UserPromptSubmit": hook("selection_hook.py"),
+            // The saved highlight, and comments submitted in Docket (see `delivery`).
+            "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
+            "PostToolUse": hook("comments_hook.py"),
+            "Stop": hook("comments_hook.py"),
+            "PreToolUse": json!([{ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [cmd("doc_guard.py")] }]),
         },
         "permissions": {
             "defaultMode": "acceptEdits",
@@ -269,9 +277,28 @@ mod tests {
     use std::process::Command;
 
     fn run_hook(cmd: &str) -> String {
-        let out = Command::new("/bin/sh").args(["-c", cmd]).output().unwrap();
+        run_hook_with(cmd, "")
+    }
+
+    /// Run a hook command with `input` (the hook's JSON) on stdin.
+    fn run_hook_with(cmd: &str, input: &str) -> String {
+        use std::io::Write;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", cmd])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// The command of the `n`th hook for `event` in settings `v`.
+    fn hook_cmd(v: &serde_json::Value, event: &str, n: usize) -> String {
+        v["hooks"][event][0]["hooks"][n]["command"].as_str().unwrap().to_string()
     }
 
     #[test]
@@ -282,7 +309,7 @@ mod tests {
         let tools = Tools::current();
         let settings = write_settings(&store, &tools, "s-abc", &store.item_dir("s-abc"), &[], Mode::Plan).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
-        let cmd = v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let cmd = hook_cmd(&v, "UserPromptSubmit", 0);
 
         std::fs::write(
             store.item_dir("s-abc").join("selection.json"),
@@ -441,6 +468,86 @@ mod tests {
         assert!(out.contains("`set_item_status`") && out.contains("in_progress"), "{out}");
     }
 
+    /// An item in docket `web` with a plan, and the settings of its `mode` session.
+    fn flow_item(t: &tempfile::TempDir, mode: Mode) -> (Store, serde_json::Value) {
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-aaaaaaaaaaaa";
+        let mut i = crate::docket::tests::sample_item(slug);
+        let data = store.docket_item_dir("web", slug);
+        std::fs::create_dir_all(&data).unwrap();
+        i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![] });
+        store.write_item(&i).unwrap();
+        write_context(&store, slug, i.docket.as_ref(), &[]).unwrap();
+        let p = write_settings(&store, &Tools::current(), slug, &data, &[], mode).unwrap();
+        (store, serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn comments_reach_the_session_once_whichever_hook_runs() {
+        use crate::flow::{self, Author, NewComment};
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t, Mode::Plan);
+        let slug = "manual-aaaaaaaaaaaa";
+        flow::start_plan(&store, slug).unwrap();
+        flow::claim(&store, slug, Mode::Plan).unwrap(); // the opening prompt, already typed in
+        flow::settle_delivered(&store, slug).unwrap();
+        let post = hook_cmd(&v, "PostToolUse", 0);
+        assert_eq!(run_hook_with(&post, r#"{"hook_event_name":"PostToolUse"}"#), "", "nothing waiting");
+
+        let th = flow::add_comment(
+            &store,
+            slug,
+            NewComment { doc: "plan.md".into(), quote: "Use middleware".into(), heading: Some("Approach".into()), body: "why?".into(), ..Default::default() },
+            Author::You,
+        )
+        .unwrap();
+        flow::submit(&store, slug).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&post, r#"{"hook_event_name":"PostToolUse"}"#)).unwrap();
+        let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        // Python renders it the way Docket does when it types a batch in itself.
+        let b: flow::Batch = serde_json::from_slice(&std::fs::read(std::fs::read_dir(flow::delivered_dir(&store, slug)).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(ctx, flow::render_batch(&b, &flow::doc_dir(&store, slug)));
+        assert!(ctx.contains(&format!("Thread {}", th.id)) && ctx.contains("User [new]: why?"), "{ctx}");
+        assert_eq!(run_hook_with(&post, r#"{"hook_event_name":"PostToolUse"}"#), "", "delivered once");
+        assert!(flow::settle_delivered(&store, slug).unwrap());
+
+        // Trying to stop with comments waiting sends Claude back to answer them.
+        flow::reply(&store, slug, &th.id, "and log it", Author::You).unwrap();
+        flow::submit(&store, slug).unwrap();
+        let stop = hook_cmd(&v, "Stop", 0);
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&stop, r#"{"hook_event_name":"Stop"}"#)).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(out["reason"].as_str().unwrap().contains("User [new]: and log it"));
+        assert_eq!(run_hook_with(&stop, r#"{"hook_event_name":"Stop","stop_hook_active":true}"#), "", "and then lets it stop");
+
+        // The build session's hook doesn't take the planner's comments.
+        flow::reply(&store, slug, &th.id, "one more", Author::You).unwrap();
+        flow::submit(&store, slug).unwrap();
+        let build_post = post.replace(" plan", " build");
+        assert_eq!(run_hook_with(&build_post, r#"{"hook_event_name":"PostToolUse"}"#), "");
+        let prompt = hook_cmd(&v, "UserPromptSubmit", 1);
+        assert!(run_hook_with(&prompt, r#"{"hook_event_name":"UserPromptSubmit"}"#).contains("one more"));
+    }
+
+    #[test]
+    fn the_plan_locks_for_a_planning_session_that_is_still_running() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t, Mode::Plan);
+        let slug = "manual-aaaaaaaaaaaa";
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
+        let guard = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let data = crate::flow::doc_dir(&store, slug);
+        let edit = |p: &str| json!({ "hook_event_name": "PreToolUse", "cwd": data, "tool_name": "Edit", "tool_input": { "file_path": p } }).to_string();
+        crate::flow::start_plan(&store, slug).unwrap();
+        std::fs::write(data.join("plan.md"), "# Plan\n").unwrap();
+        assert_eq!(run_hook_with(&guard, &edit("plan.md")), "", "editable while planning");
+        crate::flow::implement(&store, slug, true).unwrap().unwrap();
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&guard, &edit(&data.join("plan.md").display().to_string()))).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(run_hook_with(&guard, &edit("notes/a.md")), "", "other files are fine");
+    }
+
     #[test]
     fn session_start_gives_each_session_its_job() {
         let t = tempfile::tempdir().unwrap();
@@ -462,6 +569,9 @@ mod tests {
         let build = run_hook(&cmd(Mode::Build));
         assert!(build.contains("build session") && build.contains("artifact.md"), "{build}");
         assert!(build.contains("Changed from the plan") && build.contains("kind=\"question\""), "{build}");
+        for out in [&plan, &build] {
+            assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
+        }
 
         // Once the plan is locked, the planning session is told so.
         std::fs::write(item.join("flow.json"), r#"{"stage":"build"}"#).unwrap();
