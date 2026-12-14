@@ -82,14 +82,13 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     Ok(bin)
 }
 
+/// The command for a hook script. A missing script (a session from another Docket, or from before
+/// a reinstall) fails the hook without blocking: Python exits 2 when it can't open a script, which
+/// Claude Code reads as "block", and the session would refuse every prompt.
 pub fn hook_command(tools: &Tools, script: &Path, item: &Path) -> String {
     let py = tools.which("python3").unwrap_or_else(|| "python3".into());
-    format!(
-        "{} {} {}",
-        sh_quote(&py.to_string_lossy()),
-        sh_quote(&script.to_string_lossy()),
-        sh_quote(&item.to_string_lossy())
-    )
+    let script = sh_quote(&script.to_string_lossy());
+    format!("test -f {script} && {} {script} {}", sh_quote(&py.to_string_lossy()), sh_quote(&item.to_string_lossy()))
 }
 
 /// The shared `.git` folder of a linked worktree: its `.git` file names the worktree's own git dir,
@@ -294,6 +293,13 @@ mod tests {
 
     fn run_hook(cmd: &str) -> String {
         run_hook_with(cmd, "")
+    }
+
+    #[test]
+    fn a_missing_hook_script_never_blocks_the_session() {
+        let cmd = format!("{} plan", hook_command(&Tools::current(), Path::new("/nowhere/selection_hook.py"), Path::new("/i")));
+        let code = Command::new("/bin/sh").args(["-c", &cmd]).status().unwrap().code();
+        assert_eq!(code, Some(1), "exit 2 would block every prompt");
     }
 
     /// Run a hook command with `input` (the hook's JSON) on stdin.

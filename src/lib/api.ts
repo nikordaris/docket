@@ -303,6 +303,7 @@ export const api = {
   discardComment: (slug: string, message: string) => invoke<void>("discard_comment", { slug, message }),
   /** Send every queued comment and reply. Resolves to how many went. */
   submitComments: (slug: string) => invoke<number>("submit_comments", { slug }),
+  restartSession: (slug: string, mode: Mode) => invoke<void>("restart_session", { slug, mode }),
   submitReview: (slug: string, pr: string, action: ReviewAction, body: string | null) =>
     invoke<number>("submit_review", { slug, pr, action, body }),
   /** What each Claude session is doing; changes come as `agent-status` events. */

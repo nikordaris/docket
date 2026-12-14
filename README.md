@@ -34,11 +34,12 @@ npm run tauri build      # src-tauri/target/release/bundle/macos/Docket.app
 ```
 
 `npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in a separate
-Herdr session (`docket-dev`; attach with `herdr --session docket-dev`), so it never touches the installed app's
-`~/.docket` or its agents. Delete `.docket-dev/` to start fresh. It also puts Homebrew's rustup on PATH for you.
+Herdr session (`docket-dev-<8 hex>`, one per checkout, from a hash of its `.docket-dev` path; `herdr session list`
+shows it), so it never touches the installed app's `~/.docket` or agents, or another checkout's. Delete
+`.docket-dev/` to start fresh. It also puts Homebrew's rustup on PATH for you.
 
 Under the hood: `DOCKET_HOME=/some/dir` picks the store (default `~/.docket`) and `DOCKET_HERDR_SESSION=name` picks
-the Herdr session (default: Herdr's default session). `npm run tauri dev` runs without either, i.e. against your real data.
+the Herdr session (default: Herdr's default session; with `DOCKET_HOME` set too, `name-<hash of DOCKET_HOME>`). `npm run tauri dev` runs without either, i.e. against your real data.
 
 ## Layout
 
@@ -273,6 +274,11 @@ a batch by renaming it into `delivered/` first, so each comment arrives once; Do
 and Implement send their opening prompts the same way. A background poll of `herdr agent list` (every 1.5s) drives
 this and sends the UI each session's state (`agent-status`). `doc_guard.py` (PreToolUse) keeps the locked plan
 read-only for a planning session that was already running when you pressed Implement.
+
+If a session gets stuck (it refuses every prompt, or says a skill is unknown), **Restart** in the chat header starts
+its Claude again with fresh settings, hooks and skills, and resumes its conversation (the session-start hook notes
+Claude's session id in `items/<slug>/claude-session.<mode>`). A hook whose script is missing fails without blocking
+the session, and an event tells the session where its skill's `SKILL.md` is, in case it didn't load the skill.
 
 The Claude panel follows the step you're on: the docket's session on Item, the planning session on Plan, the build
 session on Artifact, and on Review the session that works on the selected pull request. On an item it starts collapsed (the docs are where you steer; open it with Chat or the footer

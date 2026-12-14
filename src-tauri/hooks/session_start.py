@@ -92,9 +92,22 @@ def existing_work(tags):
     return None
 
 
+def remember_session(item, mode):
+    """Note Claude's session id, so Docket's Restart can resume this conversation."""
+    try:
+        hook = json.loads(sys.stdin.read() or "{}") if not sys.stdin.isatty() else {}
+        sid = hook.get("session_id")
+        if sid and mode:
+            with open(os.path.join(item, f"claude-session.{mode}"), "w") as f:
+                f.write(sid)
+    except (OSError, ValueError):
+        pass
+
+
 def main():
     item = sys.argv[1]
     mode = sys.argv[2] if len(sys.argv) > 2 else None
+    remember_session(item, mode)
     rec = load(os.path.join(item, "item.json"))
     ctx = load(os.path.join(item, "context.json"))
     flow = load(os.path.join(item, "flow.json"))
@@ -140,8 +153,8 @@ def main():
     if mode:
         lines.append(
             "Docket sends app events (the user pressed a button, a pull request changed, ...) by invoking a docket skill by "
-            "name, `on-<event>`, with the event's JSON file as its argument: as a slash command, or as a line asking you to "
-            "run that skill. Run it when asked, and follow it. These skills are the user's; never edit them."
+            "name, `on-<event>`, with the event's JSON file as its argument: a line asking you to run that skill. "
+            "Run it when asked, and follow it. These skills are the user's; never edit them."
         )
     docs = {"plan": os.path.join(data, "plan.md"), "artifact": os.path.join(data, "artifact.md"), "prs": os.path.join(data, "prs")}
     if mode:

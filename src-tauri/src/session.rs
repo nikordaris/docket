@@ -52,9 +52,20 @@ pub trait Herdr: Send + Sync {
 }
 
 /// Herdr session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
-/// the installed app's agents); `None` means Herdr's default session.
+/// the installed app's agents); `None` means Herdr's default session. With `$DOCKET_HOME` set too
+/// (every dev checkout has its own), the session gets that home's hash: agent names come from item
+/// slugs, so two checkouts sharing one session would adopt each other's agents.
 pub fn session_from_env() -> Option<String> {
-    std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())
+    let base = std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())?;
+    Some(herdr_session(&base, std::env::var("DOCKET_HOME").ok().as_deref()))
+}
+
+fn herdr_session(base: &str, home: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match home.filter(|h| !h.is_empty()) {
+        Some(h) => format!("{base}-{}", &hex::encode(Sha256::digest(h.as_bytes()))[..8]),
+        None => base.to_string(),
+    }
 }
 
 /// `dk-<first 12 hex of sha256(slug)>`. Hashes the whole slug, source included: the same work item
@@ -114,7 +125,42 @@ pub fn chat_agent(herdr: &dyn Herdr, slug: &str, mode: Option<Mode>) -> String {
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode) -> Result<Session, OpenError> {
-    open(store, tools, herdr, slug, mode)
+    open(store, tools, herdr, slug, mode, None)
+}
+
+/// Restart one of the item's sessions: end its Claude and start it again with fresh settings, hooks
+/// and skills, resuming its conversation when Claude still has it. For a session that's stuck (a
+/// hook from an old install blocks every prompt, it never saw a skill) and won't take a prompt to
+/// fix it.
+pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode) -> Result<Session, OpenError> {
+    herdr.ensure_server().map_err(OpenError::Herdr)?;
+    herdr.close_agent(&mode_agent(slug, mode)).map_err(OpenError::Herdr)?;
+    herdr.close_workspaces_labeled(&mode_label(slug, mode)).map_err(OpenError::Herdr)?;
+    let resume = std::fs::read_to_string(session_id_file(store, slug, mode))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|id| claude_has_conversation(id));
+    open(store, tools, herdr, slug, mode, resume)
+}
+
+/// Where the session-start hook notes Claude's session id (`session_start.py`).
+pub fn session_id_file(store: &Store, slug: &str, mode: Mode) -> PathBuf {
+    store.item_dir(slug).join(format!("claude-session.{}", mode.as_str()))
+}
+
+/// Whether Claude Code still has conversation `id` to resume (`--resume` fails without it, and the
+/// session would end at once).
+fn claude_has_conversation(id: &str) -> bool {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
+    config.is_some_and(|c| has_conversation_in(&c, id))
+}
+
+/// Whether Claude's config folder has a transcript for `id`, in any project.
+fn has_conversation_in(config: &Path, id: &str) -> bool {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return false;
+    }
+    std::fs::read_dir(config.join("projects")).into_iter().flatten().flatten().any(|d| d.path().join(format!("{id}.jsonl")).is_file())
 }
 
 /// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
@@ -175,7 +221,7 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     Ok(errors)
 }
 
-fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode) -> Result<Session, OpenError> {
+fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode, resume: Option<String>) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let name = mode_agent(slug, mode);
@@ -212,7 +258,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
         // --mcp-config takes several values, so a flag must follow it.
-        let args = vec![
+        let mut args = vec![
             "--mcp-config".into(),
             mcp.display().to_string(),
             "--settings".into(),
@@ -220,6 +266,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
             "--remote-control".into(),
             format!("{} · {}", item.title, mode.as_str()),
         ];
+        if let Some(id) = &resume {
+            args.extend(["--resume".into(), id.clone()]);
+        }
         herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
@@ -541,6 +590,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn restart_starts_claude_again_resuming_only_a_conversation_it_has() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        let name = mode_agent(slug, Mode::Plan);
+        item(&store, slug, Some(&name));
+        let herdr = FakeHerdr::default();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
+        // The hook noted a session id, but Claude has no transcript for it: start fresh.
+        std::fs::write(session_id_file(&store, slug, Mode::Plan), "no-such-conversation-0000").unwrap();
+        restart_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
+        let calls = herdr.calls.lock().unwrap().clone();
+        let starts: Vec<_> = calls.iter().filter(|c| c.starts_with("start ")).collect();
+        assert_eq!(starts.len(), 2, "{calls:?}");
+        assert!(!starts[1].contains("--resume"), "{calls:?}");
+        let closed = calls.iter().position(|c| c == &format!("close-agent {name}")).unwrap();
+        assert!(closed < calls.iter().rposition(|c| c.starts_with("start ")).unwrap());
+        assert!(herdr.agent_alive(&name));
+        // With the transcript there, it resumes.
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config.path().join("projects/-w-item")).unwrap();
+        std::fs::write(config.path().join("projects/-w-item/abc-123.jsonl"), "{}").unwrap();
+        assert!(has_conversation_in(config.path(), "abc-123"));
+        assert!(!has_conversation_in(config.path(), "abc-124"));
+        assert!(!has_conversation_in(config.path(), "../abc-123"));
+    }
+
+    #[test]
     fn end_session_closes_the_agent_wherever_it_is() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
@@ -833,5 +911,13 @@ pub(crate) mod tests {
         // And the real login shell finds git with only /usr/bin:/bin to start from.
         let real = crate::shellenv::login_shell_path("/bin/zsh", "/usr/bin:/bin");
         assert!(Tools { path: real }.which("git").is_some());
+    }
+
+    #[test]
+    fn each_docket_home_gets_its_own_herdr_session() {
+        let (a, b) = (herdr_session("docket-dev", Some("/w/a/.docket-dev")), herdr_session("docket-dev", Some("/w/b/.docket-dev")));
+        assert!(a.starts_with("docket-dev-") && a.len() == "docket-dev-".len() + 8, "{a}");
+        assert_ne!(a, b);
+        assert_eq!(herdr_session("docket-dev", None), "docket-dev");
     }
 }

@@ -86,13 +86,13 @@ pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, O
         if batches.is_empty() {
             continue;
         }
-        // An event goes on its own, as its skill's slash command (everything after the command is
-        // its argument). Otherwise every plain batch up to the next event goes in one prompt.
+        // An event goes on its own, telling the session to run its skill. Otherwise every plain batch
+        // up to the next event goes in one prompt.
         let n = if batches[0].event.is_some() { 1 } else { batches.iter().take_while(|b| b.event.is_none()).count() };
         let later = batches.split_off(n);
         put_back(store, slug, *mode, &later);
         let text = match &batches[0].event {
-            Some(e) => e.command(),
+            Some(e) => e.instruction(),
             None => batches.iter().map(|b| flow::render_batch(b, &dir)).collect::<Vec<_>>().join("\n"),
         };
         match herdr.prompt(name, &text) {
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), mode: Some(Mode::Plan), docket: None, status: "idle".into() }]);
         let calls = herdr.calls.lock().unwrap().clone();
         // Build plan's event runs its skill as a slash command.
-        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: /on-plan-requested /", plan_agent())) && c.ends_with(".json")), "{calls:?}");
+        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: Docket event `plan.requested`: invoke the `on-plan-requested` skill", plan_agent())) && c.contains("SKILL.md")), "{calls:?}");
         assert!(!flow::has_outbox(&store, SLUG, Mode::Plan));
         assert!(p.tick(&store, &herdr).is_none(), "nothing new to report or send");
 
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(prompts(&herdr), vec![format!("prompt {}: first\n", plan_agent())]);
         deliver_tick(&store, &herdr, &owners, &idle);
         let p = prompts(&herdr);
-        assert!(p.len() == 2 && p[1].contains(": /on-plan-requested ") && !p[1].contains('\n'), "{p:?}");
+        assert!(p.len() == 2 && p[1].contains("invoke the `on-plan-requested` skill") && !p[1].contains("first"), "{p:?}");
         assert!(!flow::has_outbox(&store, SLUG, Mode::Plan));
     }
 

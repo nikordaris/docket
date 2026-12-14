@@ -71,22 +71,27 @@ pub struct EventRef {
     /// one still waiting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
+    /// The skill's SKILL.md, for a session that didn't load it (started before it existed, or in
+    /// another folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_file: Option<PathBuf>,
 }
 
 impl EventRef {
-    /// What an idle session gets typed in: the skill's slash command.
-    pub fn command(&self) -> String {
-        format!("/{} {}", self.skill, self.path.display())
-    }
-
-    /// What a working session's hooks tell it. Matches `comments_hook.py`.
+    /// What the session is told, typed in when it's idle or through its hooks when it's working.
+    /// Not the skill's slash command: a session that hasn't loaded the skill would answer "Unknown
+    /// command" and the event would be lost. Matches `comments_hook.py`.
     pub fn instruction(&self) -> String {
-        format!(
+        let mut s = format!(
             "Docket event `{}`: invoke the `{}` skill now (Skill tool) with args `{}`.",
             self.kind,
             self.skill,
             self.path.display()
-        )
+        );
+        if let Some(f) = &self.skill_file {
+            s.push_str(&format!(" If you don't have that skill, read {} and follow it, with that path as its arguments.", f.display()));
+        }
+        s
     }
 }
 
@@ -205,7 +210,8 @@ pub fn emit_batch(
     let path = dir.join(format!("{id}.json"));
     let event = serde_json::json!({ "type": kind, "item": slug, "mode": mode.as_str(), "pr": pr, "at": now(), "data": data });
     write_atomic(&path, &serde_json::to_vec_pretty(&event).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let ev = EventRef { kind: kind.to_string(), skill: skill_name(kind), path, pr: pr.map(str::to_string) };
+    let skill_file = Some(skills.join(skill_name(kind)).join("SKILL.md"));
+    let ev = EventRef { kind: kind.to_string(), skill: skill_name(kind), path, pr: pr.map(str::to_string), skill_file };
     if pr.is_some() && message_ids.is_empty() {
         flow::drop_waiting(store, slug, mode, |b| b.event.as_ref().is_some_and(|e| e.kind == ev.kind && e.pr == ev.pr));
     }
@@ -296,9 +302,16 @@ mod tests {
 
     #[test]
     fn events_invoke_their_skill_by_name() {
-        let ev = EventRef { kind: "plan.requested".into(), skill: "on-plan-requested".into(), path: "/d/events/1.json".into(), pr: None };
-        assert_eq!(ev.command(), "/on-plan-requested /d/events/1.json");
-        assert!(ev.instruction().contains("invoke the `on-plan-requested` skill") && ev.instruction().contains("/d/events/1.json"));
+        let ev = EventRef {
+            kind: "plan.requested".into(),
+            skill: "on-plan-requested".into(),
+            path: "/d/events/1.json".into(),
+            pr: None,
+            skill_file: Some("/w/.claude/skills/on-plan-requested/SKILL.md".into()),
+        };
+        let text = ev.instruction();
+        assert!(text.contains("invoke the `on-plan-requested` skill") && text.contains("/d/events/1.json"), "{text}");
+        assert!(text.contains("read /w/.claude/skills/on-plan-requested/SKILL.md and follow it"), "a session without the skill still runs it: {text}");
     }
 
     #[test]

@@ -54,8 +54,11 @@ def render(b, data):
     if ev:
         out += (
             f"Docket event `{ev.get('type')}`: invoke the `{ev.get('skill')}` skill now (Skill tool) "
-            f"with args `{ev.get('path')}`.\n"
+            f"with args `{ev.get('path')}`."
         )
+        if ev.get("skillFile"):
+            out += f" If you don't have that skill, read {ev.get('skillFile')} and follow it, with that path as its arguments."
+        out += "\n"
     if b.get("prompt"):
         out += b["prompt"] + "\n"
     threads = b.get("threads") or []

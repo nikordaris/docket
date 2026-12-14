@@ -350,6 +350,19 @@ export default function App() {
       .catch((e) => setChat(mode, { state: "error", msg: String(e) }));
   };
 
+  // Restart a stuck session: Claude starts again with fresh settings, hooks and skills, resuming its
+  // conversation. For when it won't take a prompt (an old hook blocks it, a skill is missing).
+  const restartSession = async (mode: Mode) => {
+    if (!slug) return;
+    const working = agentStates.some((a) => a.slug === slug && a.mode === mode && a.status === "working");
+    if (working && !(await ask("Claude is working in this session. Restart it anyway? Its current turn stops; the conversation is kept.", "Restart"))) return;
+    setChat(mode, { state: "opening" });
+    api
+      .restartSession(slug, mode)
+      .then(() => setChat(mode, { state: "live", n: Date.now() }))
+      .catch((e) => setChat(mode, { state: "error", msg: String(e) }));
+  };
+
   // End the session and release what the docket's workspaces prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
@@ -464,6 +477,15 @@ export default function App() {
         stepMode ? `${{ plan: "Planning", build: "Build", review: "Review" }[stepMode]} · ${item.title}` : item.docket ? `Docket · ${item.docket.name}` : "Claude",
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
+          {stepMode && chats[stepMode].state === "live" && (
+            <button
+              className="end-session"
+              onClick={() => restartSession(stepMode)}
+              title="Start this Claude session again with fresh settings, hooks and skills, keeping its conversation. For a session that's stuck."
+            >
+              Restart
+            </button>
+          )}
           {stepMode && (anyLive || item.session || !!item.docket?.dirs.length) && !MODES.some((m) => chats[m].state === "opening") && (
             <button className="end-session" onClick={endSession} title="End the item's planning and build sessions and delete its working folders">
               End session

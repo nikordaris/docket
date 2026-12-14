@@ -202,6 +202,9 @@ export const handlers = {
     f.threads = f.threads.filter((t) => t.messages.length);
     changed("items-changed");
   },
+  restartSession: ({ slug, mode }, s) => {
+    startSession(s, slug, mode);
+  },
   submitReview: ({ slug, pr, action, body }, s) => {
     const p = ((item(s, slug).payload as { prs?: { number: number; role: string; url: string }[] } | null)?.prs ?? []).find((x) => String(x.number) === pr);
     if (!p) throw new Error(`the item has no pull request \`${pr}\``);

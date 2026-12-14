@@ -676,6 +676,16 @@ pub fn submit_comments(state: State<AppState>, slug: String) -> Result<usize, St
     flow::submit(&state.0.store, &slug)
 }
 
+/// Restart one of the item's sessions (fresh settings, hooks and skills), resuming its conversation.
+#[tauri::command]
+pub async fn restart_session(state: State<'_, AppState>, slug: String, mode: flow::Mode) -> Result<(), String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || session::restart_item(&s.store, &s.tools(), &s.herdr(), &slug, mode).map(|_| ()).map_err(err))
+        .await
+        .map_err(err)?
+}
+
 /// Submit a pull request's queued comments with an action (the Submit dialog): a `comments.submitted`
 /// event for the session that works on it, which is opened if it isn't running. Returns how many
 /// messages went out.
