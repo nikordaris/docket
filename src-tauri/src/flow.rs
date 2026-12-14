@@ -340,62 +340,65 @@ pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     Ok(f.stage)
 }
 
-/// What Build plan asks the planning session to do.
-pub fn plan_prompt(store: &Store, slug: &str) -> String {
-    let dir = doc_dir(store, slug);
-    let item = store.read_item(slug).ok().flatten();
-    let what = item.as_ref().map(|i| format!("\"{}\" ({}, {})", i.title, i.source, i.id)).unwrap_or_else(|| slug.to_string());
-    let mut out = format!(
-        "The user pressed Build plan for the Docket item {what}. Read the item in {doc} (the issue or PR as the \
-         source has it), study the code it touches, research what you need, and write the plan in {plan}: what to \
-         build and the decisions behind it, as conclusions. Name the relevant files and include the doc snippets and \
-         links the build depends on; the build session won't have your context. Change no code.",
-        doc = store.item_dir(slug).join("doc.md").display(),
-        plan = dir.join(PLAN).display(),
-    );
-    if let Some(hint) = item.as_ref().and_then(existing_work_hint) {
-        out.push_str("\n\n");
-        out.push_str(&hint);
+/// The opening prompts' templates, written to each docket's `prompts/` for the user to edit. A
+/// missing or empty file falls back to these.
+pub const PLAN_PROMPT: &str = include_str!("../prompts/plan.md");
+pub const BUILD_PROMPT: &str = include_str!("../prompts/build.md");
+/// `prompts/` in a docket's folder.
+pub const PROMPTS: &str = "prompts";
+
+/// Write the default prompts into docket `ws`'s `prompts/`, leaving any that exist (they're the
+/// user's). Delete one to get the default back.
+pub fn ensure_prompts(store: &Store, ws: &str) -> std::io::Result<()> {
+    let dir = store.docket_dir(ws).join(PROMPTS);
+    std::fs::create_dir_all(&dir)?;
+    for (name, text) in [("plan.md", PLAN_PROMPT), ("build.md", BUILD_PROMPT)] {
+        let p = dir.join(name);
+        if !p.exists() {
+            write_atomic(&p, text.as_bytes())?;
+        }
     }
+    Ok(())
+}
+
+/// The item's docket's `prompts/<name>`, or the default when it's missing or empty, without comments.
+/// The prompts are plain text: the item's details (title, paths, where to look for existing work) are
+/// in the session's own context (`session_start.py`), and the prompts refer to them in words.
+fn render_prompt(store: &Store, slug: &str, name: &str, default: &str) -> String {
+    let custom = store
+        .read_item(slug)
+        .ok()
+        .flatten()
+        .and_then(|i| i.docket)
+        .and_then(|b| std::fs::read_to_string(store.docket_dir(&b.name).join(PROMPTS).join(name)).ok())
+        .map(|t| strip_comments(&t))
+        .filter(|t| !t.trim().is_empty());
+    custom.unwrap_or_else(|| strip_comments(default)).trim().to_string()
+}
+
+/// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
+fn strip_comments(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("-->") {
+            Some(j) => rest = &rest[i + j + 3..],
+            None => return out, // unclosed: drop the rest, as Markdown would hide it
+        }
+    }
+    out.push_str(rest);
     out
 }
 
-/// Where to look for work already done on a GitHub item, for the plan's "Existing work" section: open
-/// PRs that reference an issue, or the item's own PR. None for other sources (the session rules still
-/// ask the planning session to look).
-fn existing_work_hint(item: &crate::store::ItemRecord) -> Option<String> {
-    let tags = item.effective_tags();
-    let repo = tags.get("repo")?;
-    if let Some(n) = tags.get("issue") {
-        return Some(format!(
-            "Before planning, find open pull requests that already work on issue #{n} in {repo}, so the plan can pick \
-             up from them: `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it), \
-             `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and \
-             .source.issue.pull_request) | .source.issue | {{number, title, state, html_url}}'` (PRs that mention it), and \
-             `gh pr list -R {repo} --state open --search \"{n} in:title,body\"`. For each open one, read it with \
-             `gh pr view <number> -R {repo} --json number,title,url,author,headRefName,isCrossRepository,isDraft,updatedAt,reviewDecision,statusCheckRollup` \
-             and `gh pr diff <number> -R {repo}`. Then write the plan's \"Existing work\" section as the rules say."
-        ));
-    }
-    let n = tags.get("pr")?;
-    Some(format!(
-        "This item is pull request #{n} in {repo}; the item's worktree is on its branch. Plan the work as continuing \
-         that PR: read `gh pr view {n} -R {repo} --json title,headRefName,isDraft,reviewDecision,reviews,statusCheckRollup` \
-         and `gh pr diff {n} -R {repo}`, and say in the \"Existing work\" section what it already does and what's left."
-    ))
+/// What Build plan asks the planning session to do: the docket's `prompts/plan.md`.
+pub fn plan_prompt(store: &Store, slug: &str) -> String {
+    render_prompt(store, slug, "plan.md", PLAN_PROMPT)
 }
 
-/// What Implement asks the build session to do.
+/// What Implement asks the build session to do: the docket's `prompts/build.md`.
 pub fn build_prompt(store: &Store, slug: &str) -> String {
-    let dir = doc_dir(store, slug);
-    format!(
-        "The user pressed Implement. The plan in {plan} is locked; build it. Keep {artifact} as an account of what \
-         was built and why, with a \"Changed from the plan\" section, updating it as you make decisions. Decide by \
-         default and record why there; ask only about real product or design preferences, as a question thread on \
-         the Artifact, and keep building what doesn't depend on the answer.",
-        plan = dir.join(PLAN).display(),
-        artifact = dir.join(ARTIFACT).display(),
-    )
+    render_prompt(store, slug, "build.md", BUILD_PROMPT)
 }
 
 /// Why Implement wants a confirmation first.
@@ -982,13 +985,13 @@ mod tests {
         start_plan(&store, SLUG).unwrap();
         start_plan(&store, SLUG).unwrap();
         let p = claim(&store, SLUG, Mode::Plan).unwrap().prompt.unwrap();
-        assert!(p.contains("doc.md") && p.contains("plan.md") && p.contains("Change no code"), "{p}");
+        assert!(p.contains("the item's document") && p.contains("write the plan") && p.contains("Change no code"), "{p}");
         assert!(claim(&store, SLUG, Mode::Plan).is_none(), "once");
         write(&store, PLAN, "# Plan\n");
         implement(&store, SLUG, false).unwrap().unwrap();
         implement(&store, SLUG, false).unwrap().unwrap();
         let b = claim(&store, SLUG, Mode::Build).unwrap().prompt.unwrap();
-        assert!(b.contains("locked") && b.contains("artifact.md") && b.contains("Changed from the plan"), "{b}");
+        assert!(b.contains("locked") && b.contains("the Artifact") && b.contains("Changed from the plan"), "{b}");
         assert!(claim(&store, SLUG, Mode::Build).is_none(), "once");
     }
 
@@ -1002,26 +1005,29 @@ mod tests {
     }
 
     #[test]
-    fn build_plan_asks_where_existing_work_is() {
+    fn the_opening_prompts_come_from_the_dockets_prompt_files() {
         let (_t, store) = setup();
-        let with_tags = |tags: &[(&str, &str)]| {
-            let mut i = store.read_item(SLUG).unwrap().unwrap();
-            i.tags = tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            i.user_tags.clear();
-            store.write_item(&i).unwrap();
-            plan_prompt(&store, SLUG)
-        };
-        // An issue: the PRs that would close it or mention it, and how to read them.
-        let p = with_tags(&[("repo", "acme/web"), ("issue", "42"), ("kind", "issue")]);
-        assert!(p.contains("issue #42 in acme/web"), "{p}");
-        assert!(p.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{p}");
-        assert!(p.contains("repos/acme/web/issues/42/timeline") && p.contains("gh pr diff <number> -R acme/web"), "{p}");
-        // A PR: continue it.
-        let p = with_tags(&[("repo", "acme/web"), ("pr", "7"), ("kind", "pr")]);
-        assert!(p.contains("pull request #7 in acme/web") && p.contains("gh pr diff 7 -R acme/web"), "{p}");
-        // Another source: no GitHub commands (the session rules still ask it to look).
-        let p = with_tags(&[]);
-        assert!(!p.contains("gh "), "{p}");
+        ensure_prompts(&store, "web").unwrap();
+        let dir = store.docket_dir("web").join(PROMPTS);
+        // A docket gets the defaults to edit; their notes to the editor aren't sent.
+        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
+        let p = plan_prompt(&store, SLUG);
+        assert!(p.starts_with("The user pressed Build plan.") && !p.contains("<!--"), "{p}");
+        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
+
+        // The user's text, sent as written (no templating: braces are just text).
+        std::fs::write(dir.join("plan.md"), "<!-- a note -->\nPlan it {like this}. {{title}}").unwrap();
+        assert_eq!(plan_prompt(&store, SLUG), "Plan it {like this}. {{title}}");
+
+        // Starting again keeps the user's files; an emptied or deleted one falls back to the default.
+        ensure_prompts(&store, "web").unwrap();
+        assert!(std::fs::read_to_string(dir.join("plan.md")).unwrap().contains("Plan it"));
+        std::fs::write(dir.join("build.md"), "<!-- just a note -->\n").unwrap();
+        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
+        std::fs::remove_file(dir.join("plan.md")).unwrap();
+        assert!(plan_prompt(&store, SLUG).starts_with("The user pressed Build plan."));
+        ensure_prompts(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
     }
 
 }

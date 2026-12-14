@@ -173,6 +173,10 @@ pub fn new_state() -> AppState {
     let store = Store::new(Store::default_root());
     store.init().expect("create ~/.docket");
     let _ = install_bundled(&store);
+    // Dockets made before the prompts existed get the defaults to edit.
+    for d in store.list_dockets().unwrap_or_default() {
+        let _ = flow::ensure_prompts(&store, &d.name);
+    }
     if let Err(e) = crate::toolconfig::apply(&store) {
         eprintln!("docket: tool settings: {e}");
     }

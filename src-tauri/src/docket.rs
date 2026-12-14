@@ -115,6 +115,7 @@ pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
     }
     let rec = DocketRecord { name: name.into(), plugins: vec![] };
     store.write_docket(&rec)?;
+    crate::flow::ensure_prompts(store, name)?;
     Ok(rec)
 }
 
@@ -813,6 +814,8 @@ esac
         let store = Store::new(t.path());
         crate::sync::tests::fake_source_in(&store, "a", "prs");
         create(&store, "b").unwrap();
+        // A new docket comes with the opening prompts to edit.
+        assert!(store.docket_dir("b").join("prompts/plan.md").exists() && store.docket_dir("b").join("prompts/build.md").exists());
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
         // Same name in another docket is fine; twice in one is not.
         add_source(&store, "b", "prs", "fake", cfg.clone()).unwrap();

@@ -82,7 +82,8 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
 }
 
 /** What a docket context's file tree shows: only what the user configures.
- * - A docket (`root` is `dockets/<name>`): `docket.json`, `sources.json` and the `items.json` index.
+ * - A docket (`root` is `dockets/<name>`): `docket.json`, `sources.json`, the `items.json` index and
+ *   `prompts/` (the opening prompts of its items' planning and build sessions, for the user to edit).
  *   Its `items/` (each item has its own tree) and workspace plugin folders (clones, worktrees) are hidden.
  * - Every docket (`root` is the Docket folder): the plugin folders and each docket's files as above.
  *   Hidden: `.internal/` (Docket's hook scripts, session settings and plugin enable records), `items/`,
@@ -91,11 +92,13 @@ export function docketVisible(root: string, path: string, scope: "docket" | "all
   if (!path.startsWith(root + "/")) return false;
   let parts = path.slice(root.length + 1).split("/");
   const DOCKET_FILES = ["docket.json", "sources.json", "items.json"];
-  if (scope === "docket") return parts.length === 1 && DOCKET_FILES.includes(parts[0]);
+  // In a docket's folder: its files, and `prompts/` with what's in it.
+  const docketOwn = (p: string[]) => (p.length === 1 && (DOCKET_FILES.includes(p[0]) || p[0] === "prompts")) || (p.length === 2 && p[0] === "prompts");
+  if (scope === "docket") return docketOwn(parts);
   if (parts[0] === "source-plugins" || parts[0] === "workspace-plugins") return true;
   if (parts[0] !== "dockets") return false;
   parts = parts.slice(1);
-  return parts.length <= 1 || (parts.length === 2 && DOCKET_FILES.includes(parts[1]));
+  return parts.length <= 1 || docketOwn(parts.slice(1));
 }
 
 /** Paths inside a `.git` folder (noisy, never shown). */
