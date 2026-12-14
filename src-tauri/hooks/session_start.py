@@ -27,7 +27,13 @@ plan ({plan}) and the Artifact. You research and write the plan; a separate buil
 - Write the plan in {plan} as conclusions: what to build and the decisions behind it, not progress or
   step-by-step status. The user edits it and comments on it too.
 - The build session won't have your context. Name the relevant files, and include the doc snippets and
-  links the plan depends on, so the plan stands on its own."""
+  links the plan depends on, so the plan stands on its own.
+- Look for work already done on this item, such as open pull requests that reference it, and start the plan
+  with an "## Existing work" section. For each one: its link, branch (and fork owner, if any), author,
+  last update, what it already does and how far along it is, and its review and CI state. Then say where
+  the build picks up: continue on a PR's branch (name it), build on top of it, or start fresh, and why.
+  The user decides by editing that section or commenting on it. If you found none, say so and where you
+  looked. Read PRs with gh (`gh pr view`, `gh pr diff`); don't fetch or check out branches here."""
 
 PLAN_LOCKED = """The user pressed Implement: the plan ({plan}) is locked, read-only to you and to them, and the
 build session is building it. Help with questions and research in chat; suggest changes to the plan in chat."""
@@ -37,6 +43,9 @@ You have no web access. A separate planning session wrote the plan; you don't sh
 - Keep {artifact} (the Artifact) as an account of what was actually built and why: decisions and
   conclusions, never progress or step-by-step status. It changes only together with the code, and has a
   "Changed from the plan" section.
+- Pick up where the plan's "Existing work" section says. To continue a pull request, check out its
+  branch in the worktree first (`gh pr checkout <number>`) and commit there; pushing asks the user. If
+  the worktree is already on that branch, carry on.
 - Decide by default, and record each choice and why in the Artifact.
 - Ask only about real product or design preferences: a thread on the Artifact with the docket
   `add_comment` tool, kind="question", and `pick`: what you would choose and why. Then keep building

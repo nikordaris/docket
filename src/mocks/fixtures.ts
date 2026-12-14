@@ -336,6 +336,11 @@ const RATE_LIMIT_KEYS = "- **An API key raises it to 600 a minute.** Partners ca
 
 const RATE_LIMIT_PLAN = `# Plan: rate-limit the public search endpoint
 
+## Existing work
+- [acme/api#88](https://github.com/acme/api/pull/88) (this item), branch \`sam/search-rate-limit\` by @sam, updated 2 days
+  ago: a fixed limit of 60 a minute in the search route itself. Changes requested; CI passing.
+- **Pick up on \`sam/search-rate-limit\`**: keep its tests, and move the limit into middleware as below.
+
 ## Approach
 A token bucket per client IP in front of \`GET /search\`, in the existing middleware chain.
 

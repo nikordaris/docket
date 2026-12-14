@@ -566,7 +566,9 @@ mod tests {
         assert!(plan.contains("planning session") && plan.contains("Change no code"), "{plan}");
         assert!(plan.contains(&item.join("plan.md").display().to_string()), "{plan}");
         assert!(plan.contains("won't have your context"), "{plan}");
+        assert!(plan.contains("## Existing work") && plan.contains("don't fetch or check out branches"), "{plan}");
         let build = run_hook(&cmd(Mode::Build));
+        assert!(build.contains("Existing work") && build.contains("gh pr checkout"), "{build}");
         assert!(build.contains("build session") && build.contains("artifact.md"), "{build}");
         assert!(build.contains("Changed from the plan") && build.contains("kind=\"question\""), "{build}");
         for out in [&plan, &build] {
