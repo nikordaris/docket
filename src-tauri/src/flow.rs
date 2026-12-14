@@ -213,6 +213,9 @@ pub struct Batch {
     /// The messages this batch delivers (the rest of each thread is context).
     #[serde(default)]
     pub message_ids: Vec<String>,
+    /// An app event: the session runs the event's skill (see `events.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<crate::events::EventRef>,
 }
 
 /// What the UI shows for an item's flow.
@@ -327,7 +330,7 @@ pub fn view(store: &Store, slug: &str) -> FlowView {
     }
 }
 
-/// Build plan: from Read to Plan, with the planning session's first prompt waiting in its outbox.
+/// Build plan: from Read to Plan, with the `plan.requested` event waiting in the planning session's outbox.
 /// Pressing it again later changes nothing.
 pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     let _g = lock();
@@ -335,70 +338,9 @@ pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     if f.stage == Stage::Read {
         f.stage = Stage::Plan;
         write_flow(store, slug, &f)?;
-        enqueue_prompt(store, slug, Mode::Plan, plan_prompt(store, slug))?;
+        crate::events::emit(store, slug, Mode::Plan, crate::events::PLAN_REQUESTED, serde_json::json!({}))?;
     }
     Ok(f.stage)
-}
-
-/// The opening prompts' templates, written to each docket's `prompts/` for the user to edit. A
-/// missing or empty file falls back to these.
-pub const PLAN_PROMPT: &str = include_str!("../prompts/plan.md");
-pub const BUILD_PROMPT: &str = include_str!("../prompts/build.md");
-/// `prompts/` in a docket's folder.
-pub const PROMPTS: &str = "prompts";
-
-/// Write the default prompts into docket `ws`'s `prompts/`, leaving any that exist (they're the
-/// user's). Delete one to get the default back.
-pub fn ensure_prompts(store: &Store, ws: &str) -> std::io::Result<()> {
-    let dir = store.docket_dir(ws).join(PROMPTS);
-    std::fs::create_dir_all(&dir)?;
-    for (name, text) in [("plan.md", PLAN_PROMPT), ("build.md", BUILD_PROMPT)] {
-        let p = dir.join(name);
-        if !p.exists() {
-            write_atomic(&p, text.as_bytes())?;
-        }
-    }
-    Ok(())
-}
-
-/// The item's docket's `prompts/<name>`, or the default when it's missing or empty, without comments.
-/// The prompts are plain text: the item's details (title, paths, where to look for existing work) are
-/// in the session's own context (`session_start.py`), and the prompts refer to them in words.
-fn render_prompt(store: &Store, slug: &str, name: &str, default: &str) -> String {
-    let custom = store
-        .read_item(slug)
-        .ok()
-        .flatten()
-        .and_then(|i| i.docket)
-        .and_then(|b| std::fs::read_to_string(store.docket_dir(&b.name).join(PROMPTS).join(name)).ok())
-        .map(|t| strip_comments(&t))
-        .filter(|t| !t.trim().is_empty());
-    custom.unwrap_or_else(|| strip_comments(default)).trim().to_string()
-}
-
-/// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
-fn strip_comments(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find("<!--") {
-        out.push_str(&rest[..i]);
-        match rest[i..].find("-->") {
-            Some(j) => rest = &rest[i + j + 3..],
-            None => return out, // unclosed: drop the rest, as Markdown would hide it
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// What Build plan asks the planning session to do: the docket's `prompts/plan.md`.
-pub fn plan_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, "plan.md", PLAN_PROMPT)
-}
-
-/// What Implement asks the build session to do: the docket's `prompts/build.md`.
-pub fn build_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, "build.md", BUILD_PROMPT)
 }
 
 /// Why Implement wants a confirmation first.
@@ -445,7 +387,7 @@ pub fn implement(store: &Store, slug: &str, force: bool) -> Result<Result<(), Un
     f.stage = Stage::Build;
     f.plan_locked_at = Some(now());
     write_flow(store, slug, &f)?;
-    enqueue_prompt(store, slug, Mode::Build, build_prompt(store, slug))?;
+    crate::events::emit(store, slug, Mode::Build, crate::events::BUILD_REQUESTED, serde_json::json!({}))?;
     let plan = doc_dir(store, slug).join(PLAN);
     let _ = set_readonly(&plan);
     Ok(Ok(()))
@@ -758,6 +700,10 @@ pub fn settle_delivered(store: &Store, slug: &str) -> Result<bool, String> {
 /// A batch as text for Claude: the opening prompt, or each thread with its new messages marked.
 pub fn render_batch(b: &Batch, dir: &Path) -> String {
     let mut out = String::new();
+    if let Some(e) = &b.event {
+        out.push_str(&e.instruction());
+        out.push('\n');
+    }
     if let Some(p) = &b.prompt {
         out.push_str(p);
         out.push('\n');
@@ -923,9 +869,9 @@ mod tests {
         let t = add_comment(&store, SLUG, comment(PLAN, "use middleware instead"), Author::You).unwrap();
         assert_eq!(t.messages[0].state, MsgState::Queued);
         reply(&store, SLUG, &t.id, "and log it", Author::You).unwrap();
-        // Only Build plan's opening prompt is waiting; comments wait for Submit.
+        // Only Build plan's event is waiting; comments wait for Submit.
         let opening = claim(&store, SLUG, Mode::Plan).unwrap();
-        assert!(opening.prompt.unwrap().contains("Build plan") && opening.threads.is_empty());
+        assert!(opening.event.unwrap().kind == crate::events::PLAN_REQUESTED && opening.threads.is_empty());
         assert!(!has_outbox(&store, SLUG, Mode::Plan), "nothing sent before Submit");
 
         assert_eq!(submit(&store, SLUG).unwrap(), 2);
@@ -980,19 +926,22 @@ mod tests {
     }
 
     #[test]
-    fn each_button_queues_its_sessions_first_prompt_once() {
+    fn each_button_sends_its_sessions_event_once() {
         let (_t, store) = setup();
         start_plan(&store, SLUG).unwrap();
         start_plan(&store, SLUG).unwrap();
-        let p = claim(&store, SLUG, Mode::Plan).unwrap().prompt.unwrap();
-        assert!(p.contains("the item's document") && p.contains("write the plan") && p.contains("Change no code"), "{p}");
+        let e = claim(&store, SLUG, Mode::Plan).unwrap().event.unwrap();
+        assert_eq!((e.kind.as_str(), e.skill.as_str()), (crate::events::PLAN_REQUESTED, "on-plan-requested"));
         assert!(claim(&store, SLUG, Mode::Plan).is_none(), "once");
         write(&store, PLAN, "# Plan\n");
         implement(&store, SLUG, false).unwrap().unwrap();
         implement(&store, SLUG, false).unwrap().unwrap();
-        let b = claim(&store, SLUG, Mode::Build).unwrap().prompt.unwrap();
-        assert!(b.contains("locked") && b.contains("the Artifact") && b.contains("Changed from the plan"), "{b}");
+        let e = claim(&store, SLUG, Mode::Build).unwrap().event.unwrap();
+        assert_eq!(e.kind, crate::events::BUILD_REQUESTED);
         assert!(claim(&store, SLUG, Mode::Build).is_none(), "once");
+        // A working session's hooks are told to run the skill.
+        let b = Batch { id: "x".into(), event: Some(e.clone()), ..Default::default() };
+        assert_eq!(render_batch(&b, Path::new("/d")), format!("{}\n", e.instruction()));
     }
 
     #[test]
@@ -1002,32 +951,6 @@ mod tests {
         assert!(has_outbox(&store, SLUG, Mode::Build) && !has_outbox(&store, SLUG, Mode::Plan));
         let b = claim(&store, SLUG, Mode::Build).unwrap();
         assert_eq!(render_batch(&b, Path::new("/d")), "Build it.\n");
-    }
-
-    #[test]
-    fn the_opening_prompts_come_from_the_dockets_prompt_files() {
-        let (_t, store) = setup();
-        ensure_prompts(&store, "web").unwrap();
-        let dir = store.docket_dir("web").join(PROMPTS);
-        // A docket gets the defaults to edit; their notes to the editor aren't sent.
-        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
-        let p = plan_prompt(&store, SLUG);
-        assert!(p.starts_with("The user pressed Build plan.") && !p.contains("<!--"), "{p}");
-        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
-
-        // The user's text, sent as written (no templating: braces are just text).
-        std::fs::write(dir.join("plan.md"), "<!-- a note -->\nPlan it {like this}. {{title}}").unwrap();
-        assert_eq!(plan_prompt(&store, SLUG), "Plan it {like this}. {{title}}");
-
-        // Starting again keeps the user's files; an emptied or deleted one falls back to the default.
-        ensure_prompts(&store, "web").unwrap();
-        assert!(std::fs::read_to_string(dir.join("plan.md")).unwrap().contains("Plan it"));
-        std::fs::write(dir.join("build.md"), "<!-- just a note -->\n").unwrap();
-        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
-        std::fs::remove_file(dir.join("plan.md")).unwrap();
-        assert!(plan_prompt(&store, SLUG).starts_with("The user pressed Build plan."));
-        ensure_prompts(&store, "web").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
     }
 
 }

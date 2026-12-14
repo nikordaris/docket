@@ -15,6 +15,7 @@ pub mod sync;
 pub mod toolconfig;
 pub mod tools;
 pub mod docket;
+pub mod events;
 
 use std::sync::mpsc;
 use std::time::Duration;

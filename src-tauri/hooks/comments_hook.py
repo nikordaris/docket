@@ -3,7 +3,7 @@
 
 Usage: comments_hook.py <Docket's item folder> <plan|build>, with the hook's JSON input on stdin.
 
-Docket writes each submitted batch (comments, replies, or an opening prompt) to
+Docket writes each submitted batch (comments, replies, an opening prompt, or an app event that names its skill) to
 outbox/<session>/<id>.json in the item folder. This claims every waiting batch by renaming it into
 delivered/ before reading it, so a batch reaches Claude exactly once even when this hook and Docket
 (which types batches into an idle session) race. Docket then marks the messages delivered.
@@ -50,6 +50,12 @@ def claim(item, mode):
 def render(b, data):
     """A batch as text for Claude. Matches `flow::render_batch` in Docket."""
     out = ""
+    ev = b.get("event")
+    if ev:
+        out += (
+            f"Docket event `{ev.get('type')}`: invoke the `{ev.get('skill')}` skill now (Skill tool) "
+            f"with args `{ev.get('path')}`.\n"
+        )
     if b.get("prompt"):
         out += b["prompt"] + "\n"
     threads = b.get("threads") or []

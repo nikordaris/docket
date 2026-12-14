@@ -86,19 +86,30 @@ pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, O
         if batches.is_empty() {
             continue;
         }
-        let text = batches.iter().map(|b| flow::render_batch(b, &dir)).collect::<Vec<_>>().join("\n");
+        // An event goes on its own, as its skill's slash command (everything after the command is
+        // its argument). Otherwise every plain batch up to the next event goes in one prompt.
+        let n = if batches[0].event.is_some() { 1 } else { batches.iter().take_while(|b| b.event.is_none()).count() };
+        let later = batches.split_off(n);
+        put_back(store, slug, *mode, &later);
+        let text = match &batches[0].event {
+            Some(e) => e.command(),
+            None => batches.iter().map(|b| flow::render_batch(b, &dir)).collect::<Vec<_>>().join("\n"),
+        };
         match herdr.prompt(name, &text) {
             Ok(()) => prompted.push(name.clone()),
-            Err(_) => {
-                // Put them back for the next tick (or the session's own hooks).
-                for b in &batches {
-                    let _ = std::fs::remove_file(flow::delivered_dir(store, slug).join(format!("{}.json", b.id)));
-                    let _ = flow::enqueue(store, slug, *mode, b);
-                }
-            }
+            // For the next tick (or the session's own hooks).
+            Err(_) => put_back(store, slug, *mode, &batches),
         }
     }
     prompted
+}
+
+/// Return claimed batches to the session's outbox, keeping their ids (and so their order).
+fn put_back(store: &Store, slug: &str, mode: Mode, batches: &[flow::Batch]) {
+    for b in batches {
+        let _ = std::fs::remove_file(flow::delivered_dir(store, slug).join(format!("{}.json", b.id)));
+        let _ = flow::enqueue(store, slug, mode, b);
+    }
 }
 
 /// The poller's memory between ticks: the last statuses sent to the UI, and who owns each agent
@@ -161,7 +172,8 @@ mod tests {
         let first = p.tick(&store, &herdr).unwrap();
         assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), mode: Some(Mode::Plan), docket: None, status: "idle".into() }]);
         let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user pressed Build plan", plan_agent()))), "{calls:?}");
+        // Build plan's event runs its skill as a slash command.
+        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: /on-plan-requested /", plan_agent())) && c.ends_with(".json")), "{calls:?}");
         assert!(!flow::has_outbox(&store, SLUG, Mode::Plan));
         assert!(p.tick(&store, &herdr).is_none(), "nothing new to report or send");
 
@@ -203,7 +215,7 @@ mod tests {
         let prompted = deliver_tick(&store, &herdr, &owners, &[(plan_agent(), "idle".into())]);
         assert!(prompted.is_empty());
         assert!(flow::has_outbox(&store, SLUG, Mode::Plan));
-        assert!(flow::claim(&store, SLUG, Mode::Plan).unwrap().prompt.is_some(), "the batch survived");
+        assert!(flow::claim(&store, SLUG, Mode::Plan).unwrap().event.is_some(), "the batch survived");
     }
 
     #[test]
@@ -213,6 +225,23 @@ mod tests {
         let owners = owners(&store);
         flow::claim(&store, SLUG, Mode::Plan).unwrap(); // the session's hook got it
         assert!(deliver_tick(&store, &herdr, &owners, &[(plan_agent(), "idle".into())]).is_empty());
+    }
+
+    #[test]
+    fn an_event_goes_alone_and_the_rest_wait_their_turn() {
+        let (_t, store, herdr) = setup();
+        let owners = owners(&store);
+        flow::enqueue_prompt(&store, SLUG, Mode::Plan, "first".into()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // outbox order is by id, which starts with the time
+        flow::start_plan(&store, SLUG).unwrap();
+        let idle = [(plan_agent(), "idle".to_string())];
+        let prompts = |h: &FakeHerdr| h.calls.lock().unwrap().iter().filter(|c| c.starts_with("prompt")).cloned().collect::<Vec<_>>();
+        deliver_tick(&store, &herdr, &owners, &idle);
+        assert_eq!(prompts(&herdr), vec![format!("prompt {}: first\n", plan_agent())]);
+        deliver_tick(&store, &herdr, &owners, &idle);
+        let p = prompts(&herdr);
+        assert!(p.len() == 2 && p[1].contains(": /on-plan-requested ") && !p[1].contains('\n'), "{p:?}");
+        assert!(!flow::has_outbox(&store, SLUG, Mode::Plan));
     }
 
     #[test]

@@ -130,6 +130,12 @@ def main():
     if rec.get("sourceState") == "closed":
         lines.append("This item is closed at the source. Tell the user; they decide whether it is done or declined.")
     lines.append("Docket's sources are read-only: do not post, comment, push or merge unless the user asks.")
+    if mode:
+        lines.append(
+            "Docket sends app events (the user pressed a button, a pull request changed, ...) by invoking a docket skill by "
+            "name, `on-<event>`, with the event's JSON file as its argument: as a slash command, or as a line asking you to "
+            "run that skill. Run it when asked, and follow it. These skills are the user's; never edit them."
+        )
     docs = {"plan": os.path.join(data, "plan.md"), "artifact": os.path.join(data, "artifact.md")}
     if mode:
         lines.append(f"The item's plan is {docs['plan']}, and its Artifact is {docs['artifact']}.")

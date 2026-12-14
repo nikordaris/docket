@@ -242,6 +242,8 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, data: &Path, dir
         item.join(crate::flow::COMMENTS_FILE),
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
+        // The docket's skills are the user's: events run them, sessions never change them.
+        crate::events::skills_dir(store, slug).join("**"),
     ];
     let v = settings_json(tools, &SessionSettings { mode, bin: &bin, item: &item, data, dirs, locked: &locked });
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
@@ -528,6 +530,23 @@ mod tests {
         assert_eq!(run_hook_with(&build_post, r#"{"hook_event_name":"PostToolUse"}"#), "");
         let prompt = hook_cmd(&v, "UserPromptSubmit", 1);
         assert!(run_hook_with(&prompt, r#"{"hook_event_name":"UserPromptSubmit"}"#).contains("one more"));
+    }
+
+    #[test]
+    fn a_working_session_is_told_to_run_the_events_skill() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t, Mode::Plan);
+        let slug = "manual-aaaaaaaaaaaa";
+        crate::flow::start_plan(&store, slug).unwrap();
+        let post = hook_cmd(&v, "PostToolUse", 0);
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&post, r#"{"hook_event_name":"PostToolUse"}"#)).unwrap();
+        let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        let b: crate::flow::Batch = serde_json::from_slice(&std::fs::read(std::fs::read_dir(crate::flow::delivered_dir(&store, slug)).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(ctx, crate::flow::render_batch(&b, &crate::flow::doc_dir(&store, slug)), "Python matches Rust");
+        assert!(ctx.contains("invoke the `on-plan-requested` skill now"), "{ctx}");
+        // Item sessions can't change the docket's skills.
+        let deny: Vec<String> = serde_json::from_value(v["permissions"]["deny"].clone()).unwrap();
+        assert!(deny.iter().any(|r| r.starts_with("Edit(") && r.contains(".claude/skills/**")), "{deny:?}");
     }
 
     #[test]

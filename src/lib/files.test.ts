@@ -152,12 +152,12 @@ describe("revealStep", () => {
 describe("docketVisible", () => {
   it("in a docket, shows its own files only", () => {
     const v = (rel: string) => docketVisible("/dk/dockets/web", `/dk/dockets/web/${rel}`, "docket");
-    for (const p of ["docket.json", "sources.json", "items.json", "prompts", "prompts/plan.md", "prompts/build.md"]) expect(v(p), p).toBe(true);
-    for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md", "prompts/x/y.md"]) expect(v(p), p).toBe(false);
+    for (const p of ["docket.json", "sources.json", "items.json", ".claude", ".claude/skills", ".claude/skills/on-plan-requested/SKILL.md", ".claude/skills/on-x/ref/notes.md"]) expect(v(p), p).toBe(true);
+    for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md", "prompts", ".claude/settings.json", ".claude/agents/a.md"]) expect(v(p), p).toBe(false);
   });
   it("for every docket, shows plugins and each docket's files", () => {
     const v = (rel: string) => docketVisible("/dk", `/dk/${rel}`, "all");
-    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "dockets/web/prompts/plan.md"]) {
+    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "dockets/web/.claude/skills/on-plan-requested/SKILL.md"]) {
       expect(v(p), p).toBe(true);
     }
     for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code"]) {

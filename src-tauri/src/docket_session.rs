@@ -68,9 +68,10 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          - `items.json`: an index of the docket, newest first, each line with `slug`, `title`, `status`, \
          `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
          rewrites it on every change; read it, don't edit it.\n\
-         - `prompts/plan.md`, `prompts/build.md`: what Build plan and Implement ask an item's planning and \
-         build sessions to do, in plain words (the sessions already know their item). The user edits them in \
-         the app's file tree; you can't, but can suggest wording.\n\
+         - `.claude/skills/on-<event>/SKILL.md`: what happens when Docket sends an item's session an event \
+         (`on-plan-requested` for Build plan, `on-build-requested` for Implement, and any the user adds). Docket \
+         invokes the skill by name with the event's JSON file; an event with no skill isn't sent. The user edits \
+         them in the app's file tree; you can't, but can suggest wording.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
          ## Changing the docket\n\n\
          Read the files freely, but make every change with the `docket` MCP tools (`list_items`, `get_item`, \

@@ -198,13 +198,15 @@ export const ItemFlowThreads: Story = {
   },
 };
 
-/** A docket's opening prompts, open from its file tree to edit. */
-export const DocketPrompts: Story = {
+/** A docket's skills (what Docket's events run), open from its file tree to edit. */
+export const DocketSkills: Story = {
   parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByText("prompts"));
-    await userEvent.click(await c.findByText("plan.md"));
+    await userEvent.click(await c.findByText(".claude"));
+    await userEvent.click(await c.findByText("skills"));
+    await userEvent.click(await c.findByText("on-plan-requested"));
+    await userEvent.click(await c.findByText("SKILL.md"));
     await c.findByText(/The user pressed Build plan/);
   },
 };
