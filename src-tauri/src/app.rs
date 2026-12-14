@@ -272,7 +272,8 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                         Some("items") => {
                             let slug = comps.next().unwrap_or("").to_string();
                             match comps.next() {
-                                Some("notes") => items = true,
+                                // Notes, and each pull request's description, diff and review.
+                                Some("notes") | Some(crate::sync::PRS) => items = true,
                                 Some(f) if flow_doc(f).is_some() => {
                                     items = true;
                                     docs.push((slug, flow_doc(f).unwrap()));
@@ -601,6 +602,28 @@ pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<b
     })
     .await
     .map_err(err)?
+}
+
+/// Summarize, on Review: ask the session that works on pull request `pr` (the build session for
+/// yours, the review session for anyone else's) to write its review summary, and open that session.
+#[tauri::command]
+pub async fn summarize(state: State<'_, AppState>, slug: String, pr: String) -> Result<flow::Mode, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode = flow::summarize(&s.store, &slug, &pr)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, mode).map_err(err)?;
+        Ok(mode)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// A pull request's description, diff and review summary, for the Build and Review steps.
+#[tauri::command]
+pub fn pr_docs(state: State<AppState>, slug: String, pr: String) -> Result<flow::PrDocs, String> {
+    check_slug(&slug)?;
+    flow::pr_docs(&state.0.store, &slug, &pr)
 }
 
 #[tauri::command]

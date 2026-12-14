@@ -38,7 +38,7 @@ pub enum Owner {
 pub fn owners(store: &Store) -> HashMap<String, Owner> {
     let mut out = HashMap::new();
     for i in store.list_items().unwrap_or_default() {
-        for m in [Mode::Plan, Mode::Build] {
+        for m in [Mode::Plan, Mode::Build, Mode::Review] {
             out.insert(session::mode_agent(&i.slug, m), Owner::Item(i.slug.clone(), m));
         }
     }

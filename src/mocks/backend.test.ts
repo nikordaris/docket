@@ -21,6 +21,8 @@ describe("mock backend", () => {
     const calls: Record<keyof typeof api, () => Promise<unknown>> = {
       listItems: () => api.listItems(),
       readDocs: () => api.readDocs(slug),
+      prDocs: () => api.prDocs(slug, "412"),
+      summarize: () => api.summarize(slug, "412"),
       itemRoots: () => api.itemRoots(slug),
       docketRoots: () => api.docketRoots("web-app"),
       setUserTags: () => api.setUserTags(slug, { a: "b" }),

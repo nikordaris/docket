@@ -122,12 +122,20 @@ export type Page =
   | { kind: "source"; docket: string; name: string | null }
   | { kind: "workspace"; docket: string; name: string };
 
-/** An item's step: the item itself (issue or PR), its plan, its Artifact. */
-export type Step = "item" | "plan" | "artifact";
+/** What the item tab shows: the item itself (issue or PR); under Build its plan, its Artifact, or a
+ * pull request's description; under Review a pull request's summary or its changes. */
+export type Step = "item" | "plan" | "artifact" | "description" | "summary" | "changes";
 /** How far the item's flow has got: reading it, shaping the plan, building (the plan is locked). */
 export type Stage = "read" | "plan" | "build";
-/** One of an item's two Claude sessions. */
-export type Mode = "plan" | "build";
+/** One of an item's Claude sessions: planning, build, and review (for pull requests that aren't yours). */
+export type Mode = "plan" | "build" | "review";
+
+/** A pull request's description, diff and review summary (each `null` until there is one). */
+export interface PrDocs {
+  description: string | null;
+  diff: string | null;
+  review: string | null;
+}
 export type Author = "you" | "claude";
 export const PLAN_DOC = "plan.md";
 export const ARTIFACT_DOC = "artifact.md";
@@ -255,6 +263,9 @@ export const api = {
   /** Lock the plan and start the build session. Resolves to what's unsettled (and does nothing) unless
    * nothing is or `force`. */
   implement: (slug: string, force = false) => invoke<Unsettled | null>("implement", { slug, force }),
+  /** Ask the session that works on pull request `pr` to write its review summary; returns that session. */
+  summarize: (slug: string, pr: string) => invoke<Mode>("summarize", { slug, pr }),
+  prDocs: (slug: string, pr: string) => invoke<PrDocs>("pr_docs", { slug, pr }),
   /** Save your edit of the plan (only before it locks). */
   saveDoc: (slug: string, doc: FlowDoc, text: string) => invoke<void>("save_doc", { slug, doc, text }),
   /** You've looked at `doc`: nothing in it is new any more. */

@@ -57,11 +57,21 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
             }
         };
         // Merge against the record as it is now, not as it was before the render.
+        let before = store.read_item(&slug)?.map(|r| r.payload);
         store.update_item(&slug, |now| {
             let rec = merge(store, now.as_ref(), ws, source, &slug, item);
             write_docs(&store.item_dir(&slug), &doc).ok()?;
             Some(rec)
         })?;
+        // Tell the item's sessions what changed in its pull requests (only events with a skill go).
+        if let Some(before) = before {
+            for (kind, pr, info) in crate::events::pr_changes(&before, &item.payload) {
+                let mode = crate::flow::mode_for_pr(store, &slug, &pr);
+                if let Err(e) = crate::events::emit_for(store, &slug, mode, kind, Some(&pr), serde_json::json!({ "pr": info })) {
+                    report.errors.push(format!("{}: {e}", item.id));
+                }
+            }
+        }
         if existing.is_some() {
             report.updated += 1;
         } else {
@@ -90,6 +100,11 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
                 })?;
                 if closed.is_some() {
                     report.closed += 1;
+                    let mode = match rec.tags.get("pr") {
+                        Some(pr) => crate::flow::mode_for_pr(store, &rec.slug, pr),
+                        None => crate::flow::Mode::Plan,
+                    };
+                    let _ = crate::events::emit(store, &rec.slug, mode, crate::events::ITEM_CLOSED_AT_SOURCE, serde_json::json!({}));
                 }
             }
             Err(e) => report.errors.push(format!("{}: {e}", rec.id)),

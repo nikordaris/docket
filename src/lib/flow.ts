@@ -3,9 +3,16 @@ import { ARTIFACT_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type Fl
 
 export const STEPS: Step[] = ["item", "plan", "artifact"];
 
-/** The steps you can open at this stage; later ones are greyed out. */
-export function reached(stage: Stage): Step[] {
-  return stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : STEPS;
+/** The steps you can open at this stage, and with a pull request selected; others are greyed out. */
+export function reached(stage: Stage, pr = false): Step[] {
+  const own: Step[] = stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : STEPS;
+  return pr ? [...own, "description", "summary", "changes"] : own;
+}
+
+/** Where an item's tab starts: on Review for a pull request built elsewhere (nothing planned here),
+ * else on the item. */
+export function firstStep(stage: Stage, pr: boolean): Step {
+  return stage === "read" && pr ? "summary" : "item";
 }
 
 /** The doc a step shows (the item step shows the source's `doc.md`, which isn't a flow doc). */
@@ -13,8 +20,10 @@ export function docOf(step: Step): FlowDoc | null {
   return step === "plan" ? PLAN_DOC : step === "artifact" ? ARTIFACT_DOC : null;
 }
 
-/** The item session behind a step; the item step's chat is the docket's session. */
-export function modeOf(step: Step): Mode | null {
+/** The item session behind a step; the item step's chat is the docket's session. A pull request's
+ * steps are the build session's when it's yours, else the review session's. */
+export function modeOf(step: Step, role?: "author" | "reviewer"): Mode | null {
+  if (step === "description" || step === "summary" || step === "changes") return role === "author" ? "build" : "review";
   return step === "plan" ? "plan" : step === "artifact" ? "build" : null;
 }
 
@@ -48,13 +57,13 @@ export function queued(flow: Flow, doc?: FlowDoc): number {
 }
 
 /** The step shown for the one chosen: a step not reached yet (or gone) falls back to the item. */
-export function shownStep(flow: Flow | null, step: Step): Step {
-  return reached(flow?.stage ?? "read").includes(step) ? step : "item";
+export function shownStep(flow: Flow | null, step: Step, pr = false): Step {
+  return reached(flow?.stage ?? "read", pr).includes(step) ? step : "item";
 }
 
 /** The state of the session behind `step` (the docket's for the item step), if Herdr knows it. */
-export function stateFor(states: AgentState[], item: Item, step: Step): AgentState["status"] | null {
-  const mode = modeOf(step);
+export function stateFor(states: AgentState[], item: Item, step: Step, role?: "author" | "reviewer"): AgentState["status"] | null {
+  const mode = modeOf(step, role);
   const s = mode
     ? states.find((x) => x.slug === item.slug && x.mode === mode)
     : states.find((x) => !x.slug && x.docket === item.docket?.name);
@@ -63,7 +72,7 @@ export function stateFor(states: AgentState[], item: Item, step: Step): AgentSta
 
 /** What the header says about the session behind a step. */
 export function statusText(step: Step, status: AgentState["status"] | null): string {
-  const doing = step === "plan" ? "planning" : step === "artifact" ? "building" : "working";
+  const doing = step === "plan" ? "planning" : step === "artifact" ? "building" : step === "item" ? "working" : "reviewing";
   switch (status) {
     case "working":
       return `Claude is ${doing}`;

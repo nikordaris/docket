@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 pub const PLAN: &str = "plan.md";
 pub const ARTIFACT: &str = "artifact.md";
+/// A pull request's review summary, in its folder `prs/<n>/` (see `sync`).
+pub const REVIEW_DOC: &str = "review.md";
 pub const FLOW_FILE: &str = "flow.json";
 pub const COMMENTS_FILE: &str = "comments.json";
 pub const OUTBOX: &str = "outbox";
@@ -45,12 +47,14 @@ pub enum Stage {
     Build,
 }
 
-/// Which of the item's two Claude sessions.
+/// Which of the item's Claude sessions: planning and build, and the review session for pull
+/// requests that aren't yours (yours are reviewed with the build session, which can change them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Plan,
     Build,
+    Review,
 }
 
 impl Mode {
@@ -58,6 +62,7 @@ impl Mode {
         match self {
             Mode::Plan => "plan",
             Mode::Build => "build",
+            Mode::Review => "review",
         }
     }
 
@@ -65,6 +70,7 @@ impl Mode {
         match s {
             "plan" => Some(Mode::Plan),
             "build" => Some(Mode::Build),
+            "review" => Some(Mode::Review),
             _ => None,
         }
     }
@@ -74,6 +80,7 @@ impl Mode {
         match self {
             Mode::Plan => PLAN,
             Mode::Build => ARTIFACT,
+            Mode::Review => REVIEW_DOC,
         }
     }
 
@@ -636,6 +643,72 @@ pub fn enqueue_prompt(store: &Store, slug: &str, mode: Mode, prompt: String) -> 
     enqueue(store, slug, mode, &b)
 }
 
+/// Delete the batches waiting in a session's outbox that `stale` picks (and their event files).
+pub fn drop_waiting(store: &Store, slug: &str, mode: Mode, stale: impl Fn(&Batch) -> bool) {
+    for e in std::fs::read_dir(outbox_dir(store, slug, mode)).into_iter().flatten().flatten() {
+        let b: Batch = read_json(&e.path());
+        if stale(&b) && std::fs::remove_file(e.path()).is_ok() {
+            if let Some(ev) = &b.event {
+                let _ = std::fs::remove_file(&ev.path);
+            }
+        }
+    }
+}
+
+/// One of the item's pull requests, as its source lists it in `payload.prs`.
+pub fn item_pr(store: &Store, slug: &str, pr: &str) -> Option<serde_json::Value> {
+    let item = store.read_item(slug).ok().flatten()?;
+    item.payload.get("prs")?.as_array()?.iter().find(|p| p.get("number").map(|n| n.to_string().trim_matches('"') == pr).unwrap_or(false)).cloned()
+}
+
+/// The session that works on pull request `pr`: the build session for yours (it can change them),
+/// the review session for anyone else's.
+pub fn mode_for_pr(store: &Store, slug: &str, pr: &str) -> Mode {
+    match item_pr(store, slug, pr).and_then(|p| p.get("role").and_then(|r| r.as_str()).map(str::to_string)).as_deref() {
+        Some("author") => Mode::Build,
+        _ => Mode::Review,
+    }
+}
+
+/// A pull request's folder in the item's data folder: `prs/<n>/`.
+pub fn pr_dir(store: &Store, slug: &str, pr: &str) -> Result<PathBuf, String> {
+    if pr.is_empty() || !pr.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("no pull request `{pr}`"));
+    }
+    Ok(doc_dir(store, slug).join(crate::sync::PRS).join(pr))
+}
+
+/// What the Build and Review steps show for a pull request.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrDocs {
+    pub description: Option<String>,
+    pub diff: Option<String>,
+    pub review: Option<String>,
+}
+
+pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
+    let dir = pr_dir(store, slug, pr)?;
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
+}
+
+/// Summarize: ask the session that works on `pr` (see [`mode_for_pr`]) to write its review summary.
+/// Returns that session, for the app to open.
+pub fn summarize(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
+    let dir = pr_dir(store, slug, pr)?;
+    let info = item_pr(store, slug, pr).ok_or_else(|| format!("the item has no pull request `{pr}`"))?;
+    let mode = mode_for_pr(store, slug, pr);
+    let data = serde_json::json!({
+        "pr": info,
+        "description": dir.join(crate::sync::PR_DOC),
+        "diff": dir.join(crate::sync::PR_DIFF),
+        "review": dir.join(REVIEW_DOC),
+    });
+    crate::events::emit_for(store, slug, mode, crate::events::SUMMARY_REQUESTED, Some(pr), data)?;
+    Ok(mode)
+}
+
 /// Claim the oldest batch in a session's outbox: move it to `delivered/` and return it. `None` if
 /// it's empty or someone else claimed it first. The hook scripts do the same in Python.
 pub fn claim(store: &Store, slug: &str, mode: Mode) -> Option<Batch> {
@@ -953,4 +1026,24 @@ mod tests {
         assert_eq!(render_batch(&b, Path::new("/d")), "Build it.\n");
     }
 
+
+    #[test]
+    fn summarize_asks_the_session_that_works_on_the_pr() {
+        let (_t, store) = setup();
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.payload = serde_json::json!({ "prs": [{ "number": 7, "role": "author" }, { "number": 8, "role": "reviewer" }] });
+        store.write_item(&i).unwrap();
+        assert_eq!(summarize(&store, SLUG, "7").unwrap(), Mode::Build, "yours: the build session");
+        assert_eq!(summarize(&store, SLUG, "8").unwrap(), Mode::Review, "someone else's: the review session");
+        let e = claim(&store, SLUG, Mode::Review).unwrap().event.unwrap();
+        assert_eq!((e.kind.as_str(), e.pr.as_deref()), (crate::events::SUMMARY_REQUESTED, Some("8")));
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
+        assert!(data["data"]["review"].as_str().unwrap().ends_with("prs/8/review.md"));
+        assert!(summarize(&store, SLUG, "9").unwrap_err().contains("no pull request"));
+        assert!(summarize(&store, SLUG, "../x").is_err());
+        // What the steps show.
+        std::fs::create_dir_all(doc_dir(&store, SLUG).join("prs/8")).unwrap();
+        std::fs::write(doc_dir(&store, SLUG).join("prs/8/changes.diff"), "diff").unwrap();
+        assert_eq!(pr_docs(&store, SLUG, "8").unwrap(), PrDocs { description: None, diff: Some("diff".into()), review: None });
+    }
 }

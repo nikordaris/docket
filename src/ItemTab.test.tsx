@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Flow, Item } from "./lib/api";
+import type { Flow, Item, Step } from "./lib/api";
 
 const api = vi.hoisted(() => ({
   buildPlan: vi.fn(async () => ({ agent: "dk-x-plan", cwd: "/d" })),
   implement: vi.fn(async (_slug: string, _force?: boolean): Promise<{ openThreads: number; unsent: number } | null> => null),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
+  prDocs: vi.fn(async (_slug: string, _pr: string): Promise<{ description: string | null; diff: string | null; review: string | null }> => ({ description: "# The PR", diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null })),
+  summarize: vi.fn(async () => "review" as const),
+  syncNow: vi.fn(async () => {}),
 }));
 const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -33,8 +36,8 @@ const item: Item = {
 };
 const flow = (o: Partial<Flow> = {}): Flow => ({ stage: "read", planLockedAt: null, plan: null, artifact: null, docs: {}, threads: [], ...o });
 
-function tab(f: Flow | null, step: "item" | "plan" | "artifact" = "item", onStep = vi.fn()) {
-  const props = { item, flow: f, doc: { name: "doc.md", content: "the PR" }, step, onStep, states: [], onChat: () => {}, onSelect: () => {} };
+function tab(f: Flow | null, step: Step = "item", onStep = vi.fn(), it: Item = item) {
+  const props = { item: it, flow: f, doc: { name: "doc.md", content: "the PR" }, step, onStep, states: [], onChat: () => {}, onSelect: () => {} };
   const r = render(<ItemTab {...props} />);
   return { onStep, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }
@@ -175,5 +178,36 @@ describe("ItemTab", () => {
     fireEvent.click(screen.getAllByRole("option")[0]);
     expect(onPr).toHaveBeenCalledWith(1);
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("a PR built elsewhere: Build is its description, Review its summary and changes", async () => {
+    const prs = [{ number: 7, branch: "fix", base: "main", author: "lee", role: "reviewer", state: "open", review: "pending", checks: "" }];
+    const it = { ...item, payload: { prs } };
+    const { onStep } = tab(flow(), "summary", vi.fn(), it);
+    // Nothing planned here: the PR is already at Review.
+    expect((stepButton(/^(✓ ?)?Build/) as HTMLButtonElement).disabled).toBe(false);
+    expect((stepButton(/^Review/) as HTMLButtonElement).getAttribute("aria-current")).toBe("step");
+    await screen.findByText(/No summary yet/);
+    fireEvent.click(screen.getByRole("button", { name: "Summarize" }));
+    await waitFor(() => expect(api.summarize).toHaveBeenCalledWith("s-1", "7"));
+    await waitFor(() => expect(onStep).toHaveBeenCalledWith("summary"));
+    expect(api.prDocs).toHaveBeenCalledWith("s-1", "7");
+    // Build opens the PR's description; the Plan tab is greyed out.
+    fireEvent.click(stepButton(/^(✓ ?)?Build/));
+    expect(onStep).toHaveBeenLastCalledWith("description");
+    cleanup();
+    tab(flow(), "changes", vi.fn(), it);
+    expect(await screen.findByText("x.ts")).toBeTruthy();
+    expect(screen.getByText("new")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.syncNow).toHaveBeenCalled());
+  });
+
+  it("with a summary, Review shows it and offers no Summarize", async () => {
+    api.prDocs.mockResolvedValueOnce({ description: null, diff: null, review: "# What changed" });
+    const prs = [{ number: 7, branch: "fix", base: "main", author: "lee", role: "reviewer", state: "open", review: "pending", checks: "" }];
+    tab(flow(), "summary", vi.fn(), { ...item, payload: { prs } });
+    expect(await screen.findByText("source doc: # What changed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Summarize" })).toBeNull();
   });
 });

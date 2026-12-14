@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Mode, type Page, type Step } from "./lib/api";
-import { modeOf, shownStep } from "./lib/flow";
+import { firstStep, modeOf, shownStep } from "./lib/flow";
+import { itemPrs, selectedPr } from "./lib/prs";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
@@ -29,10 +30,15 @@ function DocketChat({ name }: { name: string }) {
   return <SettingsChat session={s.session} onRetry={s.open} onExit={s.ended} where={`docket ${name}`} />;
 }
 
-const NO_CHATS: Record<Mode, Chat> = { plan: { state: "none" }, build: { state: "none" } };
-const MODES: Mode[] = ["plan", "build"];
-const errorChats = (msg: string): Record<Mode, Chat> => ({ plan: { state: "error", msg }, build: { state: "error", msg } });
-const SESSION_NAME: Record<Mode, string> = { plan: "planning", build: "build" };
+const NO_CHATS: Record<Mode, Chat> = { plan: { state: "none" }, build: { state: "none" }, review: { state: "none" } };
+const MODES: Mode[] = ["plan", "build", "review"];
+const errorChats = (msg: string): Record<Mode, Chat> => ({ plan: { state: "error", msg }, build: { state: "error", msg }, review: { state: "error", msg } });
+const SESSION_NAME: Record<Mode, string> = { plan: "planning", build: "build", review: "review" };
+const SESSION_ABOUT: Record<Mode, string> = {
+  plan: "The planning session researches and writes the plan; it changes no code.",
+  build: "The build session builds the locked plan and writes the Artifact. It also reviews and changes your pull requests.",
+  review: "The review session reviews pull requests that aren't yours: it summarizes them and answers your comments, and changes no code.",
+};
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
 
@@ -140,7 +146,7 @@ export default function App() {
   const [chats, setChats] = useState<Record<Mode, Chat>>(NO_CHATS);
   const setChat = (mode: Mode, c: Chat) => setChats((all) => ({ ...all, [mode]: c }));
   /** Panes shown for this item so far: they stay mounted (hidden) so switching steps keeps them. */
-  const [mounted, setMounted] = useState<Set<Step>>(new Set());
+  const [mounted, setMounted] = useState<Set<Mode | "item">>(new Set());
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
   const dockets = docketList ?? [];
@@ -398,9 +404,13 @@ export default function App() {
 
   // The chat panel follows the item's step: the docket's session on the item, the planning session on
   // the plan, the build session on the Artifact.
-  const chatStep: Step | null = item ? shownStep(flow, steps[item.slug] ?? "item") : null;
-  if (chatStep && chatOpen && !mounted.has(chatStep)) setMounted(new Set(mounted).add(chatStep));
-  const stepMode = chatStep ? modeOf(chatStep) : null;
+  const itemPr = item ? selectedPr(item, itemPrs(item), prSel[item.slug]) : null;
+  const stepOf = (it: Item) => steps[it.slug] ?? firstStep(flow?.stage ?? "read", !!itemPr);
+  const chatStep: Step | null = item ? shownStep(flow, stepOf(item), !!itemPr) : null;
+  const stepMode = chatStep ? modeOf(chatStep, itemPr?.role) : null;
+  // Panes are kept per session (and the docket's, on the item step), not per step.
+  const paneKey: Mode | "item" | null = chatStep ? (stepMode ?? "item") : null;
+  if (paneKey && chatOpen && !mounted.has(paneKey)) setMounted(new Set(mounted).add(paneKey));
   const anyLive = MODES.some((m) => chats[m].state === "live" || chats[m].state === "opening");
 
   const sessionPane = (it: Item, mode: Mode) => {
@@ -415,7 +425,7 @@ export default function App() {
         {c.state === "error" && <p className="error">{c.msg}</p>}
         {c.state === "ended" && <p>The chat detached or the {name} session ended.</p>}
         {c.state === "none" && (
-          <p>{mode === "plan" ? "The planning session researches and writes the plan; it changes no code." : "The build session builds the locked plan and writes the Artifact."}</p>
+          <p>{SESSION_ABOUT[mode]}</p>
         )}
         {c.state !== "opening" && (
           <div className="start-row">
@@ -451,7 +461,7 @@ export default function App() {
   const itemChat = item && chatStep && (
     <>
       {chatHead(
-        stepMode ? `${stepMode === "plan" ? "Planning" : "Build"} · ${item.title}` : item.docket ? `Docket · ${item.docket.name}` : "Claude",
+        stepMode ? `${{ plan: "Planning", build: "Build", review: "Review" }[stepMode]} · ${item.title}` : item.docket ? `Docket · ${item.docket.name}` : "Claude",
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
           {stepMode && (anyLive || item.session || !!item.docket?.dirs.length) && !MODES.some((m) => chats[m].state === "opening") && (
@@ -487,8 +497,8 @@ export default function App() {
       )}
       {MODES.map(
         (mode) =>
-          mounted.has(mode === "plan" ? "plan" : "artifact") && (
-            <div key={mode} className="chat-pane" hidden={stepMode !== mode} data-step={mode === "plan" ? "plan" : "artifact"}>
+          mounted.has(mode) && (
+            <div key={mode} className="chat-pane" hidden={stepMode !== mode} data-step={mode === "plan" ? "plan" : mode === "build" ? "artifact" : "review"}>
               {sessionPane(item, mode)}
             </div>
           ),
@@ -640,7 +650,7 @@ export default function App() {
                       item={item}
                       flow={flow}
                       doc={tabs.find((t) => t.name === "doc.md") ?? null}
-                      step={steps[item.slug] ?? "item"}
+                      step={stepOf(item)}
                       onStep={(st) => setSteps((all) => ({ ...all, [item.slug]: st }))}
                       states={agentStates}
                       onChat={() => !chatOpen && toggleChat()}

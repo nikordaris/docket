@@ -79,6 +79,8 @@ pub fn run() {
             app::agent_statuses,
             app::build_plan,
             app::implement,
+            app::summarize,
+            app::pr_docs,
             app::save_doc,
             app::mark_seen,
             app::add_comment,

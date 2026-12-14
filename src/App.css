@@ -374,3 +374,22 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .branch-current:disabled { cursor: default; opacity: 1; }
 .branch-menu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 320px; max-width: 480px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); }
 .branch-menu .pr-rows { margin: 0; }
+
+/* A pull request's changes on the Review step. */
+.changes-view { padding: 12px 16px 24px; overflow: auto; flex: 1; min-height: 0; }
+.changes-sum { margin-bottom: 8px; font-size: 12px; }
+.changes-view .add { color: #2e9e5b; }
+.changes-view .del { color: var(--err); }
+.change-file { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 12px; overflow: hidden; }
+.change-head { display: flex; align-items: center; gap: 8px; width: 100%; border: none; border-radius: 0; border-bottom: 1px solid var(--line); background: var(--sel); padding: 6px 10px; text-align: left; font-size: 12px; }
+.change-path { font-family: var(--mono, ui-monospace, monospace); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.change-note { padding: 8px 12px; font-size: 12px; }
+table.diff { width: 100%; border-collapse: collapse; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.5; }
+table.diff td { padding: 0 8px; vertical-align: top; }
+table.diff td.ln { width: 1%; min-width: 36px; text-align: right; color: var(--muted); user-select: none; white-space: nowrap; }
+table.diff td.code { white-space: pre-wrap; word-break: break-all; }
+table.diff .sign { display: inline-block; width: 1.2em; color: var(--muted); user-select: none; }
+table.diff tr.add td { background: color-mix(in srgb, #2e9e5b 12%, transparent); }
+table.diff tr.del td { background: color-mix(in srgb, var(--err) 12%, transparent); }
+table.diff tr.hunk td { color: var(--muted); background: color-mix(in srgb, var(--accent) 8%, transparent); padding: 2px 8px; }
+.subtab-action { margin-left: auto; font-size: 12px; }

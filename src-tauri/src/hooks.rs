@@ -193,6 +193,19 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             sb["filesystem"]["denyWrite"] = json!(s.dirs);
             sb
         }
+        Mode::Review => {
+            // Reviews someone else's pull request: reads the code and the web, writes only its
+            // review summaries in the item's folder. Plan and Artifact aren't its to change.
+            deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
+            deny.extend(edit_rules(&s.data.join(crate::flow::PLAN)));
+            deny.extend(edit_rules(&s.data.join(crate::flow::ARTIFACT)));
+            allow.push("WebSearch".into());
+            ask.push("WebFetch".into());
+            let mut sb = sandbox_json(&[]);
+            sb["filesystem"]["allowWrite"] = json!([]);
+            sb["filesystem"]["denyWrite"] = json!(s.dirs);
+            sb
+        }
         Mode::Build => {
             deny.extend(edit_rules(&s.data.join(crate::flow::PLAN)));
             deny.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
@@ -605,6 +618,23 @@ mod tests {
         std::fs::write(item.join("flow.json"), r#"{"stage":"build"}"#).unwrap();
         let plan = run_hook(&cmd(Mode::Plan));
         assert!(plan.contains("locked"), "{plan}");
+
+        // The review session: someone else's PRs, read-only, and where each PR's files are.
+        let review = run_hook(&cmd(Mode::Review));
+        assert!(review.contains("review session") && review.contains("Change no code") && review.contains("review.md"), "{review}");
+        assert!(review.contains(&item.join("prs").display().to_string()), "{review}");
+    }
+
+    #[test]
+    fn the_review_session_cannot_change_code_or_the_plan() {
+        let t = tempfile::tempdir().unwrap();
+        let (_store, v) = flow_item(&t, Mode::Review);
+        let deny: Vec<String> = serde_json::from_value(v["permissions"]["deny"].clone()).unwrap();
+        for f in ["plan.md", "artifact.md"] {
+            assert!(deny.iter().any(|r| r.starts_with("Edit(") && r.ends_with(&format!("{f})"))), "{f}: {deny:?}");
+        }
+        assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], serde_json::json!([]));
+        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" review"));
     }
 
     #[test]

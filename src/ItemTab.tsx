@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type Step } from "./lib/api";
+import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { itemPrs, selectedPr } from "./lib/prs";
 import { BranchSwitcher } from "./PrList";
+import { ChangesView } from "./ChangesView";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
 import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, shownStep, sourceKind, stateFor, statusText, unread } from "./lib/flow";
@@ -11,18 +12,19 @@ import { docOf, docText, modeOf, openQuestions, openThreads, queued, reached, sh
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
 
-const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact" };
-/** The stepper: the item, Build (the plan, then the Artifact), then Review. */
+const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact", description: "PR description", summary: "Summary", changes: "Changes" };
+/** The stepper: the item, Build (the plan, the Artifact, and the selected PR's description), then
+ * Review (the selected PR's summary and changes). */
 type Top = "item" | "build" | "review";
 const TOP: Top[] = ["item", "build", "review"];
 const TOP_LABEL: Record<Top, string> = { item: "Item", build: "Build", review: "Review" };
-const BUILD_DOCS: Step[] = ["plan", "artifact"];
+const SUBS: Record<Top, Step[]> = { item: ["item"], build: ["plan", "artifact", "description"], review: ["summary", "changes"] };
 
 /**
- * The item's pinned tab: a progress flow (the issue or PR → Build → Review; Build holds the Plan and
- * the Artifact) with one action button
- * that follows the stage (Build plan, then Implement, then none). Pressing it moves you to the next
- * step; nothing else ever switches the step.
+ * The item's pinned tab: a progress flow (the issue or PR → Build → Review) with one action button
+ * that follows the stage (Build plan, then Implement; Summarize on Review). Pressing it moves you to
+ * the next step; nothing else ever switches the step. A pull request built elsewhere has no plan:
+ * its Build is its description, and it opens on Review.
  */
 export function ItemTab(props: {
   item: Item;
@@ -39,15 +41,31 @@ export function ItemTab(props: {
   onPr?: (pr: number) => void;
 }) {
   const { item, flow, step } = props;
-  const [busy, setBusy] = useState<"plan" | "implement" | null>(null);
+  const [busy, setBusy] = useState<"plan" | "implement" | "summarize" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writing = useWriting(flow);
   const stage = flow?.stage ?? "read";
-  const can = reached(stage);
-  const shown = shownStep(flow, step);
-  const status = stateFor(props.states, item, shown);
   const prs = itemPrs(item);
   const pr = selectedPr(item, prs, props.pr);
+  const can = reached(stage, !!pr);
+  const shown = shownStep(flow, step, !!pr);
+  const status = stateFor(props.states, item, shown, pr?.role);
+  const docs = usePrDocs(item, pr?.number ?? null);
+  const topOf = (s: Step): Top => (SUBS.build.includes(s) ? "build" : SUBS.review.includes(s) ? "review" : "item");
+
+  const run = async (what: NonNullable<typeof busy>, f: () => Promise<unknown>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const summarize = () => pr && run("summarize", () => api.summarize(item.slug, String(pr.number)).then(() => props.onStep("summary")));
+  const refresh = () => item.docket && run("refresh", () => api.syncNow(item.docket!.name, item.source));
 
   const buildPlan = async () => {
     setBusy("plan");
@@ -129,16 +147,17 @@ export function ItemTab(props: {
       </header>
       <nav className="stepper" aria-label="Item flow">
         {TOP.map((t, i) => {
-          const subs = t === "build" ? BUILD_DOCS : t === "review" ? [] : [t as Step];
-          const on = t === "build" ? stage !== "read" : t === "review" ? false : true;
-          const here = t === "build" ? BUILD_DOCS.includes(shown) : shown === t;
+          const subs = SUBS[t];
+          const on = subs.some((x) => can.includes(x));
+          const here = topOf(shown) === t;
           const sts = subs.map(stepState).filter((x) => !!x);
-          const done = t === "item" && stage !== "read";
-          const blocked = !here && subs.some((s) => stateFor(props.states, item, s) === "blocked");
+          const done = t === "item" && (stage !== "read" || !!pr);
+          const blocked = !here && subs.some((x) => stateFor(props.states, item, x, pr?.role) === "blocked");
           const threads = sts.reduce((n, x) => n + x.threads, 0);
           const questions = sts.reduce((n, x) => n + x.questions, 0);
           const writingNow = sts.some((x) => x.writing);
-          const go = () => (t === "build" ? props.onStep(stage === "build" ? "artifact" : "plan") : props.onStep(t as Step));
+          const target: Step =
+            t === "build" ? (stage === "build" ? "artifact" : stage === "plan" ? "plan" : "description") : t === "review" ? "summary" : "item";
           return (
             <span key={t} className="step-wrap">
               {i > 0 && <span className="step-line" />}
@@ -146,8 +165,8 @@ export function ItemTab(props: {
                 className={`step ${here ? "on" : ""} ${done ? "done" : ""}`}
                 disabled={!on}
                 aria-current={here ? "step" : undefined}
-                onClick={here ? undefined : go}
-                title={t === "review" ? "Review opens once the item has a pull request" : TOP_LABEL[t]}
+                onClick={here ? undefined : () => props.onStep(target)}
+                title={t === "review" && !on ? "Review opens once the item has a pull request" : TOP_LABEL[t]}
               >
                 {done && <span className="tick">✓</span>}
                 {blocked && (
@@ -165,40 +184,53 @@ export function ItemTab(props: {
           );
         })}
         <span className="step-action">
-          {stage === "read" && (
+          {topOf(shown) === "review" && pr && docs && !docs.review && (
+            <button className="primary" onClick={summarize} disabled={!!busy} title="Ask Claude for a summary of this pull request: what changed, why, risks and questions">
+              {busy === "summarize" ? "Starting…" : "Summarize"}
+            </button>
+          )}
+          {topOf(shown) !== "review" && stage === "read" && (
             <button className="primary" onClick={buildPlan} disabled={!!busy}>
               {busy === "plan" ? "Starting…" : "Build plan"}
             </button>
           )}
-          {stage === "plan" && (
+          {topOf(shown) !== "review" && stage === "plan" && (
             <button className="primary" onClick={implement} disabled={!!busy || !!notReady} title={notReady ?? "Lock the plan and start building it"}>
               {busy === "implement" ? "Starting…" : "Implement"}
             </button>
           )}
         </span>
       </nav>
-      {BUILD_DOCS.includes(shown) && (
-        <nav className="subtabs" aria-label="Build">
-          {BUILD_DOCS.map((s) => {
-            const st = stepState(s);
-            return (
-              <button
-                key={s}
-                className={`subtab ${shown === s ? "on" : ""}`}
-                disabled={!can.includes(s)}
-                aria-current={shown === s ? "page" : undefined}
-                onClick={() => props.onStep(s)}
-                title={s === "plan" && stage === "build" ? "Plan (locked)" : LABEL[s]}
-              >
-                {LABEL[s]}
-                {s === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
-                {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
-                {st?.unread && !st.writing && <span className="unread" aria-label="Changed since you looked" />}
-                {!!st?.threads && <span className="count" title="Open threads">💬{st.threads}</span>}
-                {!!st?.questions && <span className="count question" title="Questions from Claude">?{st.questions}</span>}
-              </button>
-            );
-          })}
+      {topOf(shown) !== "item" && (
+        <nav className="subtabs" aria-label={TOP_LABEL[topOf(shown)]}>
+          {SUBS[topOf(shown)]
+            .filter((x) => x !== "description" || pr)
+            .map((x) => {
+              const st = stepState(x);
+              return (
+                <button
+                  key={x}
+                  className={`subtab ${shown === x ? "on" : ""}`}
+                  disabled={!can.includes(x)}
+                  aria-current={shown === x ? "page" : undefined}
+                  onClick={() => props.onStep(x)}
+                  title={x === "plan" && stage === "build" ? "Plan (locked)" : x === "plan" && !can.includes(x) ? "Nothing was planned here" : LABEL[x]}
+                >
+                  {LABEL[x]}
+                  {x === "description" && pr && <span className="muted"> #{pr.number}</span>}
+                  {x === "plan" && stage === "build" && <span className="muted"> (locked)</span>}
+                  {st?.writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
+                  {st?.unread && !st.writing && <span className="unread" aria-label="Changed since you looked" />}
+                  {!!st?.threads && <span className="count" title="Open threads">💬{st.threads}</span>}
+                  {!!st?.questions && <span className="count question" title="Questions from Claude">?{st.questions}</span>}
+                </button>
+              );
+            })}
+          {topOf(shown) === "review" && item.docket && (
+            <button className="link subtab-action" onClick={refresh} disabled={!!busy} title="Fetch the pull request again from the source">
+              {busy === "refresh" ? "Refreshing…" : "Refresh"}
+            </button>
+          )}
         </nav>
       )}
       {error && <div className="error item-error">{error}</div>}
@@ -208,6 +240,26 @@ export function ItemTab(props: {
             <DocView doc={props.doc} onSelect={props.onSelect} />
           ) : (
             <div className="doc-empty muted">Loading…</div>
+          )
+        ) : shown === "description" ? (
+          docs?.description ? (
+            <DocView doc={{ name: "pr.md", content: docs.description }} onSelect={props.onSelect} />
+          ) : (
+            <div className="doc-empty muted">{docs ? "The source hasn't given this pull request's description yet. Refresh to fetch it." : "Loading…"}</div>
+          )
+        ) : shown === "summary" ? (
+          docs?.review ? (
+            <DocView doc={{ name: "review.md", content: docs.review }} onSelect={props.onSelect} />
+          ) : (
+            <div className="doc-empty muted">
+              {docs ? "No summary yet. Summarize asks Claude to write one: what changed, why, the risks, and its questions." : "Loading…"}
+            </div>
+          )
+        ) : shown === "changes" ? (
+          docs?.diff != null ? (
+            <ChangesView diff={docs.diff} />
+          ) : (
+            <div className="doc-empty muted">{docs ? "The source hasn't given this pull request's changes yet. Refresh to fetch them." : "Loading…"}</div>
           )
         ) : flow ? (
           <DocPane
@@ -229,6 +281,25 @@ export function ItemTab(props: {
       </div>
     </div>
   );
+}
+
+/** The selected pull request's docs, read again whenever the item changes (sync, or Claude writing
+ * its summary). `null` while loading. */
+function usePrDocs(item: Item, pr: number | null): PrDocs | null {
+  const [docs, setDocs] = useState<{ key: string; docs: PrDocs } | null>(null);
+  const key = `${item.slug}:${pr}`;
+  useEffect(() => {
+    if (pr == null) return;
+    let live = true;
+    api
+      .prDocs(item.slug, String(pr))
+      .then((d) => live && setDocs({ key, docs: d }))
+      .catch(() => live && setDocs({ key, docs: { description: null, diff: null, review: null } }));
+    return () => {
+      live = false;
+    };
+  }, [item, pr, key]);
+  return docs?.key === key ? docs.docs : null;
 }
 
 /** Whether each doc changed within the last `WRITING_MS`, re-rendering when that runs out. */

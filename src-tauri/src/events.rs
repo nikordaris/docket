@@ -22,11 +22,22 @@ use std::path::{Path, PathBuf};
 pub const PLAN_REQUESTED: &str = "plan.requested";
 /// Implement: the build session builds the locked plan.
 pub const BUILD_REQUESTED: &str = "build.requested";
+/// Summarize, on Review: write a pull request's review summary.
+pub const SUMMARY_REQUESTED: &str = "summary.requested";
+/// What sync saw change in an item's pull requests. No default skills: the user adds them.
+pub const PR_OPENED: &str = "pr.opened";
+pub const PR_UPDATED: &str = "pr.updated";
+pub const PR_REVIEW_CHANGED: &str = "pr.review_changed";
+pub const PR_CHECKS_CHANGED: &str = "pr.checks_changed";
+pub const PR_MERGED: &str = "pr.merged";
+pub const PR_CLOSED: &str = "pr.closed";
+pub const ITEM_CLOSED_AT_SOURCE: &str = "item.closed_at_source";
 
 /// The skills every docket gets, as `(event type, SKILL.md)`.
 pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
     (PLAN_REQUESTED, include_str!("../skills/on-plan-requested/SKILL.md")),
     (BUILD_REQUESTED, include_str!("../skills/on-build-requested/SKILL.md")),
+    (SUMMARY_REQUESTED, include_str!("../skills/on-summary-requested/SKILL.md")),
 ];
 
 /// The folder of skills, inside a docket's (or Docket's own) folder.
@@ -51,6 +62,10 @@ pub struct EventRef {
     pub skill: String,
     /// The event's JSON file.
     pub path: PathBuf,
+    /// The pull request it's about, if any: a newer event of the same type for the same PR replaces
+    /// one still waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
 }
 
 impl EventRef {
@@ -150,6 +165,12 @@ fn now() -> u64 {
 /// it in the session's outbox. Returns `None`, sending nothing, when no skill handles it. The default
 /// skills are restored first, so the buttons always have theirs.
 pub fn emit(store: &Store, slug: &str, mode: Mode, kind: &str, data: serde_json::Value) -> Result<Option<EventRef>, String> {
+    emit_for(store, slug, mode, kind, None, data)
+}
+
+/// [`emit`] for an event about pull request `pr`. One still waiting in the outbox for the same
+/// type and PR is replaced, so a session that wasn't running gets the latest of each, not a backlog.
+pub fn emit_for(store: &Store, slug: &str, mode: Mode, kind: &str, pr: Option<&str>, data: serde_json::Value) -> Result<Option<EventRef>, String> {
     let skills = skills_dir(store, slug);
     if let Some(base) = skills.parent().and_then(Path::parent) {
         ensure_skills(base).map_err(|e| e.to_string())?;
@@ -161,12 +182,57 @@ pub fn emit(store: &Store, slug: &str, mode: Mode, kind: &str, data: serde_json:
     let dir = flow::doc_dir(store, slug).join(EVENTS);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{id}.json"));
-    let event = serde_json::json!({ "type": kind, "item": slug, "mode": mode.as_str(), "at": now(), "data": data });
+    let event = serde_json::json!({ "type": kind, "item": slug, "mode": mode.as_str(), "pr": pr, "at": now(), "data": data });
     write_atomic(&path, &serde_json::to_vec_pretty(&event).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let ev = EventRef { kind: kind.to_string(), skill: skill_name(kind), path };
+    let ev = EventRef { kind: kind.to_string(), skill: skill_name(kind), path, pr: pr.map(str::to_string) };
+    if pr.is_some() {
+        flow::drop_waiting(store, slug, mode, |b| b.event.as_ref().is_some_and(|e| e.kind == ev.kind && e.pr == ev.pr));
+    }
     let b = Batch { id: format!("{id}-e{}", mode.as_str()), event: Some(ev.clone()), ..Default::default() };
     flow::enqueue(store, slug, mode, &b)?;
     Ok(Some(ev))
+}
+
+/// The `pr.*` events between two `payload.prs` lists: `(type, PR number, the PR now)`. A PR that's
+/// new is `pr.opened`; one that changed state, review or checks gets that event; one that changed
+/// otherwise (new commits, comments) is `pr.updated`.
+pub fn pr_changes(old: &serde_json::Value, new: &serde_json::Value) -> Vec<(&'static str, String, serde_json::Value)> {
+    let list = |v: &serde_json::Value| -> Vec<serde_json::Value> { v.get("prs").and_then(|p| p.as_array()).cloned().unwrap_or_default() };
+    let num = |p: &serde_json::Value| p.get("number").map(|n| n.to_string().trim_matches('"').to_string()).unwrap_or_default();
+    let field = |p: &serde_json::Value, k: &str| p.get(k).cloned().unwrap_or(serde_json::Value::Null);
+    let before = list(old);
+    let mut out = vec![];
+    for p in list(new) {
+        let n = num(&p);
+        if n.is_empty() {
+            continue;
+        }
+        let Some(o) = before.iter().find(|o| num(o) == n) else {
+            out.push((PR_OPENED, n, p));
+            continue;
+        };
+        let mut changed = false;
+        if field(&p, "state") != field(o, "state") {
+            changed = true;
+            match field(&p, "state").as_str() {
+                Some("merged") => out.push((PR_MERGED, n.clone(), p.clone())),
+                Some("closed") => out.push((PR_CLOSED, n.clone(), p.clone())),
+                _ => changed = false,
+            }
+        }
+        if field(&p, "review") != field(o, "review") {
+            changed = true;
+            out.push((PR_REVIEW_CHANGED, n.clone(), p.clone()));
+        }
+        if field(&p, "checks") != field(o, "checks") {
+            changed = true;
+            out.push((PR_CHECKS_CHANGED, n.clone(), p.clone()));
+        }
+        if !changed && field(&p, "updatedAt") != field(o, "updatedAt") {
+            out.push((PR_UPDATED, n, p));
+        }
+    }
+    out
 }
 
 /// A short random suffix, so two events in the same second get their own files.
@@ -209,7 +275,7 @@ mod tests {
 
     #[test]
     fn events_invoke_their_skill_by_name() {
-        let ev = EventRef { kind: "plan.requested".into(), skill: "on-plan-requested".into(), path: "/d/events/1.json".into() };
+        let ev = EventRef { kind: "plan.requested".into(), skill: "on-plan-requested".into(), path: "/d/events/1.json".into(), pr: None };
         assert_eq!(ev.command(), "/on-plan-requested /d/events/1.json");
         assert!(ev.instruction().contains("invoke the `on-plan-requested` skill") && ev.instruction().contains("/d/events/1.json"));
     }
@@ -238,6 +304,45 @@ mod tests {
         std::fs::write(dir.join("SKILL.md"), "---\nname: on-pr-merged\n---\nTidy up.\n").unwrap();
         assert!(emit(&store, SLUG, Mode::Build, "pr.merged", serde_json::json!({})).unwrap().is_some());
         assert!(flow::has_outbox(&store, SLUG, Mode::Build));
+    }
+
+    #[test]
+    fn pr_changes_name_what_changed() {
+        use serde_json::json;
+        let pr = |n: u64, state: &str, review: &str, checks: &str, at: &str| json!({ "number": n, "state": state, "review": review, "checks": checks, "updatedAt": at });
+        let old = json!({ "prs": [pr(1, "open", "pending", "pending", "a"), pr(2, "open", "pending", "", "a"), pr(3, "open", "pending", "", "a")] });
+        let new = json!({ "prs": [pr(1, "open", "approved", "failing", "b"), pr(2, "merged", "pending", "", "b"), pr(3, "open", "pending", "", "b"), pr(4, "draft", "pending", "", "b")] });
+        let got: Vec<(&str, String)> = pr_changes(&old, &new).into_iter().map(|(k, n, _)| (k, n)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (PR_REVIEW_CHANGED, "1".into()),
+                (PR_CHECKS_CHANGED, "1".into()),
+                (PR_MERGED, "2".into()),
+                (PR_UPDATED, "3".into()),
+                (PR_OPENED, "4".into()),
+            ]
+        );
+        assert!(pr_changes(&new, &new).is_empty());
+        assert!(pr_changes(&json!(null), &json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_newer_event_for_the_same_pr_replaces_one_still_waiting() {
+        let (_t, store) = setup();
+        let dir = store.docket_dir("web").join(SKILLS).join("on-pr-checks-changed");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "x").unwrap();
+        let a = emit_for(&store, SLUG, Mode::Build, PR_CHECKS_CHANGED, Some("1"), serde_json::json!({ "checks": "pending" })).unwrap().unwrap();
+        emit_for(&store, SLUG, Mode::Build, PR_CHECKS_CHANGED, Some("2"), serde_json::json!({})).unwrap();
+        let c = emit_for(&store, SLUG, Mode::Build, PR_CHECKS_CHANGED, Some("1"), serde_json::json!({ "checks": "failing" })).unwrap().unwrap();
+        assert!(!a.path.exists(), "the stale event's file goes too");
+        let mut got = vec![];
+        while let Some(b) = flow::claim(&store, SLUG, Mode::Build) {
+            got.push(b.event.unwrap());
+        }
+        assert_eq!(got.iter().map(|e| e.pr.clone().unwrap()).collect::<Vec<_>>(), vec!["2", "1"]);
+        assert_eq!(got[1], c);
     }
 
     #[test]

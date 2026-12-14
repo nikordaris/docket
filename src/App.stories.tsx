@@ -146,19 +146,19 @@ export const ItemNoSession: Story = {
   }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await userEvent.click(await c.findByText("README: local setup is out of date"));
     await c.findByText("Docket · web-app");
     await c.findByRole("button", { name: "Build plan" });
   },
 };
 
 
-/** The item tab on the Item step: the PR, with Build plan, and Plan and Artifact greyed out. */
+/** The item tab on the Item step: an issue with no PR yet, with Build plan, and Build and Review greyed out. */
 export const ItemFlowRead: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await userEvent.click(await c.findByText("README: local setup is out of date"));
     await c.findByRole("button", { name: "Build plan" });
   },
 };
@@ -172,6 +172,41 @@ export const ItemPrStack: Story = {
     await userEvent.click(await c.findByText("Search results flicker when typing fast"));
     await userEvent.click(await c.findByRole("button", { name: /#401/ }));
     await c.findByRole("listbox", { name: "Show pull request" });
+  },
+};
+
+/** Someone else's PR, built elsewhere: it opens on Review, with nothing planned here and Summarize to
+ * ask the review session for a summary. */
+export const ItemReviewImport: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await c.findByRole("button", { name: "Summarize" });
+    await c.findByText(/No summary yet/);
+  },
+};
+
+/** Review of the first PR in a stack: Claude's summary of it. */
+export const ItemReviewSummary: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Search results flicker when typing fast"));
+    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await c.findByText("Search: debounce the input");
+  },
+};
+
+/** Review: the selected PR's changes, file by file. */
+export const ItemReviewChanges: Story = {
+  parameters: demo({ storage: WEB }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Search results flicker when typing fast"));
+    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
+    await c.findByText("src/lib/useDebounced.ts");
   },
 };
 

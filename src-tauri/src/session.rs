@@ -77,9 +77,10 @@ pub fn mode_label(slug: &str, mode: Mode) -> String {
     format!("{slug}-{}", mode.as_str())
 }
 
-/// Every agent name an item can have: both sessions, and the single one from before.
-pub fn item_agents(slug: &str) -> [String; 3] {
-    [mode_agent(slug, Mode::Plan), mode_agent(slug, Mode::Build), agent_name(slug)]
+/// Every agent name an item can have: its sessions, and the single one from before. The order
+/// matters to [`chat_agent`]: build, then review, then planning.
+pub fn item_agents(slug: &str) -> [String; 4] {
+    [mode_agent(slug, Mode::Plan), mode_agent(slug, Mode::Review), mode_agent(slug, Mode::Build), agent_name(slug)]
 }
 
 /// The session that fits the item's stage: the build session once the plan is locked, else the
@@ -150,7 +151,7 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     for a in item_agents(slug) {
         herdr.close_agent(&a).map_err(OpenError::Herdr)?;
     }
-    for label in [slug.to_string(), mode_label(slug, Mode::Plan), mode_label(slug, Mode::Build)] {
+    for label in [slug.to_string(), mode_label(slug, Mode::Plan), mode_label(slug, Mode::Build), mode_label(slug, Mode::Review)] {
         herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
     }
     let errors = match &item.docket {

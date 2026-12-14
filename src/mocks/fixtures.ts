@@ -1,5 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
+import type { PrDocs } from "../lib/api";
 import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
@@ -34,6 +35,8 @@ export interface State {
   flows: Record<string, Flow>;
   /** What each Claude session is doing. */
   agents: AgentState[];
+  /** Each pull request's description, diff and review summary, by `<slug>:<number>`. */
+  prDocs: Record<string, PrDocs>;
 }
 
 /** A flow at the start: nothing planned yet. */
@@ -275,7 +278,84 @@ export function defaultState(): State {
     toolSettings: { tools: {}, extraPath: [] },
     flows,
     agents,
+    prDocs: demoPrDocs(items),
   };
+}
+
+const SEARCH_DIFF = `diff --git a/src/search/SearchBox.tsx b/src/search/SearchBox.tsx
+index 3b1c2d0..8f9e7a1 100644
+--- a/src/search/SearchBox.tsx
++++ b/src/search/SearchBox.tsx
+@@ -1,14 +1,17 @@
+ import { useState } from "react";
++import { useDebounced } from "../lib/useDebounced";
+ import { search } from "./api";
+ 
+ export function SearchBox() {
+   const [query, setQuery] = useState("");
+   const [results, setResults] = useState<string[]>([]);
++  const debounced = useDebounced(query, 250);
+ 
+-  useEffect(() => {
+-    search(query).then(setResults);
+-  }, [query]);
++  useEffect(() => {
++    if (!debounced) return setResults([]);
++    search(debounced).then(setResults);
++  }, [debounced]);
+ 
+   return (
+     <div className="search">
+       <input value={query} onChange={(e) => setQuery(e.target.value)} />
+diff --git a/src/lib/useDebounced.ts b/src/lib/useDebounced.ts
+new file mode 100644
+index 0000000..a1b2c3d
+--- /dev/null
++++ b/src/lib/useDebounced.ts
+@@ -0,0 +1,9 @@
++import { useEffect, useState } from "react";
++
++/** The value, once it has stopped changing for ms. */
++export function useDebounced<T>(value: T, ms: number): T {
++  const [v, setV] = useState(value);
++  useEffect(() => {
++    const t = setTimeout(() => setV(value), ms);
++    return () => clearTimeout(t);
++  }, [value, ms]);
++  return v;
++}
+`;
+
+/** Each demo pull request's description and diff, and a review summary for some. */
+function demoPrDocs(items: Item[]): Record<string, PrDocs> {
+  const out: Record<string, PrDocs> = {};
+  for (const i of items) {
+    for (const p of ((i.payload as { prs?: { number: number; title: string; branch: string; base: string; author: string }[] } | null)?.prs ?? [])) {
+      out[`${i.slug}:${p.number}`] = {
+        description: `# ${p.title}\n\n${i.tags.repo}#${p.number} by @${p.author} · \`${p.branch}\` → \`${p.base}\`\n\n## Description\n\nCloses #${i.tags.issue ?? p.number}.\n`,
+        diff: SEARCH_DIFF,
+        review: null,
+      };
+    }
+  }
+  const debounce = items.find((i) => i.tags.issue === "398");
+  if (debounce)
+    out[`${debounce.slug}:401`].review = `# Search: debounce the input
+
+## What changed
+The search box now waits until typing pauses for 250 ms before it calls the server, through a new \`useDebounced\` hook. An empty query clears the results without a request.
+
+## Why
+Every keystroke started a request, and late answers overwrote newer ones: the flicker in #398.
+
+## Risks
+- Answers can still arrive out of order after a pause; #402 cancels stale requests.
+- No test covers the empty-query path.
+
+## Questions
+- Is 250 ms right for slow typists?
+`;
+  return out;
 }
 
 const CHECKOUT_PLAN = `# Plan: keep the cart when the session expires
