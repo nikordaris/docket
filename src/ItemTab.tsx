@@ -23,7 +23,7 @@ const SUBS: Record<Top, Step[]> = { item: ["item"], build: ["plan", "artifact", 
 
 /**
  * The item's pinned tab: a progress flow (the issue or PR → Build → Review) with one action button
- * that follows the stage (Build plan, then Implement; Summarize on Review). Pressing it moves you to
+ * that follows the stage (Build plan, then Implement; Review on Review). Pressing it moves you to
  * the next step; nothing else ever switches the step. A pull request built elsewhere has no plan:
  * its Build is its description, and it opens on Review.
  */
@@ -42,7 +42,7 @@ export function ItemTab(props: {
   onPr?: (pr: number) => void;
 }) {
   const { item, flow, step } = props;
-  const [busy, setBusy] = useState<"plan" | "implement" | "summarize" | "refresh" | "done" | null>(null);
+  const [busy, setBusy] = useState<"plan" | "implement" | "review" | "refresh" | "done" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writing = useWriting(flow);
   const stage = flow?.stage ?? "read";
@@ -69,7 +69,7 @@ export function ItemTab(props: {
       setBusy(null);
     }
   };
-  const summarize = () => pr && run("summarize", () => api.summarize(item.slug, String(pr.number)).then(() => props.onStep("summary")));
+  const review = () => pr && run("review", () => api.requestReview(item.slug, String(pr.number)).then(() => props.onStep("changes")));
   const refresh = () => item.docket && run("refresh", () => api.syncNow(item.docket!.name, item.source));
   const finished = item.status === "done" ? null : finishedAtSource(item, prs);
   // Done is yours: it never follows the source. Ask first if threads or comments would be left behind.
@@ -205,9 +205,18 @@ export function ItemTab(props: {
           );
         })}
         <span className="step-action">
-          {topOf(shown) === "review" && pr && docs && !docs.review && (
-            <button className="primary" onClick={summarize} disabled={!!busy} title="Ask Claude for a summary of this pull request: what changed, why, risks and questions">
-              {busy === "summarize" ? "Starting…" : "Summarize"}
+          {topOf(shown) === "review" && pr && docs && (
+            <button
+              className={docs.review ? "" : "primary"}
+              onClick={review}
+              disabled={!!busy}
+              title={
+                docs.review
+                  ? "Ask Claude to review this pull request again"
+                  : "Ask Claude to review this pull request: comments on the changes, and a summary of what changed, why, and its verdict"
+              }
+            >
+              {busy === "review" ? "Starting…" : "Review PR"}
             </button>
           )}
           {topOf(shown) === "review" && pr && docs && (
@@ -298,7 +307,6 @@ export function ItemTab(props: {
               doc={REVIEW_DOC}
               pr={prKey}
               session={prSession}
-              onSubmit={() => setSubmitting(true)}
               text={docs.review}
               editable={false}
               empty=""
@@ -311,7 +319,7 @@ export function ItemTab(props: {
             />
           ) : (
             <div className="doc-empty muted">
-              {docs ? "No summary yet. Summarize asks Claude to write one: what changed, why, the risks, and its questions." : "Loading…"}
+              {docs ? "No summary yet. Review PR asks Claude to review this pull request: it comments on the changes, and writes here what changed, why, and its verdict." : "Loading…"}
             </div>
           )
         ) : shown === "changes" ? (
@@ -322,9 +330,7 @@ export function ItemTab(props: {
               slug={item.slug}
               pr={prKey}
               threads={prThreads(flow, prKey, DIFF_DOC)}
-              queued={prUnsent}
               session={prSession}
-              onSubmit={() => setSubmitting(true)}
             />
           ) : (
             <div className="doc-empty muted">{docs ? "The source hasn't given this pull request's changes yet. Refresh to fetch them." : "Loading…"}</div>

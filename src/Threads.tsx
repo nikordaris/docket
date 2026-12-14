@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, threadOpen, type LineRef, type Thread, type ThreadDoc } from "./lib/api";
+import { api, threadOpen, type LineRef, type Thread } from "./lib/api";
 
 /** Where a new comment goes: the passage you selected (or the diff line). */
 export interface Draft {
@@ -18,30 +18,43 @@ export function awaitingReply(threads: Thread[]): Thread[] {
 }
 
 /**
- * A doc's comment threads, beside it. Your comments and replies queue until Submit (one way to send);
- * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same.
+ * What's going on with a doc's threads, above it: the Submit bar for your unsent comments (unless the
+ * header's Submit review sends them), what's waiting for Claude, and the last error. Your comments and
+ * replies queue until Submit; Claude always replies; only you resolve.
  */
-export function Threads(props: {
+export function ThreadsBar(props: {
   slug: string;
-  doc: ThreadDoc;
-  /** The pull request, for its summary's threads. */
-  pr?: string;
-  /** Who answers: "planning session", "build session"… */
-  session?: string;
-  /** Opens the Submit dialog instead of sending at once (a pull request's comments). */
-  onSubmit?: () => void;
   threads: Thread[];
-  /** Threads whose quoted text is no longer in the doc. */
-  missing: Set<string>;
-  canComment: boolean;
-  /** Your unsent messages that Submit sends. */
+  /** Your unsent messages that Submit sends; the bar shows only with `showSubmit`. */
   queued: number;
-  draft: Draft | null;
-  onDraftDone: () => void;
-  active: string | null;
-  onActive: (id: string | null) => void;
+  showSubmit: boolean;
+  /** Who answers: "planning session", "build session"… */
+  session: string;
+  error: string | null;
+  run: (f: () => Promise<unknown>) => Promise<boolean>;
 }) {
-  const { slug, threads } = props;
+  const awaiting = awaitingReply(props.threads);
+  const sending = awaiting.some((t) => t.messages[t.messages.length - 1].state === "submitted");
+  return (
+    <>
+      {props.showSubmit && props.queued > 0 && (
+        <div className="submit-bar">
+          <span>
+            {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
+          </span>
+          <button className="primary" onClick={() => props.run(() => api.submitComments(props.slug))}>
+            Submit ({props.queued})
+          </button>
+        </div>
+      )}
+      {awaiting.length > 0 && <Awaiting count={awaiting.length} sending={sending} session={props.session} />}
+      {props.error && <div className="error">{props.error}</div>}
+    </>
+  );
+}
+
+/** Run an API call for a thread, keeping its error to show. */
+export function useRun() {
   const [error, setError] = useState<string | null>(null);
   const run = async (f: () => Promise<unknown>) => {
     try {
@@ -53,57 +66,7 @@ export function Threads(props: {
       return false;
     }
   };
-  const open = threads.filter((t) => !t.resolved);
-  const done = threads.filter((t) => t.resolved);
-  // Your sent messages Claude hasn't answered yet: what happens after Submit, at a glance.
-  const awaiting = awaitingReply(open);
-  const sending = awaiting.some((t) => t.messages[t.messages.length - 1].state === "submitted");
-  const session = props.session ?? (props.doc === "plan.md" ? "planning session" : "build session");
-
-  return (
-    <aside className="threads" aria-label="Comments">
-      {props.queued > 0 && (
-        <div className="submit-bar">
-          <span>
-            {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
-          </span>
-          <button className="primary" onClick={() => (props.onSubmit ? props.onSubmit() : run(() => api.submitComments(slug)))}>
-            {props.onSubmit ? "Submit…" : `Submit (${props.queued})`}
-          </button>
-        </div>
-      )}
-      {awaiting.length > 0 && <Awaiting count={awaiting.length} sending={sending} session={session} />}
-      {error && <div className="error">{error}</div>}
-      {props.draft && (
-        <Composer
-          quote={props.draft.quote}
-          placeholder="Comment on this passage…"
-          onCancel={props.onDraftDone}
-          onSend={async (body) => {
-            const ok = await run(() =>
-              api.addComment(slug, { doc: props.doc, quote: props.draft!.quote, heading: props.draft!.heading, body, pr: props.pr }),
-            );
-            if (ok) props.onDraftDone();
-          }}
-        />
-      )}
-      {!threads.length && !props.draft && (
-        <p className="muted threads-empty">{props.canComment ? "Select text in the doc to comment on it." : "No comments."}</p>
-      )}
-      {[...open, ...done].map((t) => (
-        <ThreadCard
-          key={t.id}
-          thread={t}
-          missing={props.missing.has(t.id)}
-          active={props.active === t.id}
-          onActive={() => props.onActive(t.id)}
-          onDeactivate={() => props.active === t.id && props.onActive(null)}
-          run={run}
-          slug={slug}
-        />
-      ))}
-    </aside>
-  );
+  return { error, run };
 }
 
 /** What happens after Submit, at a glance. */

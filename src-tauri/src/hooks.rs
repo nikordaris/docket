@@ -177,7 +177,8 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
         json!({ "type": "command", "command": format!("{} {}", hook_command(tools, &s.bin.join(script), s.item), s.mode.as_str()) })
     };
     let hook = |script: &str| json!([{ "hooks": [cmd(script)] }]);
-    let edit_rules = |p: &Path| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p)));
+    // An Edit rule covers every tool that writes files (Write too); Claude Code warns that Write rules never match.
+    let edit_rules = |p: &Path| [format!("Edit({})", rule_path(p))];
     let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
     let mut allow = crate::mcp::allow_rules();
     let mut ask: Vec<String> = ASK.iter().map(|r| r.to_string()).collect();
@@ -359,7 +360,8 @@ mod tests {
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
+        assert!(!deny.iter().any(|r| r.starts_with("Write(")), "Write rules never match: {deny:?}");
+        for r in ["Edit(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         // Each hook knows which session it runs for.
@@ -380,7 +382,7 @@ mod tests {
     fn the_build_session_builds_offline_and_leaves_the_plan_alone() {
         let v = settings(Mode::Build);
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["WebSearch", "WebFetch", "Edit(//d/plan.md)", "Write(//d/plan.md)"] {
+        for r in ["WebSearch", "WebFetch", "Edit(//d/plan.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         assert!(!deny.iter().any(|r| r.contains("/w/code/wt")), "the worktree is writable: {deny:?}");
@@ -391,7 +393,7 @@ mod tests {
     fn the_planning_session_researches_but_changes_no_code() {
         let v = settings(Mode::Plan);
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["Edit(//w/code/wt/**)", "Write(//w/code/wt/**)", "Edit(//d/artifact.md)", "Write(//d/artifact.md)"] {
+        for r in ["Edit(//w/code/wt/**)", "Edit(//d/artifact.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         assert!(!deny.iter().any(|r| r.contains("plan.md") || r.starts_with("Web")), "{deny:?}");
@@ -421,7 +423,7 @@ mod tests {
         let deny = strs(&v["permissions"]["deny"]);
         let item = store.item_dir("s-abc");
         assert!(deny.contains(&format!("Edit({})", rule_path(&item.join("settings*.json")))), "{deny:?}");
-        assert!(deny.contains(&format!("Write({})", rule_path(&item.join("comments.json")))), "{deny:?}");
+        assert!(deny.contains(&format!("Edit({})", rule_path(&item.join("comments.json")))), "{deny:?}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
   prDocs: vi.fn(async (_slug: string, _pr: string): Promise<{ description: string | null; diff: string | null; review: string | null }> => ({ description: "# The PR", diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null })),
-  summarize: vi.fn(async () => "review" as const),
+  requestReview: vi.fn(async () => "review" as const),
   syncNow: vi.fn(async () => {}),
   addComment: vi.fn(async () => ({})),
   submitReview: vi.fn(async () => 1),
@@ -191,9 +191,9 @@ describe("ItemTab", () => {
     expect((stepButton(/^(✓ ?)?Build/) as HTMLButtonElement).disabled).toBe(false);
     expect((stepButton(/^Review/) as HTMLButtonElement).getAttribute("aria-current")).toBe("step");
     await screen.findByText(/No summary yet/);
-    fireEvent.click(screen.getByRole("button", { name: "Summarize" }));
-    await waitFor(() => expect(api.summarize).toHaveBeenCalledWith("s-1", "7"));
-    await waitFor(() => expect(onStep).toHaveBeenCalledWith("summary"));
+    fireEvent.click(screen.getByRole("button", { name: "Review PR" }));
+    await waitFor(() => expect(api.requestReview).toHaveBeenCalledWith("s-1", "7"));
+    await waitFor(() => expect(onStep).toHaveBeenCalledWith("changes"));
     expect(api.prDocs).toHaveBeenCalledWith("s-1", "7");
     // Build opens the PR's description; the Plan tab is greyed out.
     fireEvent.click(stepButton(/^(✓ ?)?Build/));
@@ -206,12 +206,12 @@ describe("ItemTab", () => {
     await waitFor(() => expect(api.syncNow).toHaveBeenCalled());
   });
 
-  it("with a summary, Review shows it and offers no Summarize", async () => {
+  it("with a summary, Review shows it and offers to review again", async () => {
     api.prDocs.mockResolvedValueOnce({ description: null, diff: null, review: "# What changed" });
     const prs = [{ number: 7, branch: "fix", base: "main", author: "lee", role: "reviewer", state: "open", review: "pending", checks: "" }];
     tab(flow(), "summary", vi.fn(), { ...item, payload: { prs } });
     expect(await screen.findByRole("heading", { name: "What changed" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Summarize" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Review PR" }).title).toContain("again");
     // Reviewers post or ask Claude; approving needs no comments.
     fireEvent.click(screen.getByRole("button", { name: /^Submit review/ }));
     const dialog = screen.getByRole("dialog");

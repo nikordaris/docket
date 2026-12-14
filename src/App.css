@@ -290,7 +290,7 @@ tr.reviewing td { background: var(--sel); }
 .step .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .step .count { font-size: 11px; color: var(--muted); }
 .step .count.question { color: var(--warn); font-weight: 600; }
-.step-action { margin-left: auto; }
+.step-action { margin-left: auto; display: flex; gap: 6px; }
 .subtabs { display: flex; gap: 4px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
 .subtab { display: inline-flex; align-items: center; gap: 5px; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 10px 6px; background: none; }
 .subtab.on { border-bottom-color: var(--accent); color: var(--accent); }
@@ -308,12 +308,16 @@ tr.reviewing td { background: var(--sel); }
 .doc-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }
 
 /* Comment threads beside the plan and the Artifact */
-.doc-pane.with-threads { flex-direction: row; }
 .doc-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 mark.anchor { background: color-mix(in srgb, var(--warn) 22%, transparent); color: inherit; border-radius: 2px; cursor: pointer; }
 mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent); }
-.threads { width: 300px; flex-shrink: 0; border-left: 1px solid var(--line); overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.threads-empty { font-size: 12px; padding: 4px; }
+mark.anchor.resolved { background: none; cursor: auto; }
+.doc-bar { display: flex; flex-direction: column; gap: 6px; padding: 6px 24px 0; }
+.doc-bar:empty { display: none; }
+.doc-bar .outdated { display: flex; flex-direction: column; gap: 6px; max-width: 640px; }
+.doc .inline-slot { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin: 6px 0 14px; font-size: 12px; line-height: 1.4; white-space: normal; }
+.doc .inline-slot:empty { display: none; }
+.doc .inline-slot blockquote { margin: 0; }
 .submit-bar { position: sticky; top: -8px; z-index: 1; display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 8px; background: var(--sel); border: 1px solid var(--accent); border-radius: 6px; font-size: 12px; }
 .thread { border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .thread.active { border-color: var(--accent); }
@@ -346,7 +350,6 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .step-body { container-type: inline-size; }
 .doc-tools button { white-space: nowrap; }
 @container (max-width: 760px) {
-  .threads { width: 38%; min-width: 180px; }
   .doc-main .doc { padding: 12px 16px 40px; }
 }
 

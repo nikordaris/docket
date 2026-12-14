@@ -23,7 +23,7 @@ pub const PLAN_REQUESTED: &str = "plan.requested";
 /// Implement: the build session builds the locked plan.
 pub const BUILD_REQUESTED: &str = "build.requested";
 /// Summarize, on Review: write a pull request's review summary.
-pub const SUMMARY_REQUESTED: &str = "summary.requested";
+pub const REVIEW_REQUESTED: &str = "review.requested";
 /// Submit, on a pull request's comments: post them as a review, or have the session answer them.
 pub const COMMENTS_SUBMITTED: &str = "comments.submitted";
 /// What sync saw change in an item's pull requests. No default skills: the user adds them.
@@ -41,7 +41,7 @@ pub const ITEM_DONE: &str = "item.done";
 pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
     (PLAN_REQUESTED, include_str!("../skills/on-plan-requested/SKILL.md")),
     (BUILD_REQUESTED, include_str!("../skills/on-build-requested/SKILL.md")),
-    (SUMMARY_REQUESTED, include_str!("../skills/on-summary-requested/SKILL.md")),
+    (REVIEW_REQUESTED, include_str!("../skills/on-review-requested/SKILL.md")),
     (COMMENTS_SUBMITTED, include_str!("../skills/on-comments-submitted/SKILL.md")),
 ];
 

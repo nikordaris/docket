@@ -158,17 +158,17 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         "pr": { "type": "string", "description": "The pull request, for its review.md or changes.diff." },
                         "line": {
                             "type": "object",
-                            "description": "For changes.diff: the line (quote is its text).",
+                            "description": "For changes.diff: the line. `new` numbers added and unchanged lines as in the new file, `old` removed lines as in the old file. Docket fills in `quote` with the line's text.",
                             "properties": { "path": { "type": "string" }, "side": { "type": "string", "enum": ["new", "old"] }, "line": { "type": "integer" } },
                             "required": ["path", "side", "line"],
                         },
-                        "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
+                        "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc (optional for changes.diff)." },
                         "heading": { "type": "string", "description": "The heading above the passage." },
                         "body": { "type": "string" },
                         "kind": { "type": "string", "enum": ["comment", "question"] },
                         "pick": { "type": "string" },
                     }),
-                    &["doc", "quote", "body"],
+                    &["doc", "body"],
                 ),
             ),
             tool(
@@ -820,6 +820,9 @@ mod tests {
         let mut i = inner.store.read_item(slug).unwrap().unwrap();
         i.payload = json!({ "prs": [{ "number": 8, "role": "reviewer" }] });
         inner.store.write_item(&i).unwrap();
+        let pr = flow::pr_dir(&inner.store, slug, "8").unwrap();
+        std::fs::create_dir_all(&pr).unwrap();
+        std::fs::write(pr.join("changes.diff"), "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,3 @@\n a\n b\n+x\n").unwrap();
         let line = json!({ "path": "a.rs", "side": "new", "line": 3 });
         let review = Caller::ItemAs(slug.into(), Mode::Review);
         let on_diff: flow::Thread = serde_json::from_value(

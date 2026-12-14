@@ -193,9 +193,10 @@ start fresh. You decide by editing that section or commenting on it. The build s
 told to continue (`gh pr checkout`) in the item's worktree before changing code.
 
 **Review** shows the item's pull requests, one at a time (pick one in the side panel or the header's branch switcher;
-stacks show as an indented chain). **Summary** is `prs/<n>/review.md`, which Claude writes when you press
-**Summarize**, and **Changes** is the diff. Comment on either: select text in the summary, or press **+** beside a
-diff line. **Submit review…** opens a dialog:
+stacks show as an indented chain). Press **Review PR** and Claude reviews it: it comments on lines in
+**Changes** (the diff), and writes **Summary** (`prs/<n>/review.md`): what changed and why, for a person, and its
+verdict. Reply to its comments, or resolve the ones you disagree with. Comment yourself in either tab: select text in
+the summary, or press **+** beside a diff line; threads show inline, under the passage or line. **Submit review…** opens a dialog:
 
 - On someone else's pull request (the **review session** works on it: it can read and run `gh`, but not change code):
   **Comment**, **Approve**, **Request changes** (posted as one GitHub review), or **Ask Claude** (answered here,
@@ -219,7 +220,7 @@ event runs a **skill** in the docket's `.claude/skills/`, which is shown in the 
 |---|---|---|
 | `plan.requested` | Build plan | `on-plan-requested`: research and write `plan.md` |
 | `build.requested` | Implement | `on-build-requested`: build the plan, keep `artifact.md`, open the PR |
-| `summary.requested` | Summarize | `on-summary-requested`: write the PR's `review.md` |
+| `review.requested` | Review PR | `on-review-requested`: comment on the changes, write the PR's `review.md` |
 | `comments.submitted` | Submit review | `on-comments-submitted`: post the review (then `mark_posted`), or answer the threads |
 | `item.done` | You set the item done | none |
 | `pr.opened`, `pr.updated`, `pr.review_changed`, `pr.checks_changed`, `pr.merged`, `pr.closed` | Sync sees a PR change | none |

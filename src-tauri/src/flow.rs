@@ -270,6 +270,7 @@ pub struct DocView {
 #[serde(rename_all = "camelCase")]
 pub struct NewComment {
     pub doc: String,
+    #[serde(default)]
     pub quote: String,
     #[serde(default)]
     pub heading: Option<String>,
@@ -335,6 +336,57 @@ fn write_comments(store: &Store, slug: &str, c: &Comments) -> Result<(), String>
 
 fn read_doc(store: &Store, slug: &str, doc: &str) -> Option<String> {
     std::fs::read_to_string(doc_dir(store, slug).join(doc)).ok()
+}
+
+/// The text of a diff line: in file `path` (its new or old name), on side `new` (added and unchanged
+/// lines, by new line number) or `old` (removed lines, by old line number).
+pub fn diff_line(diff: &str, at: &LineRef) -> Option<String> {
+    let (mut file, mut in_hunk, mut old, mut new) = (false, false, 0u32, 0u32);
+    for l in diff.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            file = rest.split(' ').any(|p| p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")) == Some(at.path.as_str()));
+            in_hunk = false;
+            continue;
+        }
+        if !file {
+            continue;
+        }
+        if let Some(h) = l.strip_prefix("@@ -") {
+            // `@@ -<old>[,n] +<new>[,n] @@`
+            let (o, n) = h.split_once(" +")?;
+            old = o.split(',').next()?.parse().ok()?;
+            new = n.split([',', ' ']).next()?.parse().ok()?;
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        let (kind, text) = l.split_at(l.len().min(1));
+        match kind {
+            "+" => {
+                if at.side == "new" && new == at.line {
+                    return Some(text.into());
+                }
+                new += 1;
+            }
+            "-" => {
+                if at.side == "old" && old == at.line {
+                    return Some(text.into());
+                }
+                old += 1;
+            }
+            " " | "" => {
+                if at.side == "new" && new == at.line {
+                    return Some(text.into());
+                }
+                old += 1;
+                new += 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `doc` is one of a pull request's commentable docs: its review summary or its changes.
@@ -528,9 +580,22 @@ pub fn authors_after(old: &str, old_authors: &[Author], new: &str, by: Author) -
 
 /// Start a thread. Yours queue until Submit; Claude's are delivered as written. New threads go on
 /// the doc of the current stage: the plan until it locks, then the Artifact.
-pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> Result<Thread, String> {
+pub fn add_comment(store: &Store, slug: &str, mut c: NewComment, author: Author) -> Result<Thread, String> {
     check_doc(&c.doc)?;
-    if c.quote.trim().is_empty() || c.body.trim().is_empty() {
+    // A diff line's text comes from the diff: it's what finds the line again when the diff moves.
+    if let (true, Some(l), Some(pr)) = (c.doc == crate::sync::PR_DIFF, &c.line, &c.pr) {
+        let diff = std::fs::read_to_string(pr_dir(store, slug, pr)?.join(crate::sync::PR_DIFF)).map_err(|_| format!("pull request {pr} has no changes yet"))?;
+        let text = diff_line(&diff, l).ok_or_else(|| {
+            format!("{} has no {} line {} in pull request {pr}'s changes (`new` counts added and unchanged lines in the new file, `old` removed ones in the old file)", l.path, l.side, l.line)
+        })?;
+        if !c.quote.trim().is_empty() && c.quote.trim() != text.trim() {
+            return Err(format!("{} {} line {} is `{}`, not `{}`: check the line number", l.path, l.side, l.line, text.trim(), c.quote.trim()));
+        }
+        c.quote = text;
+    } else if c.quote.trim().is_empty() {
+        return Err("a comment needs the quoted text and a message".into());
+    }
+    if c.body.trim().is_empty() {
         return Err("a comment needs the quoted text and a message".into());
     }
     if c.kind == Kind::Question {
@@ -848,9 +913,10 @@ pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
     Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
 }
 
-/// Summarize: ask the session that works on `pr` (see [`mode_for_pr`]) to write its review summary.
-/// Returns that session, for the app to open.
-pub fn summarize(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
+/// Review, on the Review step: ask the session that works on `pr` (see [`mode_for_pr`]) to review it:
+/// comments on lines of its changes, and a summary for a person to read. Returns that session, for
+/// the app to open.
+pub fn request_review(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
     let dir = pr_dir(store, slug, pr)?;
     let info = item_pr(store, slug, pr).ok_or_else(|| format!("the item has no pull request `{pr}`"))?;
     let mode = mode_for_pr(store, slug, pr);
@@ -860,7 +926,7 @@ pub fn summarize(store: &Store, slug: &str, pr: &str) -> Result<Mode, String> {
         "diff": dir.join(crate::sync::PR_DIFF),
         "review": dir.join(REVIEW_DOC),
     });
-    crate::events::emit_for(store, slug, mode, crate::events::SUMMARY_REQUESTED, Some(pr), data)?;
+    crate::events::emit_for(store, slug, mode, crate::events::REVIEW_REQUESTED, Some(pr), data)?;
     Ok(mode)
 }
 
@@ -1202,29 +1268,59 @@ mod tests {
 
 
     #[test]
-    fn summarize_asks_the_session_that_works_on_the_pr() {
+    fn review_asks_the_session_that_works_on_the_pr() {
         let (_t, store) = setup();
         let mut i = store.read_item(SLUG).unwrap().unwrap();
         i.payload = serde_json::json!({ "prs": [{ "number": 7, "role": "author" }, { "number": 8, "role": "reviewer" }] });
         store.write_item(&i).unwrap();
-        assert_eq!(summarize(&store, SLUG, "7").unwrap(), Mode::Build, "yours: the build session");
-        assert_eq!(summarize(&store, SLUG, "8").unwrap(), Mode::Review, "someone else's: the review session");
+        assert_eq!(request_review(&store, SLUG, "7").unwrap(), Mode::Build, "yours: the build session");
+        assert_eq!(request_review(&store, SLUG, "8").unwrap(), Mode::Review, "someone else's: the review session");
         let e = claim(&store, SLUG, Mode::Review).unwrap().event.unwrap();
-        assert_eq!((e.kind.as_str(), e.pr.as_deref()), (crate::events::SUMMARY_REQUESTED, Some("8")));
+        assert_eq!((e.kind.as_str(), e.pr.as_deref()), (crate::events::REVIEW_REQUESTED, Some("8")));
         let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.path).unwrap()).unwrap();
         assert!(data["data"]["review"].as_str().unwrap().ends_with("prs/8/review.md"));
-        assert!(summarize(&store, SLUG, "9").unwrap_err().contains("no pull request"));
-        assert!(summarize(&store, SLUG, "../x").is_err());
+        assert!(request_review(&store, SLUG, "9").unwrap_err().contains("no pull request"));
+        assert!(request_review(&store, SLUG, "../x").is_err());
         // What the steps show.
         std::fs::create_dir_all(doc_dir(&store, SLUG).join("prs/8")).unwrap();
         std::fs::write(doc_dir(&store, SLUG).join("prs/8/changes.diff"), "diff").unwrap();
         assert_eq!(pr_docs(&store, SLUG, "8").unwrap(), PrDocs { description: None, diff: Some("diff".into()), review: None });
     }
 
+    const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,3 @@\n fn main() {\n-    old();\n \n+let x = 1;\n";
+
     fn with_prs(store: &Store) {
         let mut i = store.read_item(SLUG).unwrap().unwrap();
         i.payload = serde_json::json!({ "prs": [{ "number": 7, "role": "author" }, { "number": 8, "role": "reviewer" }] });
         store.write_item(&i).unwrap();
+        for pr in ["7", "8"] {
+            let d = pr_dir(store, SLUG, pr).unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(crate::sync::PR_DIFF), DIFF).unwrap();
+        }
+    }
+
+    #[test]
+    fn diff_lines_are_found_by_side_and_number() {
+        let at = |side: &str, line| LineRef { path: "src/a.rs".into(), side: side.into(), line };
+        assert_eq!(diff_line(DIFF, &at("new", 10)).as_deref(), Some("fn main() {"));
+        assert_eq!(diff_line(DIFF, &at("old", 11)).as_deref(), Some("    old();"));
+        assert_eq!(diff_line(DIFF, &at("new", 11)).as_deref(), Some(""));
+        assert_eq!(diff_line(DIFF, &at("new", 12)).as_deref(), Some("let x = 1;"));
+        assert_eq!(diff_line(DIFF, &at("new", 13)), None);
+        assert_eq!(diff_line(DIFF, &LineRef { path: "b.rs".into(), ..at("new", 10) }), None);
+    }
+
+    #[test]
+    fn a_diff_comment_takes_its_lines_text_from_the_diff() {
+        let (_t, store) = setup();
+        with_prs(&store);
+        let t = add_comment(&store, SLUG, NewComment { quote: String::new(), ..on_line("8", "risky") }, Author::Claude).unwrap();
+        assert_eq!(t.quote, "let x = 1;");
+        let wrong = NewComment { line: Some(LineRef { path: "src/a.rs".into(), side: "new".into(), line: 10 }), ..on_line("8", "x") };
+        assert!(add_comment(&store, SLUG, wrong, Author::Claude).unwrap_err().contains("is `fn main() {`"));
+        let gone = NewComment { line: Some(LineRef { path: "src/a.rs".into(), side: "old".into(), line: 99 }), ..on_line("8", "x") };
+        assert!(add_comment(&store, SLUG, gone, Author::Claude).unwrap_err().contains("no old line 99"));
     }
 
     fn on_line(pr: &str, body: &str) -> NewComment {

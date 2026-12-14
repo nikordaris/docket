@@ -37,7 +37,7 @@ const SESSION_NAME: Record<Mode, string> = { plan: "planning", build: "build", r
 const SESSION_ABOUT: Record<Mode, string> = {
   plan: "The planning session researches and writes the plan; it changes no code.",
   build: "The build session builds the locked plan and writes the Artifact. It also reviews and changes your pull requests.",
-  review: "The review session reviews pull requests that aren't yours: it summarizes them and answers your comments, and changes no code.",
+  review: "The review session reviews pull requests that aren't yours: it reviews them (comments on the changes and a summary) and answers your comments, and changes no code.",
 };
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };

@@ -56,7 +56,7 @@ REVIEW_RULES = """You are this item's review session: you review pull requests o
 - Change no code: the worktrees are read-only to you. Read the code, the pull requests with gh (`gh pr view`,
   `gh pr diff`), and the web (WebSearch; WebFetch asks the user first). Don't check out branches.
 - Each pull request has a folder {prs}/<number>/ with its description (pr.md) and diff (changes.diff), which
-  Docket keeps up to date; write your review summary for it there as review.md when asked.
+  Docket keeps up to date; when asked to review it, comment on its lines and write the summary there as review.md.
 - Never post, comment or review on GitHub unless a Docket event's skill or the user asks."""
 
 THREAD_RULES = """The user comments on the plan, the Artifact and pull requests' review summaries and changes in threads, in

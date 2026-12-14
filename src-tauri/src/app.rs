@@ -611,14 +611,14 @@ pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<b
     .map_err(err)?
 }
 
-/// Summarize, on Review: ask the session that works on pull request `pr` (the build session for
-/// yours, the review session for anyone else's) to write its review summary, and open that session.
+/// Review, on the Review step: ask the session that works on pull request `pr` (the build session
+/// for yours, the review session for anyone else's) to review it, and open that session.
 #[tauri::command]
-pub async fn summarize(state: State<'_, AppState>, slug: String, pr: String) -> Result<flow::Mode, String> {
+pub async fn request_review(state: State<'_, AppState>, slug: String, pr: String) -> Result<flow::Mode, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mode = flow::summarize(&s.store, &slug, &pr)?;
+        let mode = flow::request_review(&s.store, &slug, &pr)?;
         session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, mode).map_err(err)?;
         Ok(mode)
     })

@@ -1,18 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
 import { selectionIn, type Selection } from "./lib/selection";
 import { api, type Author, type FlowDoc, type Thread, type ThreadDoc } from "./lib/api";
 import { anchor } from "./lib/anchors";
-import { Threads, type Draft } from "./Threads";
+import { Composer, ThreadCard, ThreadsBar, useRun, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
 import type { FileTab } from "./lib/files";
 
+/** A new comment, under the block its passage is in. */
+interface Compose extends Draft {
+  block: string;
+}
+
 /**
- * The plan or the Artifact: rendered Markdown. The plan has an Edit toggle until it locks (CodeMirror on
- * the source, saved through Docket so the change is yours); the Artifact is never editable. Showing it
- * marks it seen, and so does leaving it.
+ * A rendered Markdown doc with its comment threads inline, under the passage each one quotes (as the
+ * Changes tab shows them under their line): the plan, the Artifact, or a pull request's summary. The
+ * plan has an Edit toggle until it locks (CodeMirror on the source, saved through Docket so the change
+ * is yours). Showing a flow doc marks it seen, and so does leaving it.
  *
  * Blocks changed since you last looked are highlighted until you leave or press Mark read (the doc is
  * recorded as seen at once; the highlights keep the view you came in with). Where you've written some of
@@ -21,11 +28,10 @@ import type { FileTab } from "./lib/files";
 export function DocPane(props: {
   slug: string;
   doc: ThreadDoc;
-  /** The pull request, for its review summary (not marked seen; Submit opens the dialog). */
+  /** The pull request, for its review summary (not marked seen; the header's Submit review sends). */
   pr?: string;
   /** Who answers its threads. */
   session?: string;
-  onSubmit?: () => void;
   text: string | null;
   editable: boolean;
   /** Shown while there's no doc yet. */
@@ -49,28 +55,61 @@ export function DocPane(props: {
   const body = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const threadsRun = useRun();
   const html = useMemo(() => renderMarkdownLines(text ?? ""), [text]);
   // What you'd seen when you came in; changes since are highlighted until Mark read.
   const [baseline, setBaseline] = useState<string | null>(props.seen);
   const changed = useMemo(() => (baseline === null || text === null ? new Set<number>() : changedLines(baseline, text)), [baseline, text]);
   const showAuthors = props.authors.includes("you") && props.authors.includes("claude");
-  const [compose, setCompose] = useState<Draft | null>(null);
+  const [compose, setCompose] = useState<Compose | null>(null);
   const [active, setActive] = useState<string | null>(null);
   const [missing, setMissing] = useState<Set<string>>(new Set());
+  // Where threads show: a slot after the block their passage is in, by block key.
+  const slotEls = useRef(new Map<string, HTMLElement>());
+  const [placed, setPlaced] = useState<{ slots: [string, HTMLElement][]; at: Map<string, string> }>({ slots: [], at: new Map() });
 
+  const docThreads = props.threads.filter((t) => t.doc === doc);
+  const anchorKey = JSON.stringify(docThreads.map((t) => [t.id, t.quote, t.heading, t.resolved]));
   // Mark each thread's passage after every render of the doc (React leaves the marks alone until the
-  // HTML changes). Threads whose text is gone are listed as "text changed".
-  // Resolved threads aren't marked, unless you're looking at one (expanded or reopened).
-  const shownThreads = props.threads.filter((t) => !t.resolved || t.id === active);
-  const anchorKey = JSON.stringify(shownThreads.map((t) => [t.id, t.quote, t.heading]));
+  // HTML changes), and put a slot for its card after the passage's block. Resolved threads keep their
+  // place but lose the highlight, unless you're looking at one.
   useLayoutEffect(() => {
-    if (!body.current) return;
-    markBlocks(body.current, changed, showAuthors ? props.authors : []);
-    const gone = anchor(body.current, shownThreads);
-    for (const m of Array.from(body.current.querySelectorAll("mark.anchor"))) m.classList.toggle("active", (m as HTMLElement).dataset.thread === active);
+    const root = body.current;
+    if (!root) return;
+    // Take the slots out while marking, so their text (quotes!) isn't matched.
+    for (const el of slotEls.current.values()) el.remove();
+    markBlocks(root, changed, showAuthors ? props.authors : []);
+    const gone = anchor(root, docThreads);
+    const at = new Map<string, string>();
+    const blocks = new Map<string, Element>();
+    for (const m of Array.from(root.querySelectorAll<HTMLElement>("mark.anchor"))) {
+      const id = m.dataset.thread!;
+      const t = docThreads.find((x) => x.id === id);
+      m.classList.toggle("active", id === active);
+      m.classList.toggle("resolved", !!t?.resolved && id !== active);
+      if (at.has(id)) continue;
+      const b = blockOf(m, root);
+      if (!b) continue;
+      at.set(id, keyOf(b, root));
+      blocks.set(keyOf(b, root), b);
+    }
+    if (compose) {
+      // The innermost block with that key, as `blockOf` picks for marks.
+      const b = Array.from(root.children).find((c) => keyOf(c, root) === compose.block) ?? Array.from(root.querySelectorAll(`[data-line="${compose.block}"]`)).pop();
+      if (b) blocks.set(compose.block, b);
+    }
+    const slots: [string, HTMLElement][] = [];
+    for (const [key, b] of blocks) {
+      const el = slotEls.current.get(key) ?? Object.assign(document.createElement("div"), { className: "inline-slot" });
+      slotEls.current.set(key, el);
+      b.after(el);
+      slots.push([key, el]);
+    }
+    for (const key of [...slotEls.current.keys()]) if (!blocks.has(key)) slotEls.current.delete(key);
+    setPlaced((was) => (sameSlots(was.slots, slots) && sameMap(was.at, at) ? was : { slots, at }));
     setMissing((was) => ([...was].sort().join() === [...gone].sort().join() ? was : gone));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, anchorKey, active, draft === null, changed, showAuthors, props.authors.join()]);
+  }, [html, anchorKey, active, compose?.block, draft === null, changed, showAuthors, props.authors.join()]);
 
   // Seen when shown, and again when you leave (whatever arrived while you read it).
   const seenDoc = props.pr ? null : (doc as FlowDoc);
@@ -97,12 +136,29 @@ export function DocPane(props: {
   const tab: FileTab | null =
     draft === null ? null : { path: doc, label: doc, content: draft, saved: text ?? "", readOnly: false, diskChanged: null, problem: null };
 
-  const docThreads = props.threads.filter((t) => t.doc === doc);
+  const card = (t: Thread, isMissing: boolean) => (
+    <ThreadCard
+      key={t.id}
+      slug={slug}
+      thread={t}
+      missing={isMissing}
+      active={active === t.id}
+      onActive={() => setActive(t.id)}
+      onDeactivate={() => active === t.id && setActive(null)}
+      run={threadsRun.run}
+    />
+  );
+  const lost = docThreads.filter((t) => missing.has(t.id));
+  const session = props.session ?? (doc === "plan.md" ? "planning session" : "build session");
+  const inSlot = (e: React.SyntheticEvent) => !!(e.target as HTMLElement).closest?.(".inline-slot");
+
   return (
-    <div className="doc-pane with-threads">
-      <div className="doc-main">
+    <div className="doc-pane">
       <div className="doc-tools">
         {props.note && <span className="muted">{props.note}</span>}
+        {props.canComment && text !== null && draft === null && !docThreads.length && (
+          <span className="muted small">Select text to comment on it.</span>
+        )}
         {changed.size > 0 && draft === null && (
           <button onClick={() => setBaseline(text)} title="Clear the highlights on what changed since you last looked">
             Mark read
@@ -123,6 +179,24 @@ export function DocPane(props: {
           </>
         )}
       </div>
+      {text !== null && draft === null && (
+        <div className="doc-bar">
+          <ThreadsBar
+            slug={slug}
+            threads={docThreads}
+            queued={props.queued}
+            showSubmit={!props.pr}
+            session={session}
+            error={threadsRun.error}
+            run={threadsRun.run}
+          />
+          {lost.length > 0 && (
+            <section className="outdated" aria-label="Comments whose text changed">
+              {lost.map((t) => card(t, true))}
+            </section>
+          )}
+        </div>
+      )}
       {tab ? (
         <FileEditor tab={tab} onEdit={setDraft} onSave={save} onReload={() => {}} onKeep={() => {}} onSelect={() => {}} />
       ) : text === null ? (
@@ -133,6 +207,7 @@ export function DocPane(props: {
           ref={body}
           dangerouslySetInnerHTML={{ __html: html }}
           onClick={(e) => {
+            if (inSlot(e)) return;
             const mark = (e.target as HTMLElement).closest("mark.anchor") as HTMLElement | null;
             if (mark?.dataset.thread) setActive(mark.dataset.thread);
             const a = (e.target as HTMLElement).closest("a");
@@ -142,37 +217,75 @@ export function DocPane(props: {
               if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
             }
           }}
-          onMouseUp={() => {
-            const s = body.current && selectionIn(body.current, doc);
+          onMouseUp={(e) => {
+            if (inSlot(e) || !body.current) return;
+            const s = selectionIn(body.current, doc);
             if (!s) return;
-            if (props.canComment) setCompose({ quote: s.text, heading: s.heading ?? null });
-            else props.onSelect(s);
+            if (!props.canComment) return props.onSelect(s);
+            const range = window.getSelection()!.getRangeAt(0);
+            const b = blockOf(range.startContainer, body.current);
+            if (b) setCompose({ quote: s.text, heading: s.heading ?? null, block: keyOf(b, body.current) });
           }}
         />
       )}
-      </div>
-      {text !== null && (
-        <Threads
-          slug={slug}
-          doc={doc}
-          pr={props.pr}
-          session={props.session}
-          onSubmit={props.onSubmit}
-          threads={docThreads}
-          missing={missing}
-          canComment={props.canComment}
-          queued={props.queued}
-          draft={compose}
-          onDraftDone={() => {
-            setCompose(null);
-            window.getSelection()?.removeAllRanges();
-          }}
-          active={active}
-          onActive={setActive}
-        />
-      )}
+      {draft === null &&
+        placed.slots.map(([key, el]) =>
+          createPortal(
+            <>
+              {docThreads.filter((t) => placed.at.get(t.id) === key).map((t) => card(t, false))}
+              {compose?.block === key && (
+                <Composer
+                  quote={compose.quote}
+                  placeholder="Comment on this passage…"
+                  onCancel={() => setCompose(null)}
+                  onSend={async (body) => {
+                    const ok = await threadsRun.run(() => api.addComment(slug, { doc, quote: compose.quote, heading: compose.heading, body, pr: props.pr }));
+                    if (ok) {
+                      setCompose(null);
+                      window.getSelection()?.removeAllRanges();
+                    }
+                  }}
+                />
+              )}
+            </>,
+            el,
+            key,
+          ),
+        )}
     </div>
   );
+}
+
+const TABLE_PART = /^(TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|CAPTION|COLGROUP|COL)$/;
+
+/** The block a node is in, for its threads to show under: the innermost block with a source line (a
+ * paragraph, a list item, a heading), or the whole table for anything in one. */
+function blockOf(node: Node, root: HTMLElement): Element | null {
+  let el: Element | null = node instanceof Element ? node : node.parentElement;
+  const table = el?.closest("table");
+  if (table && root.contains(table)) el = table;
+  el = el?.closest("[data-line]") ?? el;
+  if (el && TABLE_PART.test(el.tagName)) el = el.closest("table");
+  // Fall back to the top-level block.
+  if (!el || !root.contains(el) || el === root) {
+    el = node instanceof Element ? node : node.parentElement;
+    while (el && el.parentElement !== root) el = el.parentElement;
+  }
+  return el && el !== root ? el : null;
+}
+
+/** A block's key: its source line, else its place among the doc's top-level blocks. */
+function keyOf(el: Element, root: HTMLElement): string {
+  const line = (el as HTMLElement).dataset?.line;
+  return line ?? `top:${Array.from(root.children).indexOf(el)}`;
+}
+
+function sameSlots(a: [string, HTMLElement][], b: [string, HTMLElement][]) {
+  return a.length === b.length && a.every(([k, el], i) => b[i][0] === k && b[i][1] === el);
+}
+
+function sameMap(a: Map<string, string>, b: Map<string, string>) {
+  return a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 }
 
 /**

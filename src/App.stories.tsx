@@ -175,14 +175,14 @@ export const ItemPrStack: Story = {
   },
 };
 
-/** Someone else's PR, built elsewhere: it opens on Review, with nothing planned here and Summarize to
- * ask the review session for a summary. */
+/** Someone else's PR, built elsewhere: it opens on Review, with nothing planned here and Review PR to
+ * ask the review session to review it. */
 export const ItemReviewImport: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
-    await c.findByRole("button", { name: "Summarize" });
+    await c.findByRole("button", { name: "Review PR" });
     await c.findByText(/No summary yet/);
   },
 };
@@ -193,7 +193,7 @@ export const ItemReviewSummary: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Search results flicker when typing fast"));
-    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Review(?! PR)/ }));
     await c.findByText("Search: debounce the input");
   },
 };
@@ -204,7 +204,7 @@ export const ItemReviewChanges: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Search results flicker when typing fast"));
-    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Review(?! PR)/ }));
     await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
     await c.findByText("src/lib/useDebounced.ts");
   },
@@ -216,7 +216,7 @@ export const ItemReviewThreads: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Search results flicker when typing fast"));
-    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Review(?! PR)/ }));
     await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
     await c.findByText("250 ms feels slow on a fast connection. Could the wait be a prop?");
   },
@@ -230,7 +230,7 @@ export const ItemReviewSubmit: Story = {
     await userEvent.click(await c.findByText("Search results flicker when typing fast"));
     await userEvent.click(await c.findByRole("button", { name: /PRs ▾/ }));
     await userEvent.click(within(await c.findByRole("listbox", { name: "Show pull request" })).getByRole("option", { name: /#396/ }));
-    await userEvent.click(await c.findByRole("button", { name: /^Review/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Review(?! PR)/ }));
     await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
     await userEvent.click(await c.findByRole("button", { name: /^Submit review/ }));
     await c.findByRole("dialog");

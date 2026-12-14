@@ -105,15 +105,29 @@ export const handlers = {
     mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
   prDocs: ({ slug, pr }, s) => structuredClone(s.prDocs[`${slug}:${pr}`] ?? { description: null, diff: null, review: null }),
-  summarize: ({ slug, pr }, s) => {
+  requestReview: ({ slug, pr }, s) => {
     const p = ((item(s, slug).payload as { prs?: { number: number; role: string }[] } | null)?.prs ?? []).find((x) => String(x.number) === pr);
     if (!p) throw new Error(`the item has no pull request \`${pr}\``);
     const mode: Mode = p.role === "author" ? "build" : "review";
     startSession(s, slug, mode);
-    // The fake session writes its summary a moment later.
+    // The fake session comments on a line and writes its summary a moment later.
     setTimeout(() => {
       const d = (s.prDocs[`${slug}:${pr}`] ??= { description: null, diff: null, review: null });
-      d.review = `# Summary of #${pr}\n\n## What changed\n\nThe search box waits for typing to pause before it asks the server.\n\n## Risks\n\n- Slow typists see results later.\n\n## Questions\n\n- Is 250 ms the right wait?\n`;
+      d.review = `# Summary of #${pr}\n\n## What changed\n\nThe search box waits for typing to pause before it asks the server.\n\n## Why\n\nEvery keystroke started a request.\n\n## Review\n\nReady with small fixes: a slow answer can still overwrite a newer one.\n`;
+      const quote = "    search(debounced).then(setResults);";
+      if (d.diff?.includes(`+${quote}`))
+        flowOf(s, slug).threads.push({
+          id: `t${++nextId}`,
+          doc: "changes.diff",
+          pr,
+          line: { path: "src/search/SearchBox.tsx", side: "new", line: 12 },
+          quote,
+          by: "claude",
+          kind: "comment",
+          resolved: false,
+          readonly: false,
+          messages: [{ id: `m${++nextId}`, author: "claude", body: "A slow answer can still land after a newer one and overwrite it. Ignore results for a stale query.", at: nowSecs(), state: "delivered" }],
+        });
       changed("items-changed");
     }, 400);
     return mode;

@@ -158,12 +158,12 @@ describe("DocPane threads", () => {
     r.rerender(<DocPane {...props} threads={[thread({ resolved: true })]} />);
     expect(screen.getByText(/✓ Resolved/)).toBeTruthy();
     expect(screen.queryByText("Why three?")).toBeNull();
-    expect(document.querySelector("mark.anchor")).toBeNull();
+    expect(document.querySelector("mark.anchor:not(.resolved)")).toBeNull();
     fireEvent.click(screen.getByText(/✓ Resolved/));
     expect(screen.getByText("Why three?")).toBeTruthy();
     expect(document.querySelector('mark.anchor[data-thread="t1"]')).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
-    expect(document.querySelector("mark.anchor")).toBeNull();
+    expect(document.querySelector("mark.anchor:not(.resolved)")).toBeNull();
   });
 });
 
@@ -197,5 +197,27 @@ describe("DocPane highlights", () => {
     cleanup();
     pane({ text: now, seen: now, authors: mixed.map(() => "claude") });
     expect(document.querySelectorAll(".doc .by-claude")).toHaveLength(0);
+  });
+});
+
+describe("DocPane inline threads", () => {
+  it("shows each thread under the block its passage is in, and a new comment under the selection", () => {
+    const text = "# Built\n\nFirst paragraph.\n\nThe client retries three times, then gives up.\n\nLast paragraph.";
+    render(
+      <DocPane slug="s-1" doc="artifact.md" text={text} editable={false} empty="" seen={null} authors={[]} canComment queued={0} onSelect={() => {}} threads={[thread()]} />,
+    );
+    const card = screen.getByText("Why three?").closest(".thread")!;
+    const slot = card.closest(".inline-slot")!;
+    expect(slot.previousElementSibling?.textContent).toContain("The client retries three times");
+    expect(slot.nextElementSibling?.textContent).toContain("Last paragraph.");
+    // Select text in the first paragraph: the composer opens under it.
+    const p = screen.getByText("First paragraph.");
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.mouseUp(p);
+    const box = screen.getByPlaceholderText("Comment on this passage…").closest(".inline-slot")!;
+    expect(box.previousElementSibling).toBe(p);
   });
 });

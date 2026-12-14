@@ -14,12 +14,8 @@ export function ChangesView(props: {
   pr?: string;
   /** This pull request's threads on its changes. */
   threads?: Thread[];
-  /** Your unsent messages on this pull request (its summary too). */
-  queued?: number;
   /** Who answers: "review session" or "build session". */
   session?: string;
-  /** Opens the Submit dialog. */
-  onSubmit?: () => void;
 }) {
   const { slug, pr, threads = [] } = props;
   const files = useMemo(() => parseDiff(props.diff), [props.diff]);
@@ -70,16 +66,6 @@ export function ChangesView(props: {
       <div className="changes-sum muted">
         {files.length} file{files.length > 1 ? "s" : ""} · <span className="add">+{total[0]}</span> <span className="del">−{total[1]}</span>
       </div>
-      {!!props.queued && props.onSubmit && (
-        <div className="submit-bar">
-          <span>
-            {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
-          </span>
-          <button className="primary" onClick={props.onSubmit}>
-            Submit…
-          </button>
-        </div>
-      )}
       {awaiting.length > 0 && (
         <Awaiting
           count={awaiting.length}
