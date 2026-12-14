@@ -220,4 +220,34 @@ describe("DocPane inline threads", () => {
     const box = screen.getByPlaceholderText("Comment on this passage…").closest(".inline-slot")!;
     expect(box.previousElementSibling).toBe(p);
   });
+
+  it("opens a comment on a list's first item under that item, not under the whole list", () => {
+    render(
+      <DocPane slug="s-1" doc="artifact.md" text={"- First item\n- Second item\n\nAfter."} editable={false} empty="" seen={null} authors={[]} canComment queued={0} onSelect={() => {}} threads={[]} />,
+    );
+    const li = screen.getByText("First item");
+    const range = document.createRange();
+    range.selectNodeContents(li);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.mouseUp(li);
+    const box = screen.getByPlaceholderText("Comment on this passage…").closest(".inline-slot")!;
+    expect(box.previousElementSibling).toBe(li.closest("li"));
+  });
+
+  it("leaves the comments in place when another arrives, so the doc keeps its height and your scroll", () => {
+    const text = "# Built\n\nFirst paragraph.\n\nThe client retries three times, then gives up.";
+    const props = { slug: "s-1", doc: "artifact.md" as const, text, editable: false, empty: "", seen: null, authors: [], canComment: true, queued: 0, onSelect: () => {} };
+    const r = render(<DocPane {...props} threads={[thread()]} />);
+    const slot = screen.getByText("Why three?").closest(".inline-slot")!;
+    const removed: Node[] = [];
+    const watch = new MutationObserver((ms) => ms.forEach((m) => removed.push(...Array.from(m.removedNodes))));
+    watch.observe(slot.parentElement!, { childList: true, subtree: true });
+    r.rerender(<DocPane {...props} threads={[thread(), thread({ id: "t2", quote: "First paragraph", messages: [{ id: "m2", author: "you", body: "Second", at: 0, state: "delivered" }] })]} />);
+    watch.takeRecords().forEach((m) => removed.push(...Array.from(m.removedNodes)));
+    watch.disconnect();
+    expect(removed.filter((n) => n instanceof HTMLElement && n.classList.contains("inline-slot"))).toEqual([]);
+    expect(screen.getByText("Why three?").closest(".inline-slot")).toBe(slot);
+    expect(screen.getByText("Second").closest(".inline-slot")!.previousElementSibling?.textContent).toBe("First paragraph.");
+  });
 });

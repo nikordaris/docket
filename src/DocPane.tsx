@@ -76,10 +76,11 @@ export function DocPane(props: {
   useLayoutEffect(() => {
     const root = body.current;
     if (!root) return;
-    // Take the slots out while marking, so their text (quotes!) isn't matched.
-    for (const el of slotEls.current.values()) el.remove();
+    // The slots stay where they are while marking (taking them out would shorten the doc and lose
+    // your scroll place); their text (quotes!) is skipped instead.
+    const scrolled = root.scrollTop;
     markBlocks(root, changed, showAuthors ? props.authors : []);
-    const gone = anchor(root, docThreads);
+    const gone = anchor(root, docThreads, ".inline-slot");
     const at = new Map<string, string>();
     const blocks = new Map<string, Element>();
     for (const m of Array.from(root.querySelectorAll<HTMLElement>("mark.anchor"))) {
@@ -94,18 +95,22 @@ export function DocPane(props: {
       blocks.set(keyOf(b, root), b);
     }
     if (compose) {
-      // The innermost block with that key, as `blockOf` picks for marks.
-      const b = Array.from(root.children).find((c) => keyOf(c, root) === compose.block) ?? Array.from(root.querySelectorAll(`[data-line="${compose.block}"]`)).pop();
+      const b = blockAt(compose.block, root);
       if (b) blocks.set(compose.block, b);
     }
     const slots: [string, HTMLElement][] = [];
     for (const [key, b] of blocks) {
       const el = slotEls.current.get(key) ?? Object.assign(document.createElement("div"), { className: "inline-slot" });
       slotEls.current.set(key, el);
-      b.after(el);
+      if (b.nextElementSibling !== el) b.after(el);
       slots.push([key, el]);
     }
-    for (const key of [...slotEls.current.keys()]) if (!blocks.has(key)) slotEls.current.delete(key);
+    for (const [key, el] of [...slotEls.current]) {
+      if (blocks.has(key)) continue;
+      el.remove();
+      slotEls.current.delete(key);
+    }
+    if (root.scrollTop !== scrolled) root.scrollTop = scrolled;
     setPlaced((was) => (sameSlots(was.slots, slots) && sameMap(was.at, at) ? was : { slots, at }));
     setMissing((was) => ([...was].sort().join() === [...gone].sort().join() ? was : gone));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -274,10 +279,24 @@ function blockOf(node: Node, root: HTMLElement): Element | null {
   return el && el !== root ? el : null;
 }
 
+/** The block `keyOf` gave `key`, as `blockOf` picks it: a list's first item, not the list that starts on
+ * the same line. */
+function blockAt(key: string, root: HTMLElement): Element | null {
+  if (key.startsWith("top:")) return topBlocks(root)[Number(key.slice(4))] ?? null;
+  const all = Array.from(root.querySelectorAll(`[data-line="${key}"]`)).filter((el) => !el.closest(".inline-slot"));
+  const last = all.pop();
+  return last ? blockOf(last, root) : null;
+}
+
 /** A block's key: its source line, else its place among the doc's top-level blocks. */
 function keyOf(el: Element, root: HTMLElement): string {
   const line = (el as HTMLElement).dataset?.line;
-  return line ?? `top:${Array.from(root.children).indexOf(el)}`;
+  return line ?? `top:${topBlocks(root).indexOf(el)}`;
+}
+
+/** The doc's own top-level blocks (not the slots between them). */
+function topBlocks(root: HTMLElement): Element[] {
+  return Array.from(root.children).filter((c) => !c.classList.contains("inline-slot"));
 }
 
 function sameSlots(a: [string, HTMLElement][], b: [string, HTMLElement][]) {

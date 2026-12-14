@@ -8,9 +8,17 @@ export interface Anchorable {
 
 const MARK = "mark.anchor";
 
+/** Whether `node` is inside an element matching `skip` (under `root`). */
+function skipped(node: Node, root: HTMLElement, skip?: string) {
+  const el = node instanceof Element ? node : node.parentElement;
+  const hit = skip ? el?.closest(skip) : null;
+  return !!hit && root.contains(hit);
+}
+
 /** Remove the marks a previous `anchor` added, leaving the text as it was. */
-export function clearAnchors(root: HTMLElement) {
+export function clearAnchors(root: HTMLElement, skip?: string) {
   for (const m of Array.from(root.querySelectorAll(MARK))) {
+    if (skipped(m, root, skip)) continue;
     const parent = m.parentNode!;
     while (m.firstChild) parent.insertBefore(m.firstChild, m);
     parent.removeChild(m);
@@ -19,11 +27,12 @@ export function clearAnchors(root: HTMLElement) {
 }
 
 /** Every text node under `root`, with where its non-space characters start in the doc's text. */
-function textMap(root: HTMLElement) {
+function textMap(root: HTMLElement, skip?: string) {
   const nodes: { node: Text; chars: number[] }[] = [];
   let flat = "";
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (skipped(n, root, skip)) continue;
     const t = n as Text;
     const chars: number[] = [];
     const s = t.data;
@@ -38,9 +47,10 @@ function textMap(root: HTMLElement) {
 }
 
 /** Where heading `h`'s text starts in the flattened doc, or -1. */
-function headingAt(root: HTMLElement, flat: string, nodes: { node: Text; chars: number[] }[], h: string): number {
+function headingAt(root: HTMLElement, flat: string, nodes: { node: Text; chars: number[] }[], h: string, skip?: string): number {
   const want = h.replace(/\s+/g, "");
   for (const el of Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6"))) {
+    if (skipped(el, root, skip)) continue;
     if ((el.textContent ?? "").replace(/\s+/g, "") !== want) continue;
     let pos = 0;
     for (const { node, chars } of nodes) {
@@ -54,20 +64,21 @@ function headingAt(root: HTMLElement, flat: string, nodes: { node: Text; chars: 
 /**
  * Wrap each thread's quote in `<mark class="anchor" data-thread="id">`: the first match under its heading,
  * else the first anywhere. Whitespace is ignored when matching, so a quote that spans paragraphs or
- * formatting still lands. Returns the ids of threads whose text is no longer there.
+ * formatting still lands. Returns the ids of threads whose text is no longer there. Text inside elements
+ * matching `skip` (things shown in the doc that aren't part of it) is left alone.
  */
-export function anchor(root: HTMLElement, threads: Anchorable[]): Set<string> {
-  clearAnchors(root);
+export function anchor(root: HTMLElement, threads: Anchorable[], skip?: string): Set<string> {
+  clearAnchors(root, skip);
   const missing = new Set<string>();
   for (const t of threads) {
     // Each pass changes the text nodes, so map them again.
-    const { nodes, flat } = textMap(root);
+    const { nodes, flat } = textMap(root, skip);
     const q = t.quote.replace(/\s+/g, "");
     if (!q) {
       missing.add(t.id);
       continue;
     }
-    const from = t.heading ? Math.max(0, headingAt(root, flat, nodes, t.heading)) : 0;
+    const from = t.heading ? Math.max(0, headingAt(root, flat, nodes, t.heading, skip)) : 0;
     let at = flat.indexOf(q, from);
     if (at < 0) at = flat.indexOf(q);
     if (at < 0) {
