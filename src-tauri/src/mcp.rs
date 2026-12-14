@@ -168,7 +168,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                  and why. Then keep working on whatever doesn't depend on the answer.",
                 obj(
                     json!({
-                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT, crate::flow::REVIEW_DOC, crate::sync::PR_DIFF] },
+                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT, crate::flow::BUILD_DIFF, crate::flow::REVIEW_DOC, crate::sync::PR_DIFF] },
                         "pr": { "type": "string", "description": "The pull request, for its review.md or changes.diff." },
                         "line": {
                             "type": "object",

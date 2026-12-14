@@ -301,6 +301,22 @@ export const ItemFlowPublish: Story = {
   },
 };
 
+/** Build's Changes: what the build changed in the worktree, committed or not, to comment on before
+ * Publish. The comment queues until Submit, which sends it to the build session. */
+export const ItemFlowBuildChanges: Story = {
+  parameters: ItemFlowPublish.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("README: local setup is out of date"));
+    await userEvent.click(await c.findByRole("button", { name: /^Build/ }));
+    await userEvent.click(await c.findByRole("button", { name: /^Changes/ }));
+    await userEvent.click(await c.findByRole("button", { name: "Comment on README.md line 6" }));
+    await userEvent.type(await c.findByPlaceholderText("Comment on this line…"), "Say where the label is defined.");
+    await userEvent.click(await c.findByRole("button", { name: "Add" }));
+    await c.findByText(/1 unsent comment/);
+  },
+};
+
 /** Threads beside the Artifact in every state; replying to Claude's question queues it until Submit. */
 export const ItemFlowThreads: Story = {
   parameters: demo({ storage: { ...WEB, "docket.steps": JSON.stringify({ [CHECKOUT]: "artifact" }) } }),

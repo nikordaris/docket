@@ -22,6 +22,7 @@ describe("mock backend", () => {
       listItems: () => api.listItems(),
       readDocs: () => api.readDocs(slug),
       prDocs: () => api.prDocs(slug, "412"),
+      buildChanges: () => api.buildChanges(slug).catch(() => {}),
       requestReview: () => api.requestReview(slug, "412"),
       publish: () => api.publish(slug).catch(() => {}),
       itemRoots: () => api.itemRoots(slug),

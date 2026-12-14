@@ -13,6 +13,28 @@ import { removalOf } from "../lib/removeSource";
 import { threadOpen, type AgentState, type Flow, type Mode, type Thread } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
+const BUILD_DIFF_DEMO = [
+  "diff --git a/src/api/compat.ts b/src/api/compat.ts",
+  "new file mode 100644",
+  "--- /dev/null",
+  "+++ b/src/api/compat.ts",
+  "@@ -0,0 +1,4 @@",
+  "+/** Fails CI when a pull request breaks the API that installed apps use. */",
+  "+export function breaking(base: string, head: string): string[] {",
+  "+  return diffSchemas(base, head).filter((c) => c.criticality === \"BREAKING\");",
+  "+}",
+  "diff --git a/README.md b/README.md",
+  "--- a/README.md",
+  "+++ b/README.md",
+  "@@ -3,3 +3,4 @@",
+  " ## CI",
+  " ",
+  "-Every pull request runs the tests.",
+  "+Every pull request runs the tests, and checks the API for breaking changes.",
+  "+Label it `breaking-api` when that's intended.",
+  "",
+].join("\n");
+
 type Api = typeof api;
 // The invoke arguments are the command's named arguments; handlers read the ones they need.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -105,6 +127,11 @@ export const handlers = {
     mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
   prDocs: ({ slug, pr }, s) => structuredClone(s.prDocs[`${slug}:${pr}`] ?? { description: null, diff: null, review: null }),
+  // The fake worktree: the same small change for every item being built.
+  buildChanges: ({ slug }, s) => {
+    if (!findItem(s, slug)?.docket) throw new Error(`no item \`${slug}\``);
+    return BUILD_DIFF_DEMO;
+  },
   publish: ({ slug }, s) => {
     if (flowOf(s, slug).stage !== "build") throw new Error("Publish is for an item that's being built: press Implement first");
     startSession(s, slug, "build");

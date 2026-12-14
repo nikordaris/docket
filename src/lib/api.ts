@@ -122,9 +122,10 @@ export type Page =
   | { kind: "source"; docket: string; name: string | null }
   | { kind: "workspace"; docket: string; name: string };
 
-/** What the item tab shows: the item itself (issue or PR); under Build its plan, its Artifact, or a
- * pull request's description; under Review a pull request's summary or its changes. */
-export type Step = "item" | "plan" | "artifact" | "description" | "summary" | "changes";
+/** What the item tab shows: the item itself (issue or PR); under Build its plan, its Artifact, the
+ * build's changes in its worktrees, or a pull request's description; under Review a pull request's
+ * summary or its changes. */
+export type Step = "item" | "plan" | "artifact" | "build-changes" | "description" | "summary" | "changes";
 /** How far the item's flow has got: reading it, shaping the plan, building (the plan is locked). */
 export type Stage = "read" | "plan" | "build";
 /** One of an item's Claude sessions: planning, build, and review (for pull requests that aren't yours). */
@@ -143,7 +144,9 @@ export type FlowDoc = typeof PLAN_DOC | typeof ARTIFACT_DOC;
 /** A pull request's review summary and its changes, in `prs/<n>/`. */
 export const REVIEW_DOC = "review.md";
 export const DIFF_DOC = "changes.diff";
-export type ThreadDoc = FlowDoc | typeof REVIEW_DOC | typeof DIFF_DOC;
+/** The build's changes in the item's worktrees against their base branch (the Build step's Changes). */
+export const BUILD_DIFF = "build.diff";
+export type ThreadDoc = FlowDoc | typeof BUILD_DIFF | typeof REVIEW_DOC | typeof DIFF_DOC;
 
 /** The diff line a thread is on: `new` for added and unchanged lines, `old` for removed ones. */
 export interface LineRef {
@@ -294,6 +297,8 @@ export const api = {
    * by default opens the pull request that takes the item to Review. */
   publish: (slug: string) => invoke<void>("publish", { slug }),
   prDocs: (slug: string, pr: string) => invoke<PrDocs>("pr_docs", { slug, pr }),
+  /** Diff the item's worktrees against their base branch now (committed or not, new files too). */
+  buildChanges: (slug: string) => invoke<string>("build_changes", { slug }),
   /** Save your edit of the plan (only before it locks). */
   saveDoc: (slug: string, doc: FlowDoc, text: string) => invoke<void>("save_doc", { slug, doc, text }),
   /** You've looked at `doc`: nothing in it is new any more. */

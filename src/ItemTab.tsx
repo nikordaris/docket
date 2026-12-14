@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, PLAN_DOC, ARTIFACT_DOC, DIFF_DOC, REVIEW_DOC, threadOpen, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
+import { api, PLAN_DOC, ARTIFACT_DOC, BUILD_DIFF, DIFF_DOC, REVIEW_DOC, threadOpen, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type PrDocs, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { ask } from "./lib/ask";
 import { finishedAtSource, itemPrs, selectedPr } from "./lib/prs";
@@ -13,13 +13,13 @@ import { docOf, docText, modeOf, openQuestions, openThreads, prQueued, prThreads
 /** How long a doc counts as "being written" after it last changed while its session works. */
 const WRITING_MS = 20_000;
 
-const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact", description: "PR description", summary: "Summary", changes: "Changes" };
-/** The stepper: the item, Build (the plan, the Artifact, and the selected PR's description), then
+const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Artifact", "build-changes": "Changes", description: "PR description", summary: "Summary", changes: "Changes" };
+/** The stepper: the item, Build (the plan, the Artifact, the build's changes, and the selected PR's description), then
  * Review (the selected PR's summary and changes). */
 type Top = "item" | "build" | "review";
 const TOP: Top[] = ["item", "build", "review"];
 const TOP_LABEL: Record<Top, string> = { item: "Item", build: "Build", review: "Review" };
-const SUBS: Record<Top, Step[]> = { item: ["item"], build: ["plan", "artifact", "description"], review: ["summary", "changes"] };
+const SUBS: Record<Top, Step[]> = { item: ["item"], build: ["plan", "artifact", "build-changes", "description"], review: ["summary", "changes"] };
 
 /**
  * The item's pinned tab: a progress flow (the issue or PR → Build → Review) with one action button
@@ -52,6 +52,7 @@ export function ItemTab(props: {
   const shown = shownStep(flow, step, !!pr);
   const status = stateFor(props.states, item, shown, pr?.role);
   const docs = usePrDocs(item, pr?.number ?? null);
+  const buildDiff = useBuildChanges(item, shown === "build-changes", stateFor(props.states, item, "artifact"));
   const [submitting, setSubmitting] = useState(false);
   const prKey = pr ? String(pr.number) : undefined;
   const prUnsent = prQueued(flow, prKey);
@@ -134,6 +135,9 @@ export function ItemTab(props: {
     if ((s === "summary" || s === "changes") && pr) {
       const open = prThreads(flow, prKey, s === "summary" ? REVIEW_DOC : DIFF_DOC).filter(threadOpen);
       return { unread: false, threads: open.length, questions: 0, writing: false };
+    }
+    if (s === "build-changes") {
+      return flow ? { unread: false, threads: openThreads(flow, BUILD_DIFF), questions: openQuestions(flow, BUILD_DIFF), writing: false } : null;
     }
     const doc = docOf(s);
     if (!doc || !flow) return null;
@@ -265,7 +269,7 @@ export function ItemTab(props: {
       {topOf(shown) !== "item" && (
         <nav className="subtabs" aria-label={TOP_LABEL[topOf(shown)]}>
           {SUBS[topOf(shown)]
-            .filter((x) => x !== "description" || pr)
+            .filter((x) => (x !== "description" || pr) && (x !== "build-changes" || stage === "build"))
             .map((x) => {
               const st = stepState(x);
               return (
@@ -275,7 +279,7 @@ export function ItemTab(props: {
                   disabled={!can.includes(x)}
                   aria-current={shown === x ? "page" : undefined}
                   onClick={() => props.onStep(x)}
-                  title={x === "plan" && stage === "build" ? "Plan (locked)" : x === "plan" && !can.includes(x) ? "Nothing was planned here" : LABEL[x]}
+                  title={x === "build-changes" ? "What the build changed in the item's worktrees, committed or not: review it before you publish" : x === "plan" && stage === "build" ? "Plan (locked)" : x === "plan" && !can.includes(x) ? "Nothing was planned here" : LABEL[x]}
                 >
                   {LABEL[x]}
                   {x === "description" && pr && <span className="muted"> #{pr.number}</span>}
@@ -333,6 +337,22 @@ export function ItemTab(props: {
             <div className="doc-empty muted">
               {docs ? "No summary yet. Review PR asks Claude to review this pull request: it comments on the changes, and writes here what changed, why, and its verdict." : "Loading…"}
             </div>
+          )
+        ) : shown === "build-changes" ? (
+          buildDiff.error ? (
+            <div className="doc-empty error">{buildDiff.error}</div>
+          ) : buildDiff.diff != null && flow ? (
+            <ChangesView
+              key={`${item.slug}:build-changes`}
+              doc={BUILD_DIFF}
+              diff={buildDiff.diff}
+              slug={item.slug}
+              threads={flow.threads.filter((t) => t.doc === BUILD_DIFF)}
+              session="build session"
+              queued={queued(flow)}
+            />
+          ) : (
+            <div className="doc-empty muted">Loading…</div>
           )
         ) : shown === "changes" ? (
           docs?.diff != null ? (
@@ -400,6 +420,24 @@ function usePrDocs(item: Item, pr: number | null): PrDocs | null {
     };
   }, [item, pr, key]);
   return docs?.key === key ? docs.docs : null;
+}
+
+/** The build's changes in the item's worktrees, diffed again whenever you open them and whenever the
+ * build session stops or starts working. */
+function useBuildChanges(item: Item, active: boolean, session: AgentState["status"] | null): { diff: string | null; error: string | null } {
+  const [got, setGot] = useState<{ diff: string | null; error: string | null }>({ diff: null, error: null });
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    api
+      .buildChanges(item.slug)
+      .then((diff) => live && setGot({ diff, error: null }))
+      .catch((e) => live && setGot({ diff: null, error: String(e) }));
+    return () => {
+      live = false;
+    };
+  }, [item.slug, active, session]);
+  return got;
 }
 
 /** Whether each doc changed within the last `WRITING_MS`, re-rendering when that runs out. */

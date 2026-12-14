@@ -194,6 +194,11 @@ branch, state and what it already does, and where the build picks up: continue o
 start fresh. You decide by editing that section or commenting on it. The build session checks out the branch it's
 told to continue (`gh pr checkout`) in the item's worktree before changing code.
 
+Build's **Changes** shows what the build changed in the item's worktrees against the branch they came from (`origin/HEAD`,
+else main or master), committed or not, new files included. Docket diffs them again when you open it and when the build
+session starts or stops working, and writes the result to `build.diff` in the item's folder. Comment on its lines as
+on the Artifact: comments queue until Submit and go to the build session.
+
 When the build is ready, press **Publish**. The build session publishes it as the docket's `on-publish-requested` skill
 says; edit the skill for your workspaces' rules. By default it pushes, checks for a pull request already open for the
 branch (and updates that one instead of opening another), or opens one with a line that files it under the item
@@ -302,12 +307,13 @@ dialog, the item header says so with **Open chat**, and another step's waiting s
 
 Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in
 the item's `settings.json` (`hooks.rs`). Shell commands run without prompting inside it, and there is no way out of it
-(`failIfUnavailable`, no unsandboxed retries). They can reach only GitHub and the npm, PyPI, crates.io and Go
+(`failIfUnavailable`, no unsandboxed retries), except `git push` from the build session: it runs outside the sandbox
+(`excludedCommands`) so it can use your SSH keys and credential helpers, and asks you first every time. They can reach only GitHub and the npm, PyPI, crates.io and Go
 registries; other hosts are refused without asking. `GITHUB_TOKEN` and `GH_TOKEN` are hidden from them (`gh`'s own
 login still works), and `~/.ssh` and `~/.aws` are blocked. They can write to the item's folder and worktrees, and to
 the clone's shared `.git` so commits work, but not to its hooks or config, and to the package managers' download
-caches in your home folder (`~/.npm`, pip, Cargo, Go, Yarn and pnpm caches) so installs work. The prompts for `git push`, `gh api` and
-PR comments, reviews and merges stay. `WebSearch` and `WebFetch` follow the permission rules, not the network list.
+caches in your home folder (`~/.npm`, pip, Cargo, Go, Yarn and pnpm caches) so installs work. The prompts for `git push`, `gh api`, and
+creating, editing, commenting on, reviewing and merging PRs stay. `WebSearch` and `WebFetch` follow the permission rules, not the network list.
 
 On macOS the sandbox is built in. On Linux it needs `bubblewrap` and `socat`; without them, starting a session says so.
 The session can still use your GitHub login, and GitHub is on the list, so a hijacked session could send data out

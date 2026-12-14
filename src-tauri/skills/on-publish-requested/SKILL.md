@@ -13,7 +13,7 @@ The user pressed Publish: the build is ready for review. Read the event's JSON f
 Edit this skill to publish the way this docket's workspaces want (branch names, draft or not, reviewers, labels, a different host).
 
 1. Finish what's in progress, and make sure the Artifact is true to what was built.
-2. Commit the work on the item's branch in its worktree if anything is uncommitted, and push the branch.
+2. Commit the work on the item's branch in its worktree if anything is uncommitted, and push the branch with a plain `git push` (it runs outside the sandbox with the user's git credentials, after they approve it; don't work around a refusal).
 3. **Check for a pull request that's already open** for this branch (`gh pr list --head <branch> --state open`), and in `data.prs`.
    - One is open: don't open another. Update its body if it no longer describes the work, and make sure it contains `data.closes`.
    - None: open one with `gh pr create`, into the base the plan's Existing work section names (else the repository's default branch). Title: what it does. Body: a short summary for a reviewer (what changed and why, from the Artifact), then `data.closes` on a line of its own.

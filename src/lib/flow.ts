@@ -1,11 +1,11 @@
 /** The item's flow (Item → Plan → Artifact) as the item tab needs it. Pure. */
-import { ARTIFACT_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type FlowDoc, type Item, type Mode, type Stage, type Step, type Thread, type ThreadDoc } from "./api";
+import { ARTIFACT_DOC, BUILD_DIFF, PLAN_DOC, threadOpen, type AgentState, type Flow, type FlowDoc, type Item, type Mode, type Stage, type Step, type Thread, type ThreadDoc } from "./api";
 
 export const STEPS: Step[] = ["item", "plan", "artifact"];
 
 /** The steps you can open at this stage, and with a pull request selected; others are greyed out. */
 export function reached(stage: Stage, pr = false): Step[] {
-  const own: Step[] = stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : STEPS;
+  const own: Step[] = stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : [...STEPS, "build-changes"];
   return pr ? [...own, "description", "summary", "changes"] : own;
 }
 
@@ -26,7 +26,7 @@ export function docOf(step: Step): FlowDoc | null {
 export function modeOf(step: Step, role?: "author" | "reviewer"): Mode | null {
   if (step === "summary" || step === "changes") return "review";
   if (step === "description") return role === "author" ? "build" : "review";
-  return step === "plan" ? "plan" : step === "artifact" ? "build" : null;
+  return step === "plan" ? "plan" : step === "artifact" || step === "build-changes" ? "build" : null;
 }
 
 /** "Issue" or "PR", from the source's tags. */
@@ -45,16 +45,16 @@ export function unread(flow: Flow, doc: FlowDoc): boolean {
   return text !== null && text !== (flow.docs[doc]?.seen ?? "");
 }
 
-export function openThreads(flow: Flow, doc: FlowDoc): number {
+export function openThreads(flow: Flow, doc: FlowDoc | typeof BUILD_DIFF): number {
   return flow.threads.filter((t) => t.doc === doc && threadOpen(t) && t.kind !== "question").length;
 }
 
-export function openQuestions(flow: Flow, doc: FlowDoc): number {
+export function openQuestions(flow: Flow, doc: FlowDoc | typeof BUILD_DIFF): number {
   return flow.threads.filter((t) => t.doc === doc && threadOpen(t) && t.kind === "question").length;
 }
 
-/** Your messages on the plan and the Artifact waiting for Submit. */
-export function queued(flow: Flow, doc?: FlowDoc): number {
+/** Your messages on the plan, the Artifact and the build's changes waiting for Submit. */
+export function queued(flow: Flow, doc?: FlowDoc | typeof BUILD_DIFF): number {
   return flow.threads.filter((t) => !t.pr && (!doc || t.doc === doc)).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 

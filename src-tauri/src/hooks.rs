@@ -59,8 +59,14 @@ pub fn package_caches(home: &Path) -> Vec<PathBuf> {
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
 
+/// What the build session runs outside the sandbox (Claude Code's `excludedCommands`). Each is in
+/// [`ASK`] too.
+pub const UNSANDBOXED: &[&str] = &["git push:*"];
+
 pub const ASK: &[&str] = &[
     "Bash(git push:*)",
+    "Bash(gh pr create:*)",
+    "Bash(gh pr edit:*)",
     "Bash(gh pr comment:*)",
     "Bash(gh pr review:*)",
     "Bash(gh pr merge:*)",
@@ -212,7 +218,11 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
         Mode::Build => {
             deny.extend(edit_rules(&s.data.join(crate::flow::PLAN)));
             deny.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
-            sandbox_json(s.dirs)
+            // Publishing pushes with your git credentials (SSH keys, agent), which the sandbox
+            // hides: `git push` runs outside it, and still asks you first (see `ASK`).
+            let mut sb = sandbox_json(s.dirs);
+            sb["excludedCommands"] = json!(UNSANDBOXED);
+            sb
         }
     };
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
@@ -397,6 +407,15 @@ mod tests {
         }
         assert!(!deny.iter().any(|r| r.contains("/w/code/wt")), "the worktree is writable: {deny:?}");
         assert!(!deny.iter().any(|r| r.contains("artifact.md")), "{deny:?}");
+        // It publishes: git push runs outside the sandbox (your SSH keys), and asks first, as do PRs.
+        assert_eq!(v["sandbox"]["excludedCommands"], json!(["git push:*"]));
+        let ask = strs(&v["permissions"]["ask"]);
+        for r in ["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr edit:*)"] {
+            assert!(ask.contains(&r.to_string()), "{r}: {ask:?}");
+        }
+        for m in [Mode::Plan, Mode::Review] {
+            assert!(settings(m)["sandbox"].get("excludedCommands").is_none(), "{m:?} never pushes");
+        }
     }
 
     #[test]

@@ -81,6 +81,7 @@ pub fn run() {
             app::implement,
             app::request_review,
             app::pr_docs,
+            app::build_changes,
             app::save_doc,
             app::mark_seen,
             app::add_comment,

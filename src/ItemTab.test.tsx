@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   prDocs: vi.fn(async (_slug: string, _pr: string): Promise<{ description: string | null; diff: string | null; review: string | null }> => ({ description: "# The PR", diff: "diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-old\n+new\n", review: null })),
   requestReview: vi.fn(async () => "review" as const),
   syncNow: vi.fn(async () => {}),
+  buildChanges: vi.fn(async () => "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n"),
   publish: vi.fn(async () => {}),
   addComment: vi.fn(async () => ({})),
   submitReview: vi.fn(async () => 1),
@@ -103,6 +104,22 @@ describe("ItemTab", () => {
     tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "artifact", vi.fn(), { ...issue, payload: { prs } });
     expect((stepButton(/^Review/) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Publish" })).toBeNull();
+  });
+
+  it("shows the build's changes under Build, to comment on before publishing", async () => {
+    tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "build-changes");
+    await waitFor(() => expect(screen.getByRole("region", { name: "a.ts" })).toBeTruthy());
+    expect(api.buildChanges).toHaveBeenCalledWith("s-1");
+    fireEvent.click(screen.getByRole("button", { name: "Comment on a.ts line 1" }));
+    fireEvent.change(screen.getByPlaceholderText("Comment on this line…"), { target: { value: "why?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(api.addComment).toHaveBeenCalledWith("s-1", { doc: "build.diff", quote: "new", body: "why?", pr: undefined, line: { path: "a.ts", side: "new", line: 1 } }),
+    );
+    cleanup();
+    // Not before Implement: nothing is built yet.
+    tab(flow({ stage: "plan", plan: "# Plan" }), "plan");
+    expect(screen.queryByRole("button", { name: /^Changes/ })).toBeNull();
   });
 
   it("Implement asks first when the plan has open threads or unsent comments", async () => {

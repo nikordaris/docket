@@ -640,6 +640,14 @@ pub async fn request_review(state: State<'_, AppState>, slug: String, pr: String
     .map_err(err)?
 }
 
+/// The build's changes in the item's worktrees, for the Build step's Changes.
+#[tauri::command]
+pub async fn build_changes(state: State<'_, AppState>, slug: String) -> Result<String, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || flow::build_changes(&s.store, &s.tools(), &slug)).await.map_err(err)?
+}
+
 /// A pull request's description, diff and review summary, for the Build and Review steps.
 #[tauri::command]
 pub fn pr_docs(state: State<AppState>, slug: String, pr: String) -> Result<flow::PrDocs, String> {

@@ -60,8 +60,8 @@ comments on them. Changes the user wants on their own pull requests go to the bu
   Docket keeps up to date; when asked to review it, comment on its lines and write the summary there as review.md.
 - Never post, comment or review on GitHub unless a Docket event's skill or the user asks."""
 
-THREAD_RULES = """The user comments on the plan, the Artifact and pull requests' review summaries and changes in threads, in
-Docket. Their comments and replies reach you as hook context, a prompt or a Docket event, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
+THREAD_RULES = """The user comments on the plan, the Artifact, the build's changes (build.diff, which Docket writes from the
+worktrees when the user looks at them) and pull requests' review summaries and changes in threads, in Docket. Their comments and replies reach you as hook context, a prompt or a Docket event, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
 even when you change nothing; change the doc or the code only if you agree, or the user asks.
 Only the user resolves a thread. A reply to your question, or the user accepting your pick, means pick that work back up.
 If you're unsure whether the user answered, check with the docket `get_threads` tool. Never edit comments.json."""

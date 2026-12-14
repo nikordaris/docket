@@ -11,6 +11,7 @@ describe("modeOf", () => {
     expect(modeOf("description", "reviewer")).toBe("review");
     expect(modeOf("plan")).toBe("plan");
     expect(modeOf("artifact")).toBe("build");
+    expect(modeOf("build-changes")).toBe("build");
     expect(modeOf("item")).toBeNull();
   });
 });

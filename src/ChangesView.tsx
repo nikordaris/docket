@@ -1,15 +1,20 @@
 import { Fragment, useMemo, useState } from "react";
 import { anchorLine, lineAt, lineKey, parseDiff, type LineAt } from "./lib/diff";
-import { api, DIFF_DOC, type Thread } from "./lib/api";
-import { Awaiting, awaitingReply, Composer, ThreadCard } from "./Threads";
+import { api, BUILD_DIFF, DIFF_DOC, type Thread } from "./lib/api";
+import { Awaiting, awaitingReply, Composer, ThreadCard, ThreadsBar } from "./Threads";
 
 /**
- * A pull request's changes: each file's hunks with old and new line numbers. Files fold. Press + on a
+ * A pull request's changes, or the build's (`doc` = build.diff: comments queue until Submit, like
+ * the Artifact's): each file's hunks with old and new line numbers. Files fold. Press + on a
  * line to comment on it; threads show under their line, found again by their text when the diff
  * moves, and as outdated when it's gone.
  */
 export function ChangesView(props: {
   diff: string;
+  /** Which diff: a pull request's (the default) or the build's. */
+  doc?: typeof DIFF_DOC | typeof BUILD_DIFF;
+  /** For the build's: your unsent comments on the plan, the Artifact and the changes. */
+  queued?: number;
   slug?: string;
   pr?: string;
   /** This pull request's threads on its changes. */
@@ -44,7 +49,9 @@ export function ChangesView(props: {
     }
     return { byLine, outdated };
   }, [files, threads]);
-  const canComment = !!(slug && pr);
+  const doc = props.doc ?? DIFF_DOC;
+  const build = doc === BUILD_DIFF;
+  const canComment = !!(slug && (pr || build));
   const card = (t: Thread, missing: boolean) => (
     <ThreadCard
       key={t.id}
@@ -66,14 +73,16 @@ export function ChangesView(props: {
       <div className="changes-sum muted">
         {files.length} file{files.length > 1 ? "s" : ""} · <span className="add">+{total[0]}</span> <span className="del">−{total[1]}</span>
       </div>
-      {awaiting.length > 0 && (
+      {build && slug ? (
+        <ThreadsBar slug={slug} threads={threads} queued={props.queued ?? 0} showSubmit session={props.session ?? "build session"} error={error} run={run} />
+      ) : awaiting.length > 0 && (
         <Awaiting
           count={awaiting.length}
           sending={awaiting.some((t) => t.messages[t.messages.length - 1].state === "submitted")}
           session={props.session ?? "session"}
         />
       )}
-      {error && <div className="error">{error}</div>}
+      {error && !build && <div className="error">{error}</div>}
       {outdated.length > 0 && (
         <section className="outdated" aria-label="Outdated comments">
           {outdated.map((t) => card(t, true))}
@@ -139,7 +148,7 @@ export function ChangesView(props: {
                                       onCancel={() => setCompose(null)}
                                       onSend={async (body) => {
                                         const ok = await run(() =>
-                                          api.addComment(slug!, { doc: DIFF_DOC, quote: compose.text, body, pr, line: compose.at }),
+                                          api.addComment(slug!, { doc, quote: compose.text, body, pr: build ? undefined : pr, line: compose.at }),
                                         );
                                         if (ok) setCompose(null);
                                       }}

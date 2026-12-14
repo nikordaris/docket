@@ -22,6 +22,9 @@ pub const PLAN: &str = "plan.md";
 pub const ARTIFACT: &str = "artifact.md";
 /// A pull request's review summary, in its folder `prs/<n>/` (see `sync`).
 pub const REVIEW_DOC: &str = "review.md";
+/// The build's changes in the item's worktrees, against their base branch: the Build step's
+/// Changes, written by [`build_changes`]. Its threads go to the build session, like the Artifact's.
+pub const BUILD_DIFF: &str = "build.diff";
 pub const FLOW_FILE: &str = "flow.json";
 pub const COMMENTS_FILE: &str = "comments.json";
 pub const OUTBOX: &str = "outbox";
@@ -88,7 +91,7 @@ impl Mode {
     pub fn for_doc(doc: &str) -> Option<Mode> {
         match doc {
             PLAN => Some(Mode::Plan),
-            ARTIFACT => Some(Mode::Build),
+            ARTIFACT | BUILD_DIFF => Some(Mode::Build),
             _ => None,
         }
     }
@@ -396,9 +399,9 @@ pub fn is_pr_doc(doc: &str) -> bool {
 
 fn check_doc(doc: &str) -> Result<(), String> {
     match doc {
-        PLAN | ARTIFACT => Ok(()),
+        PLAN | ARTIFACT | BUILD_DIFF => Ok(()),
         d if is_pr_doc(d) => Ok(()),
-        _ => Err(format!("no doc `{doc}`: it's {PLAN}, {ARTIFACT}, or a pull request's {REVIEW_DOC} or {}", crate::sync::PR_DIFF)),
+        _ => Err(format!("no doc `{doc}`: it's {PLAN}, {ARTIFACT}, {BUILD_DIFF}, or a pull request's {REVIEW_DOC} or {}", crate::sync::PR_DIFF)),
     }
 }
 
@@ -584,10 +587,15 @@ pub fn authors_after(old: &str, old_authors: &[Author], new: &str, by: Author) -
 pub fn add_comment(store: &Store, slug: &str, mut c: NewComment, author: Author) -> Result<Thread, String> {
     check_doc(&c.doc)?;
     // A diff line's text comes from the diff: it's what finds the line again when the diff moves.
-    if let (true, Some(l), Some(pr)) = (c.doc == crate::sync::PR_DIFF, &c.line, &c.pr) {
-        let diff = std::fs::read_to_string(pr_dir(store, slug, pr)?.join(crate::sync::PR_DIFF)).map_err(|_| format!("pull request {pr} has no changes yet"))?;
+    let diff_file = match (c.doc.as_str(), &c.pr) {
+        (crate::sync::PR_DIFF, Some(pr)) => Some((pr_dir(store, slug, pr)?.join(crate::sync::PR_DIFF), format!("pull request {pr}'s changes"))),
+        (BUILD_DIFF, _) => Some((doc_dir(store, slug).join(BUILD_DIFF), "the build's changes".to_string())),
+        _ => None,
+    };
+    if let (Some((file, what)), Some(l)) = (&diff_file, &c.line) {
+        let diff = std::fs::read_to_string(file).map_err(|_| format!("{what} aren't there yet"))?;
         let text = diff_line(&diff, l).ok_or_else(|| {
-            format!("{} has no {} line {} in pull request {pr}'s changes (`new` counts added and unchanged lines in the new file, `old` removed ones in the old file)", l.path, l.side, l.line)
+            format!("{} has no {} line {} in {what} (`new` counts added and unchanged lines in the new file, `old` removed ones in the old file)", l.path, l.side, l.line)
         })?;
         if !c.quote.trim().is_empty() && c.quote.trim() != text.trim() {
             return Err(format!("{} {} line {} is `{}`, not `{}`: check the line number", l.path, l.side, l.line, text.trim(), c.quote.trim()));
@@ -613,6 +621,10 @@ pub fn add_comment(store: &Store, slug: &str, mut c: NewComment, author: Author)
         pr_dir(store, slug, pr)?;
         if (c.doc == crate::sync::PR_DIFF) != c.line.is_some() {
             return Err(format!("comments on {} need `line`, and only those have one", crate::sync::PR_DIFF));
+        }
+    } else if c.doc == BUILD_DIFF {
+        if c.pr.is_some() || c.line.is_none() {
+            return Err(format!("comments on {BUILD_DIFF} need `line`, and no `pr`"));
         }
     } else if c.pr.is_some() || c.line.is_some() {
         return Err(format!("{} isn't a pull request's doc", c.doc));
@@ -973,6 +985,37 @@ pub fn pr_docs(store: &Store, slug: &str, pr: &str) -> Result<PrDocs, String> {
     let dir = pr_dir(store, slug, pr)?;
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
     Ok(PrDocs { description: read(crate::sync::PR_DOC), diff: read(crate::sync::PR_DIFF), review: read(REVIEW_DOC) })
+}
+
+/// The Build step's Changes: what the build changed in each of the item's git worktrees against
+/// the base it branched from (`origin/HEAD`, else main or master), committed or not, new files
+/// included. Written to [`BUILD_DIFF`] in the item's folder, where its threads find their lines,
+/// and returned. Paths are prefixed with the worktree's name when the item has more than one.
+pub fn build_changes(store: &Store, tools: &crate::tools::Tools, slug: &str) -> Result<String, String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let dirs = item.docket.as_ref().map(|d| d.dirs.clone()).unwrap_or_default();
+    let git = |dir: &Path, args: &[&str]| -> Option<String> {
+        let out = tools.cmd("git").arg("-C").arg(dir).args(args).output().ok()?;
+        // `diff --no-index` exits 1 when the files differ.
+        (out.status.success() || args.contains(&"--no-index")).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let mut diff = String::new();
+    for dir in dirs.iter().filter(|d| git(d, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|o| o.trim() == "true")) {
+        let base = ["refs/remotes/origin/HEAD", "origin/main", "origin/master", "main", "master"]
+            .iter()
+            .find_map(|b| git(dir, &["merge-base", "HEAD", b]))
+            .map(|b| b.trim().to_string())
+            .ok_or_else(|| format!("{} has no main or master branch to compare with", dir.display()))?;
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (src, dst) = if dirs.len() > 1 { (format!("--src-prefix=a/{name}/"), format!("--dst-prefix=b/{name}/")) } else { ("--src-prefix=a/".into(), "--dst-prefix=b/".into()) };
+        let opts = ["--no-color", "--no-ext-diff", src.as_str(), dst.as_str()];
+        diff += &git(dir, &[&["diff"][..], &opts, &[base.as_str(), "--"]].concat()).ok_or_else(|| format!("git diff failed in {}", dir.display()))?;
+        for f in git(dir, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default().split('\0').filter(|f| !f.is_empty()) {
+            diff += &git(dir, &[&["diff"][..], &opts, &["--no-index", "--", "/dev/null", f]].concat()).unwrap_or_default();
+        }
+    }
+    crate::store::write_atomic(&doc_dir(store, slug).join(BUILD_DIFF), diff.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(diff)
 }
 
 /// Publish, on the Build step: ask the build session to publish the work, as the docket's
@@ -1367,6 +1410,54 @@ mod tests {
         // A working session's hooks are told to run the skill.
         let b = Batch { id: "x".into(), event: Some(e.clone()), ..Default::default() };
         assert_eq!(render_batch(&b, Path::new("/d")), format!("{}\n", e.instruction()));
+    }
+
+    #[test]
+    fn the_builds_changes_are_diffed_against_main_and_their_threads_go_to_the_build_session() {
+        let (t, store) = setup();
+        let repo = t.path().join("wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap().success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "issue-1"]);
+        std::fs::write(repo.join("a.txt"), "one\nTWO\n").unwrap();
+        git(&["commit", "-qam", "built"]);
+        std::fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "fresh\n").unwrap();
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.docket.as_mut().unwrap().dirs = vec![repo.clone()];
+        store.write_item(&i).unwrap();
+
+        let diff = build_changes(&store, &crate::tools::Tools::current(), SLUG).unwrap();
+        for want in ["+++ b/a.txt", "-two", "+TWO", "+three", "+++ b/new.txt", "+fresh"] {
+            assert!(diff.contains(want), "{want}: {diff}");
+        }
+        assert_eq!(std::fs::read_to_string(doc_dir(&store, SLUG).join(BUILD_DIFF)).unwrap(), diff);
+
+        let on = |line| NewComment {
+            doc: BUILD_DIFF.into(),
+            quote: String::new(),
+            body: "why caps?".into(),
+            line: Some(LineRef { path: "a.txt".into(), side: "new".into(), line }),
+            ..Default::default()
+        };
+        assert!(add_comment(&store, SLUG, on(2), Author::You).unwrap_err().contains("Implement"), "only while building");
+        start_plan(&store, SLUG).unwrap();
+        write(&store, PLAN, "# Plan\n");
+        implement(&store, SLUG, true).unwrap().unwrap();
+        while claim(&store, SLUG, Mode::Build).is_some() {}
+        let th = add_comment(&store, SLUG, on(2), Author::You).unwrap();
+        assert_eq!(th.quote, "TWO");
+        assert!(add_comment(&store, SLUG, NewComment { line: None, ..on(2) }, Author::You).is_err(), "needs its line");
+        assert!(may_comment(&store, SLUG, Mode::Build, BUILD_DIFF, None));
+        assert_eq!(submit(&store, SLUG).unwrap(), 1);
+        assert_eq!(claim(&store, SLUG, Mode::Build).unwrap().threads[0].id, th.id);
     }
 
     #[test]
