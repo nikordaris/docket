@@ -52,13 +52,22 @@ pub enum Caller {
     Docket(String),
     /// An item's session: that item only.
     Item(String),
+    /// One of an item's two sessions (planning or build): that item only, and its threads only
+    /// on its own doc.
+    ItemAs(String, crate::flow::Mode),
 }
 
 impl Caller {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.split_once(':') {
             Some(("docket", name)) if crate::docket::valid_name(name) => Ok(Caller::Docket(name.into())),
-            Some(("item", slug)) => check_slug(slug).map(|_| Caller::Item(slug.into())),
+            Some(("item", rest)) => match rest.rsplit_once(':') {
+                Some((slug, mode)) => {
+                    let mode = crate::flow::Mode::parse(mode).ok_or_else(|| format!("unknown caller `{s}`"))?;
+                    check_slug(slug).map(|_| Caller::ItemAs(slug.into(), mode))
+                }
+                None => check_slug(rest).map(|_| Caller::Item(rest.into())),
+            },
             _ => Err(format!("unknown caller `{s}`")),
         }
     }
@@ -67,6 +76,7 @@ impl Caller {
         match self {
             Caller::Docket(n) => format!("docket:{n}"),
             Caller::Item(s) => format!("item:{s}"),
+            Caller::ItemAs(s, m) => format!("item:{s}:{}", m.as_str()),
         }
     }
 
@@ -77,7 +87,7 @@ impl Caller {
                  files: the tools check each change, take the same locks as the app and sync, and the app shows the \
                  result right away. They only reach this docket. Read the files freely."
             }
-            Caller::Item(_) => {
+            Caller::Item(_) | Caller::ItemAs(..) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
                  Edit doc.md, notes, plan.md and artifact.md as files. Answer the user's comment threads on plan.md \
                  and artifact.md with reply_comment, and ask with add_comment; comments.json is Docket's."
@@ -118,7 +128,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         set another status to revive it). It never changes anything at the source.",
     });
     match caller {
-        Caller::Item(_) => vec![
+        Caller::Item(_) | Caller::ItemAs(..) => vec![
             tool(
                 "get_item",
                 "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
@@ -363,7 +373,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
     let args = if args.is_null() { &json!({}) } else { args };
     // An item session's tools act on its own item; a docket session names one of its own items.
     let slug = || match caller {
-        Caller::Item(s) => Ok(s.clone()),
+        Caller::Item(s) | Caller::ItemAs(s, _) => Ok(s.clone()),
         Caller::Docket(d) => {
             let s = str_arg(args, "slug")?;
             check_slug(&s)?;
@@ -376,7 +386,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
     // Item sessions have no docket tools, so this is only reached by a docket session.
     let docket = || match caller {
         Caller::Docket(d) => Ok(d.clone()),
-        Caller::Item(_) => Err("no docket for this session".to_string()),
+        Caller::Item(_) | Caller::ItemAs(..) => Err("no docket for this session".to_string()),
     };
     match name {
         "get_item" => get_item(inner, &slug()?),
@@ -414,15 +424,23 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let d = docket()?;
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
-        "reply_comment" => to_value(crate::flow::reply(
-            &inner.store,
-            &slug()?,
-            &str_arg(args, "thread")?,
-            &str_arg(args, "body")?,
-            crate::flow::Author::Claude,
-        )?),
+        "reply_comment" => {
+            let (slug, thread) = (slug()?, str_arg(args, "thread")?);
+            if let Caller::ItemAs(_, m) = caller {
+                let doc = crate::flow::read_comments(&inner.store, &slug).threads.into_iter().find(|t| t.id == thread).map(|t| t.doc);
+                if doc.as_deref().is_some_and(|d| d != m.doc()) {
+                    return Err(format!("thread `{thread}` is on {}; the other session answers it", doc.unwrap()));
+                }
+            }
+            to_value(crate::flow::reply(&inner.store, &slug, &thread, &str_arg(args, "body")?, crate::flow::Author::Claude)?)
+        }
         "add_comment" => {
             let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            if let Caller::ItemAs(_, m) = caller {
+                if c.doc != m.doc() {
+                    return Err(format!("this session comments on {}, not {}", m.doc(), c.doc));
+                }
+            }
             to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
         "add_workspace_plugin" => {
@@ -682,7 +700,10 @@ mod tests {
         let c = Caller::parse("item:github-prs-0123456789ab").unwrap();
         assert_eq!(c, Caller::Item("github-prs-0123456789ab".into()));
         assert_eq!(Caller::parse(&c.id()).unwrap(), c);
-        for bad in ["", "item:", "item:../x", "settings", "docket", "docket:", "docket:../x", "docket:Web"] {
+        let c = Caller::parse("item:github-prs-0123456789ab:build").unwrap();
+        assert_eq!(c, Caller::ItemAs("github-prs-0123456789ab".into(), crate::flow::Mode::Build));
+        assert_eq!(Caller::parse(&c.id()).unwrap(), c);
+        for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:", "docket:../x", "docket:Web"] {
             assert!(Caller::parse(bad).is_err(), "{bad}");
         }
     }
@@ -744,6 +765,28 @@ mod tests {
         assert_eq!(r["messages"].as_array().unwrap().len(), 2);
         assert!(call(&inner, &me, "resolve_thread", &json!({ "thread": t["id"] })).unwrap_err().contains("no tool"));
         assert_eq!(crate::flow::read_comments(&inner.store, b).threads[0].messages.len(), 1, "not the other item");
+    }
+
+    #[test]
+    fn each_session_answers_threads_on_its_own_doc() {
+        use crate::flow::{self, Author, Mode, NewComment};
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        flow::start_plan(&inner.store, slug).unwrap();
+        let on_plan = flow::add_comment(
+            &inner.store,
+            slug,
+            NewComment { doc: "plan.md".into(), quote: "x".into(), body: "why?".into(), ..Default::default() },
+            Author::You,
+        )
+        .unwrap();
+        let (plan, build) = (Caller::ItemAs(slug.into(), Mode::Plan), Caller::ItemAs(slug.into(), Mode::Build));
+        let e = call(&inner, &build, "reply_comment", &json!({ "thread": on_plan.id, "body": "hi" })).unwrap_err();
+        assert!(e.contains("other session"), "{e}");
+        call(&inner, &plan, "reply_comment", &json!({ "thread": on_plan.id, "body": "because" })).unwrap();
+        let e = call(&inner, &plan, "add_comment", &json!({ "doc": "artifact.md", "quote": "x", "body": "?" })).unwrap_err();
+        assert!(e.contains("comments on plan.md"), "{e}");
+        assert_eq!(names(&plan), names(&Caller::Item(slug.into())));
     }
 
     #[test]

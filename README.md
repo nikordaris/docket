@@ -170,6 +170,23 @@ against other programs running as you.
 `cargo test --lib -- --ignored live_claude` (after `cargo build`) has the real `claude` CLI tag an item through
 the shim.
 
+## An item's flow: Item → Plan → Artifact
+
+Working an item has three steps. **Item** is the issue or PR (`doc.md`); opening it starts no item session.
+**Build plan** starts the item's **planning session**, which researches (WebSearch runs, WebFetch asks you first)
+and writes `plan.md`, but changes no code: the worktrees are read-only to it. You edit and comment on the plan, then
+press **Implement**: the plan locks (read-only to everyone) and the item's **build session** starts beside the planning
+one. It builds with no web access and keeps `artifact.md`, the Artifact: an account of what was built and why.
+The two sessions are separate Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation,
+settings (`items/<slug>/settings.<mode>.json`) and MCP identity (`item:<slug>:<mode>`), and both last for the item's
+life; End session closes both. They share no context, so the plan names the files and includes the snippets and
+links it depends on.
+
+Both docs live in the item's data folder. Docket's own state for them is in `items/<slug>/`: `flow.json` (the stage,
+what you last saw, who wrote each line), `comments.json` (threads; only Docket writes it) and the delivery
+`outbox/`. You comment in threads; Claude replies with the `reply_comment` tool and asks with `add_comment`, and only
+you resolve a thread.
+
 ## Item sessions run in Claude's sandbox
 
 Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in

@@ -524,13 +524,18 @@ pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), Strin
 
 // ---- Sessions and terminals ----------------------------------------------
 
+/// Open (or attach to) one of the item's Claude sessions: `plan` or `build`. Without a mode, the
+/// one that fits the item's stage.
 #[tauri::command]
-pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
+pub async fn open_item(state: State<'_, AppState>, slug: String, mode: Option<flow::Mode>) -> Result<Session, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode = mode.unwrap_or_else(|| session::current_mode(&s.store, &slug));
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, mode).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 // ---- The item's flow: Item → Plan → Artifact (see `flow`) ----------------
@@ -541,25 +546,34 @@ pub fn read_flow(state: State<AppState>, slug: String) -> Result<flow::FlowView,
     Ok(flow::view(&state.0.store, &slug))
 }
 
-/// Build plan: move to the Plan step and open the item's session.
+/// Build plan: move to the Plan step and open the item's planning session.
 #[tauri::command]
 pub async fn build_plan(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         flow::start_plan(&s.store, &slug)?;
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err)
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Plan).map_err(err)
     })
     .await
     .map_err(err)?
 }
 
-/// Implement: lock the plan and move to the Artifact step. `Err(unsettled)` in the result means
-/// it wants a confirmation first (call again with `force`).
+/// Implement: lock the plan, move to the Artifact step and open the build session beside the
+/// planning one. `Some(unsettled)` means it wants a confirmation first (call again with `force`).
 #[tauri::command]
-pub fn implement(state: State<AppState>, slug: String, force: Option<bool>) -> Result<Option<flow::Unsettled>, String> {
+pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Option<flow::Unsettled>, String> {
     check_slug(&slug)?;
-    Ok(flow::implement(&state.0.store, &slug, force.unwrap_or(false))?.err())
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(u) = flow::implement(&s.store, &slug, force.unwrap_or(false))? {
+            return Ok(Some(u));
+        }
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Build).map_err(err)?;
+        Ok(None)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -617,14 +631,18 @@ pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<
         .map_err(err)?
 }
 
-/// Whether the item's Claude agent is alive in Herdr.
+/// Whether one of the item's Claude sessions is alive in Herdr (without a mode: any of them).
 #[tauri::command]
-pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<bool, String> {
+pub async fn session_alive(state: State<'_, AppState>, slug: String, mode: Option<flow::Mode>) -> Result<bool, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use crate::session::Herdr;
-        s.herdr().agent_alive(&session::agent_name(&slug))
+        let h = s.herdr();
+        match mode {
+            Some(m) => h.agent_alive(&session::mode_agent(&slug, m)),
+            None => session::item_agents(&slug).iter().any(|a| h.agent_alive(a)),
+        }
     })
     .await
     .map_err(err)
@@ -687,8 +705,12 @@ pub fn docket_roots(app: AppHandle, state: State<AppState>, name: Option<String>
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum TermKind {
-    /// Attach to the item's Claude agent.
-    Chat { slug: String },
+    /// Attach to one of the item's Claude sessions (without a mode: whichever runs, build first).
+    Chat {
+        slug: String,
+        #[serde(default)]
+        mode: Option<flow::Mode>,
+    },
     /// A plain login shell in the item's folder in its docket.
     Shell { slug: String },
     /// Attach to any named Herdr agent (the Settings session).
@@ -721,7 +743,7 @@ pub fn pty_spawn(
     rows: u16,
     on_data: Channel<String>,
 ) -> Result<u32, String> {
-    if let TermKind::Chat { slug } | TermKind::Shell { slug } = &term {
+    if let TermKind::Chat { slug, .. } | TermKind::Shell { slug } = &term {
         check_slug(slug)?;
     }
     if let TermKind::DocketShell { name } = &term {
@@ -741,9 +763,10 @@ pub fn pty_spawn(
     // Attaches use --takeover: Herdr allows one client per terminal, and a page reload skips
     // React cleanup, leaving the old attach running and blocking every new one.
     let mut cmd = match &term {
-        TermKind::Chat { slug } => {
+        TermKind::Chat { slug, mode } => {
+            let agent = session::chat_agent(&st.herdr(), slug, *mode);
             let mut c = herdr_cmd();
-            c.args(["agent", "attach", &session::agent_name(slug), "--takeover"]);
+            c.args(["agent", "attach", &agent, "--takeover"]);
             c.cwd(st.store.item_dir(slug));
             c
         }

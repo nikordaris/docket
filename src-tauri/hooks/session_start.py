@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Claude Code SessionStart hook: tell Claude which Docket item this session is for.
 
-Usage: session_start.py <Docket's item folder>
+Usage: session_start.py <Docket's item folder> [plan|build]
 
-Reads item.json there, and context.json (written by Docket when it opens the session): the item's
-data folder and what each workspace plugin prepared for it.
+Reads item.json there, context.json (written by Docket when it opens the session: the item's data
+folder and what each workspace plugin prepared for it) and flow.json (the item's stage). The second
+argument says which of the item's two sessions this is.
 """
 import json
 import os
@@ -19,10 +20,36 @@ def load(path):
         return {}
 
 
+PLAN_RULES = """You are this item's planning session. Docket shows the item in three steps: the item itself, the
+plan ({plan}) and the Artifact. You research and write the plan; a separate build session builds it later.
+- Change no code: the worktrees are read-only to you. Read the code, and research on the web (WebSearch;
+  WebFetch asks the user first).
+- Write the plan in {plan} as conclusions: what to build and the decisions behind it, not progress or
+  step-by-step status. The user edits it and comments on it too.
+- The build session won't have your context. Name the relevant files, and include the doc snippets and
+  links the plan depends on, so the plan stands on its own."""
+
+PLAN_LOCKED = """The user pressed Implement: the plan ({plan}) is locked, read-only to you and to them, and the
+build session is building it. Help with questions and research in chat; suggest changes to the plan in chat."""
+
+BUILD_RULES = """You are this item's build session. The plan ({plan}) is locked and read-only; implement it.
+You have no web access. A separate planning session wrote the plan; you don't share its context.
+- Keep {artifact} (the Artifact) as an account of what was actually built and why: decisions and
+  conclusions, never progress or step-by-step status. It changes only together with the code, and has a
+  "Changed from the plan" section.
+- Decide by default, and record each choice and why in the Artifact.
+- Ask only about real product or design preferences: a thread on the Artifact with the docket
+  `add_comment` tool, kind="question", and `pick`: what you would choose and why. Then keep building
+  whatever doesn't depend on the answer; stop only when nothing else is left. A reply picks the work
+  back up."""
+
+
 def main():
     item = sys.argv[1]
+    mode = sys.argv[2] if len(sys.argv) > 2 else None
     rec = load(os.path.join(item, "item.json"))
     ctx = load(os.path.join(item, "context.json"))
+    flow = load(os.path.join(item, "flow.json"))
     data = ctx.get("dataDir") or item
     tags = dict(rec.get("tags") or {})
     tags.update(rec.get("userTags") or {})
@@ -62,6 +89,13 @@ def main():
     if rec.get("sourceState") == "closed":
         lines.append("This item is closed at the source. Tell the user; they decide whether it is done or declined.")
     lines.append("Docket's sources are read-only: do not post, comment, push or merge unless the user asks.")
+    docs = {"plan": os.path.join(data, "plan.md"), "artifact": os.path.join(data, "artifact.md")}
+    if mode == "plan":
+        lines.append(PLAN_RULES.format(**docs))
+        if flow.get("stage") == "build":
+            lines.append(PLAN_LOCKED.format(**docs))
+    elif mode == "build":
+        lines.append(BUILD_RULES.format(**docs))
     print("\n".join(lines))
 
 

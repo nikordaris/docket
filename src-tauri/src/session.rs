@@ -3,6 +3,7 @@ use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
 use crate::docket::{self, DocketError};
+pub use crate::flow::Mode;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -60,11 +61,54 @@ pub fn agent_name(slug: &str) -> String {
     format!("dk-{}", &h[..12])
 }
 
-/// Open (or attach to) the item's Claude session, in its docket. The docket's workspace plugins
-/// prepare the item's directories now (e.g. a git worktree). An item in no docket (from before
-/// sources belonged to dockets, with its source gone) runs in its own folder.
-pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
-    open(store, tools, herdr, slug)
+/// The agent for one of the item's two sessions: `dk-<12 hex>-plan` or `-build`. Plain
+/// `agent_name` is the single session items had before.
+pub fn mode_agent(slug: &str, mode: Mode) -> String {
+    format!("{}-{}", agent_name(slug), mode.as_str())
+}
+
+/// The Herdr workspace label for one of the item's sessions.
+pub fn mode_label(slug: &str, mode: Mode) -> String {
+    format!("{slug}-{}", mode.as_str())
+}
+
+/// Every agent name an item can have: both sessions, and the single one from before.
+pub fn item_agents(slug: &str) -> [String; 3] {
+    [mode_agent(slug, Mode::Plan), mode_agent(slug, Mode::Build), agent_name(slug)]
+}
+
+/// The session that fits the item's stage: the build session once the plan is locked, else the
+/// planning one.
+pub fn current_mode(store: &Store, slug: &str) -> Mode {
+    match crate::flow::read(store, slug).stage {
+        crate::flow::Stage::Build => Mode::Build,
+        _ => Mode::Plan,
+    }
+}
+
+/// The agent a chat panel for `mode` attaches to. Without a mode: the item's build session if it
+/// runs, else its planning session, else the single session from before.
+pub fn chat_agent(herdr: &dyn Herdr, slug: &str, mode: Option<Mode>) -> String {
+    match mode {
+        Some(m) => mode_agent(slug, m),
+        None => item_agents(slug)
+            .into_iter()
+            .rev()
+            .skip(1)
+            .chain([agent_name(slug)])
+            .find(|a| herdr.agent_alive(a))
+            .unwrap_or_else(|| mode_agent(slug, Mode::Plan)),
+    }
+}
+
+/// Open (or attach to) one of the item's two Claude sessions, in its docket: the planning session
+/// (researches, writes the plan, changes no code) or the build session (builds, keeps the
+/// Artifact). Both can run at once; each keeps its own conversation for the item's life. The
+/// docket's workspace plugins prepare the item's directories now (e.g. a git worktree). An item
+/// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
+/// folder.
+pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode) -> Result<Session, OpenError> {
+    open(store, tools, herdr, slug, mode)
 }
 
 /// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
@@ -73,7 +117,7 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
 pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
     herdr.ensure_server()?;
     let mut keep: std::collections::HashSet<String> =
-        store.list_items().map_err(|e| e.to_string())?.iter().map(|i| agent_name(&i.slug)).collect();
+        store.list_items().map_err(|e| e.to_string())?.iter().flat_map(|i| item_agents(&i.slug)).collect();
     keep.insert(crate::settings_session::AGENT.to_string());
     for d in store.list_dockets().map_err(|e| e.to_string())? {
         keep.insert(crate::docket_session::agent(&d.name));
@@ -98,8 +142,12 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     // Closing the item's Herdr workspace ends its agent (and frees the worktree). The agent's own
     // workspace too, in case it was started under another label.
-    herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
-    herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
+    for a in item_agents(slug) {
+        herdr.close_agent(&a).map_err(OpenError::Herdr)?;
+    }
+    for label in [slug.to_string(), mode_label(slug, Mode::Plan), mode_label(slug, Mode::Build)] {
+        herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
+    }
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
         None => vec![],
@@ -121,10 +169,11 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     Ok(errors)
 }
 
-fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
+fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
-    let name = agent_name(slug);
+    let name = mode_agent(slug, mode);
+    let label = mode_label(slug, mode);
 
     let ws_name = item.docket.as_ref().map(|b| b.name.clone());
     let (cwd, prepared) = match &ws_name {
@@ -144,13 +193,16 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        let settings = hooks::write_settings(store, tools, slug, &dirs)?;
-        let mcp = hooks::write_mcp_config(store, slug)?;
+        let settings = hooks::write_settings(store, tools, slug, &cwd, &dirs, mode)?;
+        let mcp = hooks::write_mcp_config(store, slug, mode)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
         herdr.close_agent(&name).map_err(OpenError::Herdr)?;
-        herdr.close_workspaces_labeled(slug).map_err(OpenError::Herdr)?;
-        let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
-        let pane = herdr.create_workspace(&cwd, slug, &env).map_err(OpenError::Herdr)?;
+        herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
+        let env = vec![
+            ("DOCKET_ITEM".to_string(), item_dir.display().to_string()),
+            ("DOCKET_SESSION".to_string(), mode.as_str().to_string()),
+        ];
+        let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
         // --mcp-config takes several values, so a flag must follow it.
@@ -160,7 +212,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
             "--settings".into(),
             settings.display().to_string(),
             "--remote-control".into(),
-            item.title.clone(),
+            format!("{} · {}", item.title, mode.as_str()),
         ];
         herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
     }
@@ -365,6 +417,9 @@ pub(crate) mod tests {
         /// Registered agents whose Claude has exited.
         pub(crate) dead: Mutex<Vec<String>>,
         pub(crate) calls: Mutex<Vec<String>>,
+        /// Each started agent's workspace label, and the label of the workspace made last.
+        pub(crate) labels: Mutex<std::collections::HashMap<String, String>>,
+        pub(crate) last_label: Mutex<String>,
     }
 
     impl Herdr for FakeHerdr {
@@ -390,15 +445,19 @@ pub(crate) mod tests {
         }
         fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("close {label}"));
-            self.agents.lock().unwrap().clear();
+            let labels = self.labels.lock().unwrap();
+            // Agents started outside any workspace this fake made count as in every one.
+            self.agents.lock().unwrap().retain(|a| labels.get(a).is_some_and(|l| l != label));
             Ok(())
         }
         fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String> {
             self.calls.lock().unwrap().push(format!("create {label} {} {}", cwd.display(), env[0].0));
+            *self.last_label.lock().unwrap() = label.to_string();
             Ok("w1:p1".into())
         }
         fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("start {name} {pane} {}", args.join(" ")));
+            self.labels.lock().unwrap().insert(name.into(), self.last_label.lock().unwrap().clone());
             self.agents.lock().unwrap().push(name.into());
             Ok(())
         }
@@ -429,12 +488,12 @@ pub(crate) mod tests {
         let store = Store::new(t.path());
         store.init().unwrap();
         let slug = "manual-0123456789ab";
-        let name = agent_name(slug);
+        let name = mode_agent(slug, Mode::Plan);
         item(&store, slug, Some(&name));
         let herdr = FakeHerdr::default();
         // Claude exited, but Herdr still has the name, in a workspace under some other label.
         herdr.dead.lock().unwrap().push(name.clone());
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         let calls = herdr.calls.lock().unwrap().clone();
         let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("no {p}: {calls:?}"));
         assert!(at(&format!("close-agent {name}")) < at("start "), "{calls:?}");
@@ -464,12 +523,53 @@ pub(crate) mod tests {
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         let herdr = FakeHerdr::default();
-        let mine = agent_name(slug);
+        let mine = mode_agent(slug, Mode::Build);
         herdr.dead.lock().unwrap().extend([mine.clone(), "dk-orphan".into(), "other".into(), "dk-settings".into()]);
         herdr.agents.lock().unwrap().push("dk-live-orphan".into());
         assert_eq!(sweep_ended(&store, &herdr).unwrap(), vec!["dk-orphan".to_string()]);
         assert_eq!(*herdr.dead.lock().unwrap(), vec![mine, "other".to_string(), "dk-settings".to_string()]);
         assert_eq!(*herdr.agents.lock().unwrap(), vec!["dk-live-orphan".to_string()]);
+    }
+
+    #[test]
+    fn planning_and_build_sessions_run_side_by_side() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        let plan = open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
+        let build = open_item(&store, &Tools::current(), &herdr, slug, Mode::Build).unwrap();
+        assert_eq!((plan.agent.clone(), build.agent.clone()), (mode_agent(slug, Mode::Plan), mode_agent(slug, Mode::Build)));
+        assert!(herdr.agent_alive(&plan.agent) && herdr.agent_alive(&build.agent), "starting the build session leaves the planner running");
+        let calls = herdr.calls.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| c == &format!("close-agent {}", plan.agent)), "{calls:?}");
+        assert!(calls.iter().any(|c| c.starts_with(&format!("create {slug}-build "))), "{calls:?}");
+        assert!(store.item_dir(slug).join("settings.build.json").exists());
+
+        // The chat panel attaches to the session asked for; without a mode, the build session.
+        assert_eq!(chat_agent(&herdr, slug, Some(Mode::Plan)), plan.agent);
+        assert_eq!(chat_agent(&herdr, slug, None), build.agent);
+
+        // Ending the session ends both, and a leftover single-session agent from before.
+        herdr.dead.lock().unwrap().push(agent_name(slug));
+        close_item(&store, &herdr, slug, false).unwrap();
+        assert!(herdr.agents.lock().unwrap().is_empty() && herdr.dead.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_stage_picks_the_session() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        assert_eq!(current_mode(&store, slug), Mode::Plan);
+        crate::flow::start_plan(&store, slug).unwrap();
+        std::fs::write(store.item_dir(slug).join("plan.md"), "# Plan\n").unwrap();
+        crate::flow::implement(&store, slug, true).unwrap().unwrap();
+        assert_eq!(current_mode(&store, slug), Mode::Build);
     }
 
     #[test]
@@ -495,23 +595,23 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
-        item(&store, "manual-0123456789ab", Some(&agent_name("manual-0123456789ab")));
+        item(&store, "manual-0123456789ab", Some(&mode_agent("manual-0123456789ab", Mode::Plan)));
         let herdr = FakeHerdr::default();
-        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
-        assert_eq!(s.agent, agent_name("manual-0123456789ab"));
+        let s = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Mode::Plan).unwrap();
+        assert_eq!(s.agent, mode_agent("manual-0123456789ab", Mode::Plan));
         assert_eq!(s.cwd, store.item_dir("manual-0123456789ab"));
         let calls = herdr.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(calls[1].starts_with("create manual-0123456789ab"));
-        assert!(calls[2].contains("--settings") && calls[2].contains("--remote-control Look at this"));
-        assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
-        let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
+        assert!(calls[1].starts_with("create manual-0123456789ab-plan "), "{calls:?}");
+        assert!(calls[2].contains("--settings") && calls[2].contains("--remote-control Look at this · plan"));
+        assert!(store.item_dir("manual-0123456789ab").join("settings.plan.json").exists());
+        let mcp = store.item_dir("manual-0123456789ab").join("mcp.plan.json");
         assert!(calls[2].contains(&format!("--mcp-config {} --settings", mcp.display())), "{}", calls[2]);
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
-        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:manual-0123456789ab");
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:manual-0123456789ab:plan");
 
         // Second open finds the live agent and starts nothing.
-        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap();
+        open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Mode::Plan).unwrap();
         assert_eq!(herdr.calls.lock().unwrap().len(), 3);
     }
 
@@ -532,7 +632,7 @@ pub(crate) mod tests {
         in_docket(&store, slug, "docket");
         assert!(!store.docket_dir("docket").join("code/wt/one").exists(), "nothing prepared before opening");
         let herdr = FakeHerdr::default();
-        let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        let s = open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         // Claude starts in the item's data folder in the docket; the plugin's worktree is an
         // additional directory in the settings, not --add-dir.
         let want = store.docket_item_dir("docket", slug).canonicalize().unwrap();
@@ -541,10 +641,10 @@ pub(crate) mod tests {
         let b = store.read_item(slug).unwrap().unwrap().docket.unwrap();
         assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
         let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls[1].starts_with(&format!("create {slug} {}", want.display())), "{calls:?}");
+        assert!(calls[1].starts_with(&format!("create {slug}-plan {}", want.display())), "{calls:?}");
         assert!(!calls[2].contains("--add-dir"), "{calls:?}");
         let settings: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.plan.json")).unwrap()).unwrap();
         assert_eq!(settings["permissions"]["additionalDirectories"][0], wt.display().to_string());
         let ctx = std::fs::read_to_string(store.item_dir(slug).join("context.json")).unwrap();
         assert!(ctx.contains("repo at wt/one"), "{ctx}");
@@ -559,7 +659,7 @@ pub(crate) mod tests {
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
         let herdr = FakeHerdr::default();
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         std::fs::write(store.docket_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
 
         assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
@@ -573,7 +673,7 @@ pub(crate) mod tests {
         // The plugin's directory for the item is gone; notes stay. Opening again prepares it again.
         assert!(!store.docket_dir("docket").join("code/wt/one").exists());
         assert!(store.docket_item_dir("docket", slug).join("notes/a.md").exists());
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         assert!(store.docket_dir("docket").join("code/wt/one").exists());
     }
 
@@ -586,7 +686,7 @@ pub(crate) mod tests {
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
         let herdr = FakeHerdr::default();
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
 
         let errors = close_item(&store, &herdr, slug, false).unwrap();
@@ -601,7 +701,7 @@ pub(crate) mod tests {
         assert!(!store.docket_dir("docket").join("code/wt/one").exists());
         assert!(store.read_item(slug).unwrap().unwrap().docket.unwrap().dirs.is_empty());
 
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Plan).unwrap();
         std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
         assert_eq!(close_item(&store, &herdr, slug, true).unwrap().len(), 1);
         let b = store.read_item(slug).unwrap().unwrap().docket.unwrap();
@@ -617,7 +717,7 @@ pub(crate) mod tests {
         in_docket(&store, "manual-0123456789ab", "missing");
         let it = store.read_item("manual-0123456789ab").unwrap().unwrap();
         let herdr = FakeHerdr::default();
-        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab").unwrap_err();
+        let err = open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Mode::Plan).unwrap_err();
         assert!(matches!(err, OpenError::Workspace(DocketError::NoDocket(_))), "{err:?}");
         assert!(herdr.calls.lock().unwrap().is_empty());
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap(), it);
