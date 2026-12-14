@@ -192,6 +192,9 @@ export const handlers = {
   },
   resolveThread: ({ slug, thread }, s) => {
     const t = threadOf(s, slug, thread);
+    // Accepting a pick you haven't answered tells the session to go with it.
+    if (t.kind === "question" && !t.resolved && !t.messages.some((m) => m.author === "you"))
+      t.messages.push({ id: `m${++nextId}`, author: "you", body: "Accepted: go with your pick.", at: Date.now(), state: "delivered" });
     t.resolved = true;
     changed("items-changed");
     return structuredClone(t);

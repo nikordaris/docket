@@ -120,6 +120,9 @@ pub fn sandbox_json(dirs: &[PathBuf]) -> serde_json::Value {
         "autoAllowBashIfSandboxed": true,
         "failIfUnavailable": true,
         "allowUnsandboxedCommands": false,
+        // macOS: lets Go tools (gh) reach the system's certificate service; without it every gh call
+        // fails TLS verification (x509: OSStatus -26276). Ignored elsewhere.
+        "enableWeakerNetworkIsolation": true,
         "network": { "allowedDomains": SANDBOX_DOMAINS, "strictAllowlist": true },
         "credentials": { "envVars": [
             { "name": "GITHUB_TOKEN", "mode": "deny" },
@@ -376,6 +379,7 @@ mod tests {
         let sb = &v["sandbox"];
         assert_eq!(sb["enabled"], true);
         assert_eq!(sb["autoAllowBashIfSandboxed"], true);
+        assert_eq!(sb["enableWeakerNetworkIsolation"], true, "gh verifies TLS through macOS's trustd");
         assert_eq!(sb["failIfUnavailable"], true);
         assert_eq!(sb["allowUnsandboxedCommands"], false);
         assert_eq!(sb["network"]["strictAllowlist"], true);

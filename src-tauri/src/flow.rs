@@ -688,17 +688,47 @@ pub fn reply(store: &Store, slug: &str, thread: &str, body: &str, author: Author
 }
 
 /// Resolve a thread (yours alone to do; accepting Claude's answer or pick is the same).
+///
+/// Accepting Claude's pick on an open question you haven't replied to is an answer it's waiting
+/// for, so it goes to the session at once (as a submitted message, like Submit sends): "go with
+/// your pick". A reply of yours was the answer already.
 pub fn resolve(store: &Store, slug: &str, thread: &str) -> Result<Thread, String> {
     let _g = lock();
     let mut all = read_comments(store, slug);
+    let (mid, bid) = (all.id("m"), all.id("b"));
     let t = all.thread_mut(thread)?;
     if t.readonly {
         return Err(format!("thread `{thread}` is on the locked plan"));
     }
+    let answer = t.kind == Kind::Question && !t.resolved && !t.messages.iter().any(|m| m.author == Author::You);
     t.resolved = true;
+    if answer {
+        t.messages.push(Message { id: mid.clone(), author: Author::You, body: ACCEPTED_PICK.into(), at: now(), state: MsgState::Submitted });
+    }
     let t = t.clone();
+    if answer && let Some(mode) = answering_mode(&t) {
+        let b = Batch {
+            id: format!("{}-{bid}", now()),
+            prompt: Some(format!(
+                "The user accepted your pick on your question in thread {} ({}): go with it, and pick that work back up. \
+                 The thread is resolved; don't reply to it.",
+                t.id, t.doc
+            )),
+            message_ids: vec![mid],
+            ..Default::default()
+        };
+        enqueue(store, slug, mode, &b)?;
+    }
     write_comments(store, slug, &all)?;
     Ok(t)
+}
+
+/// What accepting Claude's pick says in its thread.
+pub const ACCEPTED_PICK: &str = "Accepted: go with your pick.";
+
+/// The session that answers a thread: the doc's, or the review session for a pull request's docs.
+fn answering_mode(t: &Thread) -> Option<Mode> {
+    if is_pr_doc(&t.doc) { Some(Mode::Review) } else { Mode::for_doc(&t.doc) }
 }
 
 /// Delete one of your messages that hasn't been submitted; a thread left empty goes too.
@@ -1245,6 +1275,7 @@ mod tests {
         start_plan(&store, SLUG).unwrap();
         write(&store, PLAN, "# Plan\n");
         implement(&store, SLUG, true).unwrap().unwrap();
+        while claim(&store, SLUG, Mode::Build).is_some() {}
         let q = NewComment { kind: Kind::Question, ..comment(ARTIFACT, "Which redirect?") };
         assert!(add_comment(&store, SLUG, q.clone(), Author::Claude).unwrap_err().contains("pick"));
         assert!(add_comment(&store, SLUG, q.clone(), Author::You).unwrap_err().contains("only Claude"));
@@ -1256,6 +1287,29 @@ mod tests {
         assert!(t.resolved);
         assert!(reply(&store, SLUG, &q.id, "more", Author::Claude).unwrap_err().contains("resolved"));
         assert!(!reply(&store, SLUG, &q.id, "reopen", Author::You).unwrap().resolved);
+        assert!(!has_outbox(&store, SLUG, Mode::Build), "your reply was the answer; accepting after it sends nothing more");
+    }
+
+    #[test]
+    fn accepting_a_pick_tells_the_session_to_go_with_it() {
+        let (_t, store) = setup();
+        start_plan(&store, SLUG).unwrap();
+        write(&store, PLAN, "# Plan\n");
+        implement(&store, SLUG, true).unwrap().unwrap();
+        while claim(&store, SLUG, Mode::Build).is_some() {}
+        let q = NewComment { kind: Kind::Question, pick: Some("7 days".into()), ..comment(ARTIFACT, "How long?") };
+        let q = add_comment(&store, SLUG, q, Author::Claude).unwrap();
+        let t = resolve(&store, SLUG, &q.id).unwrap();
+        let m = t.messages.last().unwrap();
+        assert_eq!((t.resolved, m.author, m.body.as_str(), m.state), (true, Author::You, ACCEPTED_PICK, MsgState::Submitted));
+        let b = claim(&store, SLUG, Mode::Build).expect("sent to the build session");
+        assert!(b.prompt.as_deref().unwrap().contains(&q.id), "{b:?}");
+        assert_eq!(b.message_ids, vec![m.id.clone()]);
+        settle_delivered(&store, SLUG).unwrap();
+        assert_eq!(read_comments(&store, SLUG).threads[0].messages.last().unwrap().state, MsgState::Delivered);
+        // Once is enough: resolving again sends nothing.
+        resolve(&store, SLUG, &q.id).unwrap();
+        assert!(!has_outbox(&store, SLUG, Mode::Build));
     }
 
     #[test]

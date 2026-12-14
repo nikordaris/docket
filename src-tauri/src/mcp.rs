@@ -141,6 +141,14 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             ),
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
             tool(
+                "get_threads",
+                "The comment threads on this item's docs, with every message and its state (queued: the user hasn't \
+                 sent it yet; submitted/delivered: sent to a session; posted: on the pull request), and whether the user \
+                 resolved it. Check here when you're unsure whether the user answered something: Docket sends you new \
+                 messages, but a session that wasn't running may have missed one.",
+                obj(json!({ "open": { "type": "boolean", "description": "Only threads the user hasn't resolved." } }), &[]),
+            ),
+            tool(
                 "reply_comment",
                 "Reply in one of the user's comment threads on plan.md, artifact.md or a pull request's review.md or \
                  changes.diff (the thread id comes with their comments). Always reply, even when you change nothing; change the doc or the code only if you agree \
@@ -443,6 +451,11 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let d = docket()?;
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
+        "get_threads" => {
+            let open = args.get("open").and_then(|v| v.as_bool()).unwrap_or(false);
+            let threads: Vec<_> = crate::flow::read_comments(&inner.store, &slug()?).threads.into_iter().filter(|t| !open || !t.resolved).collect();
+            to_value(threads)
+        }
         "reply_comment" => {
             let (slug, thread) = (slug()?, str_arg(args, "thread")?);
             if let Caller::ItemAs(_, m) = caller {
@@ -735,7 +748,7 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "reply_comment", "add_comment", "mark_posted"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "get_threads", "reply_comment", "add_comment", "mark_posted"]);
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
@@ -788,6 +801,11 @@ mod tests {
         let r = call(&inner, &me, "reply_comment", &json!({ "thread": t["id"], "body": "more" })).unwrap();
         assert_eq!(r["messages"].as_array().unwrap().len(), 2);
         assert!(call(&inner, &me, "resolve_thread", &json!({ "thread": t["id"] })).unwrap_err().contains("no tool"));
+        let all = call(&inner, &me, "get_threads", &json!({})).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1, "its own item's threads only");
+        assert_eq!(all[0]["messages"][1]["body"], "more");
+        crate::flow::resolve(&inner.store, a, t["id"].as_str().unwrap()).unwrap();
+        assert_eq!(call(&inner, &me, "get_threads", &json!({ "open": true })).unwrap(), json!([]));
         assert_eq!(crate::flow::read_comments(&inner.store, b).threads[0].messages.len(), 1, "not the other item");
     }
 
@@ -930,7 +948,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));
