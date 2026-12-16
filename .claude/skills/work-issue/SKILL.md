@@ -42,6 +42,9 @@ Check `git status` first, and stop if the tree has uncommitted changes. Then run
   everything else yourself, and note it in the handoff.
 - Where an acceptance criterion can be tested in code, write that test first, then implement.
 - Keep the diff to what the criteria need. Note follow-ups in the handoff instead of doing them.
+- Before changing an area, read its nearest doc: its `README.md`, or the `//!` or header comment
+  of the file. If you change a contract, a rule or a decision it describes, update that doc in
+  the same commit (see "Docs live next to the code" in `AGENTS.md`).
 - If the work is large, split it into stacked branches, one reviewable step each:
   `issue-N-<slug>-1`, `-2`, and so on. Restack with `git rebase --update-refs`.
 
@@ -65,6 +68,7 @@ Check `git status` first, and stop if the tree has uncommitted changes. Then run
   - **Criteria:** each acceptance criterion with its status (met, not met, partly) and its
     evidence: a path, test name or output excerpt.
   - **Decisions:** what you chose, and the alternatives you rejected.
+  - **Docs:** which docs you updated, or why none needed it.
   - **Left to do:** follow-ups and pre-existing failures.
   - **Question:** only if you stopped on a one-way door. Give your recommended answer.
 

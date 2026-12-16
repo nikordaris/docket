@@ -36,6 +36,38 @@ window. Check the log once, or ask the user.
 - **Dependencies:** after adding or upgrading one, run `npm run notices` and commit
   `THIRD_PARTY_NOTICES.md`.
 
+## Docs live next to the code
+
+Code is documented where it lives, so the docs change when the code does. **Read the nearest doc
+before changing code, and update it in the same commit when you change what it describes.**
+
+- **Where:**
+  - A folder that is one unit (a plugin contract, `src/mocks/`) has a `README.md`.
+  - A Rust file is documented in its `//!` module comment. A TypeScript module is documented in
+    a comment at the top of the file.
+  - One doc serves people and agents, so there are no per-folder `AGENTS.md` files.
+- **What a doc holds:** what the code can't tell you at a glance.
+  - **Purpose:** what this owns, and what it deliberately doesn't.
+  - **Contracts:** anything outside it relies on, such as file formats, the plugin API, MCP
+    tools, the `~/.docket` layout and events.
+  - **How it connects:** who calls it, what it calls, and the data flow, in a few lines.
+  - **Rules that must hold, and gotchas:** "don't do X, because Y".
+  - **Decisions:** approaches tried and dropped, each with a one-line reason.
+  - **How to test it**, when that isn't obvious.
+- **What a doc doesn't hold:**
+  - a restatement of the code;
+  - change history or issue numbers (that's git and GitHub);
+  - plans, status or TODOs (that's issues);
+  - where the product is heading (that's `docs/design.md`).
+
+  Colocated docs describe what's true now, in the present tense.
+- **Required for contracts.** Anything another component or the user depends on must be
+  documented. Internal helpers don't need a doc.
+- **Short.** Link to other docs and code instead of copying them. A doc that keeps growing
+  usually means the code wants splitting.
+- The root `README.md` covers setup, commands and a map that links to these docs. It doesn't
+  describe modules itself.
+
 ## Issues and board
 
 An issue's workflow stage is its **issue status**: the `status` on the issue itself. The
