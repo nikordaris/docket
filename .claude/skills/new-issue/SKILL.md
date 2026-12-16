@@ -39,7 +39,7 @@ Use these sections:
 - **Out of scope:** what this deliberately doesn't do.
 - **Blocked by #N:** only if another issue's outcome must exist first.
 
-For a bug, describe what the person did, what they expected, and what happened instead.
+For something broken, use `/new-bug` instead.
 
 Split by outcome, not by layer. Each issue should deliver something a person can see or check, so
 "backend for X" and "UI for X" are one issue. If the issue is too big, split it into smaller

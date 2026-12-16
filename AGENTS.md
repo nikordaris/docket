@@ -83,7 +83,8 @@ issue they belong to.
 ## Skills
 
 Skills in [`.claude/skills/`](.claude/skills/):
-- `/new-issue <idea>`: file a well-specified issue.
+- `/new-issue <idea>`: file a feature as a product brief (intent, outcome, acceptance criteria).
+- `/new-bug <what went wrong>`: file a bug with reproduction steps and a **Fixed when** list.
 - `/work-issue <N>`: implement an issue and open its PR.
 - `/verify`: run the CI checks.
 - `pr-screenshots`: show what a PR looks like.
