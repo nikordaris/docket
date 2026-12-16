@@ -179,7 +179,8 @@ describe("terminal toggle", () => {
   it("hides the item's shell without closing it, and shows it again", async () => {
     const { container } = render(<App />);
     fireEvent.click(await screen.findByText("Item A"));
-    await screen.findByText("term:shell");
+    // The first item page in this file renders cold, which can take over findBy's 1 s default on CI.
+    await screen.findByText("term:shell", {}, { timeout: 5000 });
     expect(shell().hidden).toBe(false);
     expect(grid(container)).toContain("shell");
 
