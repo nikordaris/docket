@@ -15,6 +15,30 @@
 //! item session only its own item. The socket is only reachable by this user (0600, in a 0700
 //! folder), but any of this user's processes could claim any caller, so roles keep honest sessions
 //! on their own work; they are not a security boundary.
+//!
+//! # Wiring
+//!
+//! The app listens on `~/.docket/run/mcp.sock`. Each session starts with `--mcp-config` pointing at
+//! a config Docket writes (`sessions/dockets/<name>.mcp.json`, `items/<slug>/mcp.json`) that runs
+//! the shim. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
+//! `sources.json` and `docket.json` read-only, so changes go through the tools. Prose (`doc.md`,
+//! notes) is still edited as files.
+//!
+//! # Tools by caller
+//!
+//! - `docket:<name>`: that docket's items, sources and workspace plugins, and nothing of other
+//!   dockets.
+//! - `item:<slug>` and `item:<slug>:<plan|build>`: `get_item`, `tag_item` and `set_item_status` for
+//!   its own item, plus `reply_comment` and `add_comment` on its own doc's threads. It can't resolve
+//!   threads; the user does.
+//!
+//! `delete_source` asks first. If the app isn't running, calls fail with a message saying so, and
+//! the session keeps going.
+//!
+//! # Testing
+//!
+//! `cargo test --lib -- --ignored live_claude` (after `cargo build`) has the real `claude` CLI tag
+//! an item through the shim.
 use crate::app::{Inner, check_slug};
 use crate::store::{ItemRecord, PluginKind, SourceState, Status, Store, Tags};
 use serde::{Deserialize, Serialize};

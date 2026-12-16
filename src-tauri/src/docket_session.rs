@@ -11,6 +11,9 @@
 //! It changes its docket through Docket's MCP tools (`mcp.rs`, configured in
 //! `sessions/dockets/<name>.mcp.json`) as caller `docket:<name>`, which only reaches this docket.
 //! The tools check each change and take the app's locks. The JSON files are read-only to it.
+//!
+//! It triages new items and settles ones the source closed with `list_items`, `set_item_status` and
+//! `tag_item`.
 use crate::hooks;
 use crate::mcp;
 use crate::session::Herdr;

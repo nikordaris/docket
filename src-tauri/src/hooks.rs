@@ -1,6 +1,22 @@
 //! Per-item Claude Code `settings.json`: hooks that add context and the saved highlight,
 //! permission rules that make anything that posts or pushes ask first, and the item's
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
+//!
+//! # Sandbox
+//!
+//! Item sessions run in Claude Code's built-in sandbox with no way out (`failIfUnavailable`, no
+//! unsandboxed retries), so shell commands run without prompting.
+//! - **Network:** only GitHub and the npm, PyPI, crates.io and Go registries. `WebSearch` and
+//!   `WebFetch` follow the permission rules, not this list.
+//! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden (`gh`'s own login still works), and
+//!   `~/.ssh` and `~/.aws` are blocked.
+//! - **Writes:** the item's folder and worktrees, the clone's shared `.git` (not its hooks or
+//!   config) so commits work, and the package managers' download caches.
+//! - **Still asks:** `git push`, `gh api`, and PR comments, reviews and merges.
+//! - On Linux the sandbox needs `bubblewrap` and `socat`.
+//!
+//! Gotcha: the session can still use the user's GitHub login, and GitHub is on the network list, so
+//! a hijacked session could send data out through GitHub.
 use crate::settings_session::rule_path;
 use crate::store::{Store, DocketBinding, write_atomic};
 use crate::docket::Prepared;

@@ -1,3 +1,7 @@
+// The Files tree in the viewer: the same folders Claude can see. Files open in tabs in
+// `FileEditor` (CodeMirror: Cmd+S saves, and selected lines go to Claude as a highlight). File
+// access goes through Tauri's fs plugin, which only reaches folders of items the user has opened.
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Tree, type NodeRendererProps, type TreeApi } from "react-arborist";
 import type { Root } from "./lib/api";

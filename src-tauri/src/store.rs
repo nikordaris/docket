@@ -1,4 +1,39 @@
-//! All Docket state lives as files under one root (default `~/.docket/`).
+//! All Docket state lives as files under one root: `~/.docket/` by default, or `DOCKET_HOME`
+//! (`npm run dev` uses `.docket-dev/` in the repo).
+//!
+//! The top of the root holds what's the user's: `dockets/`, `items/`, `source-plugins/`,
+//! `workspace-plugins/` and `settings.json`. Docket's own files go in `.internal/`:
+//! - `bin/`: the hook scripts item sessions run, rewritten when a session opens.
+//! - `sessions/`: the Settings and docket sessions' folders and Claude settings.
+//! - `enabled-*.json`: plugin enable records, changed only by enabling a plugin in Settings.
+//! - `tools/`: links to the programs set in `settings.json` (see `toolconfig.rs`).
+//!
+//! # Item status
+//!
+//! Every item has Docket's own [`Status`], kept apart from the source's state:
+//!
+//! | Status | Set by |
+//! | --- | --- |
+//! | `triage` | sync, when the item first arrives |
+//! | `todo` | the user or a session, accepting it |
+//! | `in_progress` | starting its Claude session (ending the session leaves it in progress) |
+//! | `done` | the user or a session |
+//! | `declined` | the user or a session: an archive the user can look through and revive from |
+//!
+//! When the source closes an item, it's marked closed at source and its status is left alone: the
+//! user decides whether it's done or declined. Each docket's `items.json` indexes its items (slug,
+//! title, status, source state, folder, tags) and is rewritten on every change.
+//!
+//! # Older layouts
+//!
+//! On start, older layouts move forward:
+//! - Files that were once at the top of the root move into `.internal/`. The old `bin/` stays until
+//!   every item using it has been reopened, because a running session's hooks still point there.
+//! - `workspaces/` becomes `dockets/`, leaving `workspaces` as a link so git worktree links and
+//!   running sessions still resolve.
+//! - Each global source (`sources/<name>/source.json`) moves into the docket most of its items are
+//!   bound to, or a new `default` docket. Its unbound items go there too, and a docket holding other
+//!   items of that source gets its own copy. The old folders go to `legacy/sources/`.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

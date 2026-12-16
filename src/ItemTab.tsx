@@ -1,3 +1,9 @@
+// An item's tab: its steps (Item, Plan, Artifact) and the Claude panel, which follows the step:
+// the docket's session on Item, the planning session on Plan, the build session on Artifact. On an
+// item the panel starts collapsed and remembers when it's opened, and each chat stays attached
+// across steps. A session waiting on a permission dialog shows as "Open chat" in the header, or as
+// ⚠ on another step.
+
 import { useEffect, useRef, useState } from "react";
 import { api, PLAN_DOC, ARTIFACT_DOC, type AgentState, type DocTab, type Flow, type FlowDoc, type Item, type Step } from "./lib/api";
 import type { Selection } from "./lib/selection";

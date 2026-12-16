@@ -1,3 +1,16 @@
+//! Docket's Rust side: the Tauri app and everything that touches files, plugins, Herdr and Claude
+//! sessions. Each module's own doc says what it owns:
+//!
+//! - [`store`]: all state as files under `~/.docket`, item status, and moving older layouts.
+//! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, sources, and plugin manifests.
+//! - [`session`], [`pty`]: opening items in Herdr, and terminals for the chat and shell panels.
+//! - [`flow`], [`delivery`], [`hooks`]: an item's Plan → Artifact flow, comment delivery, and each
+//!   session's Claude settings and sandbox.
+//! - [`docket_session`], [`settings_session`]: the docket and Settings Claude sessions.
+//! - [`mcp`]: the MCP server sessions change Docket through.
+//! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
+//! - [`app`]: Tauri commands and background work.
+
 pub mod app;
 pub mod delivery;
 pub mod docket_session;

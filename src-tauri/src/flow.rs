@@ -12,6 +12,33 @@
 //! - `outbox/<session>/*.json`: submitted comments (and opening prompts) waiting for a session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
 //!   delivered once. Docket then marks its messages delivered.
+//!
+//! # Sessions
+//!
+//! Build plan starts the item's planning session, which researches (WebSearch runs, WebFetch asks
+//! first) and writes `plan.md`, but changes no code: the worktrees are read-only to it. Implement
+//! locks the plan and starts the build session beside it, with no web access. They are separate
+//! Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation, settings
+//! (`items/<slug>/settings.<mode>.json`) and MCP caller (`item:<slug>:<mode>`), and both last for
+//! the item's life. They share no context, so the plan names the files and includes the snippets
+//! and links it depends on.
+//!
+//! The plan starts with **Existing work**: the open PRs already working on the item, each with its
+//! branch, its state, and where the build picks up (continue on its branch, build on top of it, or
+//! start fresh). The build session checks out the branch it's told to continue before changing code.
+//!
+//! # Prompts
+//!
+//! What Build plan and Implement ask is up to the user. Each docket has `prompts/plan.md` and
+//! `prompts/build.md`, which start as the defaults in `src-tauri/prompts/`. They're sent as written
+//! (`<!-- comments -->` aside). The item's details are already in each session's context, so a
+//! prompt just says "the item's document" or "the plan". An empty or deleted file means the default.
+//!
+//! # Comments
+//!
+//! Comments queue until Submit, which writes one batch per session to `outbox/<plan|build>/`. See
+//! `delivery.rs` for how batches reach a session. Claude replies with `reply_comment` and asks with
+//! `add_comment`; only the user resolves a thread.
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

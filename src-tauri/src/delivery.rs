@@ -5,6 +5,11 @@
 //! after each tool call, or when it tries to stop. One that's idle can't, so Docket types the batch
 //! in with `herdr agent prompt`. One that's blocked on a dialog is left alone until it's answered.
 //! Every deliverer claims a batch by renaming it into `delivered/` first, so each is delivered once.
+//!
+//! A background poll of `herdr agent list` (every 1.5s, in `app.rs`) drives delivery and sends the
+//! UI each session's state (`agent-status`). Build plan and Implement send their opening prompts the
+//! same way. `doc_guard.py` (PreToolUse) keeps the locked plan read-only for a planning session that
+//! was already running when Implement was pressed.
 use crate::flow::{self, Mode};
 use crate::session::{self, Herdr};
 use crate::store::Store;
