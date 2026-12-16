@@ -62,17 +62,47 @@ fn save_window_state_on_change(app: &AppHandle) {
     });
 }
 
+/// Whether launching should leave focus with the app in use. True for dev builds: `tauri dev`
+/// restarts the app after every Rust change, and taking focus each time interrupts typing in the
+/// IDE. A built app is launched on purpose, so it comes to the front.
+///
+/// Three things activate the app at launch, and all are turned off:
+/// - tao activates the app when it finishes launching, ignoring other apps unless told not to.
+/// - wry asks macOS to activate the app when it creates a focused webview, and macOS 14+ grants
+///   that request once the window is shown. The window's `focus` config turns it off.
+/// - The window-state plugin calls `set_focus` when it shows the restored window. Leaving
+///   `VISIBLE` out of its flags stops that, so `setup` shows the window instead.
+const LAUNCH_WITHOUT_FOCUS: bool = cfg!(debug_assertions);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = app::new_state();
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    // The window starts hidden (`visible: false`) so it never flashes at the default place before
+    // the window-state plugin moves it.
+    let mut window_state = tauri_plugin_window_state::Builder::default();
+    if LAUNCH_WITHOUT_FOCUS {
+        for w in &mut context.config_mut().app.windows {
+            w.focus = false;
+        }
+        window_state = window_state.with_state_flags(StateFlags::all() - StateFlags::VISIBLE);
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!LAUNCH_WITHOUT_FOCUS);
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         // Reopen the window where it was last (monitor, position, size).
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(window_state.build())
         .manage(state.clone())
         .setup(move |a| {
+            if LAUNCH_WITHOUT_FOCUS {
+                if let Some(w) = a.get_webview_window("main") {
+                    let _ = w.show();
+                }
+            }
             save_window_state_on_change(a.handle());
             app::start_background(a.handle(), state.clone());
             Ok(())
@@ -129,7 +159,7 @@ pub fn run() {
             app::get_tool_settings,
             app::save_tool_settings,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|handle, event| {
             if let tauri::RunEvent::Exit = event {
