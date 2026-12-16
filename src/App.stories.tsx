@@ -209,12 +209,12 @@ export const DocketPrompts: Story = {
   },
 };
 
-/** Herdr isn't installed: a banner says sessions can't start and links to Settings. */
+/** hc (herdr-core) isn't installed: a banner says sessions can't start and links to Settings. */
 export const SetupNeeded: Story = {
   parameters: demo({
     storage: WEB,
     state: (s) => {
-      Object.assign(s.tools.find((t) => t.name === "herdr")!, { path: null, version: null, problem: "Not found on PATH" });
+      Object.assign(s.tools.find((t) => t.name === "hc")!, { path: null, version: null, problem: "Not found on PATH" });
     },
     transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
   }),

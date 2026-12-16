@@ -203,7 +203,7 @@ export function ToolsSection() {
                     onChange={(e) => setPaths({ ...paths, [c.name]: e.target.value })}
                   />
                 ) : (
-                  <span className="muted">Herdr starts it from your shell's PATH; change it in your shell config.</span>
+                  <span className="muted">Sessions start the one on your PATH; change it in your shell config.</span>
                 )}
               </td>
             </tr>

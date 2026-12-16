@@ -66,7 +66,7 @@ afterEach(cleanup);
 describe("SetupBanner", () => {
   it("names the missing required tools as soon as they're located, and opens Settings", async () => {
     api.locateTools.mockResolvedValue([
-      check("herdr", { path: null, version: null, problem: "Not found on PATH" }),
+      check("hc", { path: null, version: null, problem: "Not found on PATH" }),
       located(check("git")),
       check("gh", { required: false, problem: "Not logged in to GitHub" }),
     ]);
@@ -74,14 +74,14 @@ describe("SetupBanner", () => {
     const onOpen = vi.fn();
     render(<SetupBanner onOpen={onOpen} />);
     const banner = await screen.findByRole("alert");
-    expect(banner.textContent).toContain("herdr (Not found on PATH)");
+    expect(banner.textContent).toContain("hc (Not found on PATH)");
     expect(banner.textContent).not.toContain("gh");
     fireEvent.click(screen.getByText("Set up"));
     expect(onOpen).toHaveBeenCalled();
   });
 
   it("stays hidden when only optional tools have problems", async () => {
-    answers([check("herdr"), check("gh", { required: false, problem: "Not logged in" })]);
+    answers([check("hc"), check("gh", { required: false, problem: "Not logged in" })]);
     render(<SetupBanner onOpen={() => {}} />);
     await waitFor(() => expect(api.checkSetup).toHaveBeenCalled());
     expect(screen.queryByRole("alert")).toBeNull();
@@ -144,14 +144,14 @@ describe("ToolsSection", () => {
   });
 
   it("shows what was found and how to install what wasn't", async () => {
-    answers([check("herdr", { path: null, version: null, problem: "Not found on PATH" }), check("claude", { configurable: false })]);
+    answers([check("hc", { path: null, version: null, problem: "Not found on PATH" }), check("claude", { configurable: false })]);
     render(<ToolsSection />);
     await screen.findByText("Not found on PATH");
-    expect(screen.getByText("brew install herdr")).toBeTruthy();
+    expect(screen.getByText("brew install hc")).toBeTruthy();
     await screen.findByText("claude 1.0");
-    expect(screen.getByLabelText("herdr path")).toBeTruthy();
+    expect(screen.getByLabelText("hc path")).toBeTruthy();
     expect(screen.queryByLabelText("claude path")).toBeNull();
-    expect(screen.getByText(/starts it from your shell's PATH/)).toBeTruthy();
+    expect(screen.getByText(/start the one on your PATH/)).toBeTruthy();
   });
 
   it("saves trimmed paths and folders, dropping empty ones, then rechecks", async () => {

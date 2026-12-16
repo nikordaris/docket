@@ -4,8 +4,7 @@
 //!
 //! Its instructions go in `sessions/dockets/<name>.md`, passed with `--append-system-prompt-file`,
 //! not in a `CLAUDE.md`: a `CLAUDE.md` in the docket's folder would also load into its item sessions,
-//! since their folders sit beneath it. (Not inline: Herdr types the command into a shell, so the
-//! multi-line text can't be an argument.) Its Claude settings live in `sessions/dockets/<name>.json`,
+//! since their folders sit beneath it. Its Claude settings live in `sessions/dockets/<name>.json`,
 //! which it may not edit, so it can't loosen its own rules.
 //!
 //! It changes its docket through Docket's MCP tools (`mcp.rs`, configured in
@@ -223,7 +222,6 @@ mod tests {
         assert!(calls.iter().any(|c| c.starts_with(&format!("create docket:web {}", store.docket_dir("web").display()))), "{calls:?}");
         let start = calls.iter().find(|c| c.starts_with("start dk-docket-web")).unwrap();
         assert!(start.contains(&format!("--append-system-prompt-file {}", prompt_path(&store, "web").display())));
-        assert!(!start.contains('\n'), "Herdr types the command into a shell: {start}");
         assert!(!start.contains("--remote-control"));
         assert!(start.contains(&format!("--mcp-config {} --settings", mcp_path(&store, "web").display())), "{start}");
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(mcp_path(&store, "web")).unwrap()).unwrap();

@@ -196,13 +196,13 @@ export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "sh
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };
 
-/** One program Docket needs (`herdr`, `claude`, `git`, `python3`, `gh`) as the app finds it. */
+/** One program Docket needs (`hc`, `claude`, `git`, `python3`, `gh`) as the app finds it. */
 export interface ToolCheck {
   name: string;
   purpose: string;
   /** Sessions can't open without it. */
   required: boolean;
-  /** Its path can be set in Settings. `claude` can't: Herdr starts it from your shell's PATH. */
+  /** Its path can be set in Settings. `claude` can't: sessions start the one on your PATH. */
   configurable: boolean;
   /** The path set in `~/.docket/settings.json`, if any. */
   configured: string | null;

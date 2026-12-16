@@ -13,7 +13,8 @@ Where Docket is heading: [docs/design.md](docs/design.md).
 ## Dev setup (macOS)
 
 ```bash
-brew install rustup herdr
+brew install rustup
+curl -fsSL https://releases.herdr.dev/core/install.sh | sh   # herdr-core (`hc`), into ~/.local/bin
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # add to ~/.zshrc; rustup is keg-only
 rustup default stable
 npm install
@@ -29,18 +30,18 @@ npm test                 # vitest + GitHub source tests
 npm run storybook        # the UI on a fake backend, at http://localhost:6006
 npm run build-storybook && node scripts/storybook-shots.mjs --out shots   # screenshot every story
 (cd src-tauri && cargo test --lib)
-(cd src-tauri && cargo test --lib -- --ignored)   # live: starts a throwaway Herdr server, syncs your real PRs read-only
+(cd src-tauri && cargo test --lib -- --ignored)   # live: starts a throwaway hc core, syncs your real PRs read-only
 npm run tauri build      # src-tauri/target/release/bundle/macos/Docket.app
 ```
 
 `npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in a separate
-Herdr session (`docket-dev`; attach with `herdr --session docket-dev`), so it never touches the installed app's
+hc session (`docket-dev`; list with `HC_SESSION=docket-dev hc ls`), so it never touches the installed app's
 `~/.docket` or its agents. Delete `.docket-dev/` to start fresh. It also puts Homebrew's rustup on PATH for you.
 A dev build opens its window without taking focus, so a restart after a Rust change doesn't interrupt typing
 elsewhere; click the window to use it. A built app comes to the front as usual.
 
 Under the hood: `DOCKET_HOME=/some/dir` picks the store (default `~/.docket`) and `DOCKET_HERDR_SESSION=name` picks
-the Herdr session (default: Herdr's default session). `npm run tauri dev` runs without either, i.e. against your real data.
+the hc session (default: hc's `default` session). `npm run tauri dev` runs without either, i.e. against your real data.
 
 ## Concepts
 
@@ -100,7 +101,7 @@ advice:
   it (or something built on it) as a substitute. That holds even if the product is free.
 
 If you want terms that aren't covered, open an issue. The open-source software Docket is built with and runs
-(including Herdr, Apache-2.0) is listed with its licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+(including herdr-core, Apache-2.0) is listed with its licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Support Docket

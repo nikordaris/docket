@@ -41,6 +41,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+pub mod runtime;
+pub use runtime::HcRuntime;
+
 /// Generated from `schema/hc.openrpc.json`.
 #[allow(dead_code, clippy::all)]
 pub mod types {

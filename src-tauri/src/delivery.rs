@@ -3,11 +3,13 @@
 //!
 //! A session that's working picks its outbox up itself, through its hooks (`comments_hook.py`):
 //! after each tool call, or when it tries to stop. One that's idle can't, so Docket types the batch
-//! in with `herdr agent prompt`. One that's blocked on a dialog is left alone until it's answered.
+//! in with hc's `terminal.send`. One that's blocked on a dialog is left alone until it's answered.
 //! Every deliverer claims a batch by renaming it into `delivered/` first, so each is delivered once.
 //!
-//! A background poll of `herdr agent list` (every 1.5s, in `app.rs`) drives delivery and sends the
-//! UI each session's state (`agent-status`). Build plan and Implement send their opening prompts the
+//! A background poll of hc's terminals (every 1.5s, in `app.rs`) drives delivery and sends the
+//! UI each session's state (`agent-status`). Claude Code reports its own state to hc (OSC 7501,
+//! once hc answers its startup probe); a session that hasn't reported is `unknown` and isn't typed
+//! into. Build plan and Implement send their opening prompts the
 //! same way. `doc_guard.py` (PreToolUse) keeps the locked plan read-only for a planning session that
 //! was already running when Implement was pressed.
 use crate::flow::{self, Mode};

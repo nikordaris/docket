@@ -1,4 +1,4 @@
-//! External programs (`git`, `gh`, `herdr`, `python3`) resolved on one PATH.
+//! External programs (`git`, `gh`, `hc`, `python3`) resolved on one PATH.
 use std::path::PathBuf;
 use std::process::Command;
 
