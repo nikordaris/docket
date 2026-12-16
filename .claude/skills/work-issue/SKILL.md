@@ -1,18 +1,20 @@
 ---
 name: work-issue
-description: Implement an issue's brief on a git branch using git only. Branches, writes tests and code, runs /verify, gathers evidence, commits and pushes, then writes a local handoff. It never calls GitHub: no gh, no PRs, no issue changes. Use /open-pr and /issue-status for those.
-argument-hint: <issue-number> <brief file or pasted brief>
+description: Implement an issue's brief on a git branch using git only. Branches, writes tests and code, runs /verify, gathers evidence, commits and pushes, then writes a local handoff. Without a brief, it reads the issue's description if the environment can already read GitHub issues. It never changes GitHub: no PRs, no issue changes. Use /open-pr and /issue-status for those.
+argument-hint: <issue-number> [brief file or pasted brief]
 disable-model-invocation: true
 ---
 
 # Work issue: $ARGUMENTS
 
-This skill has **git permissions only**. Don't run `gh` or call the GitHub API, and don't touch
-PRs, issues, statuses or labels. `/issue-status` and `/open-pr` handle GitHub before and after
-this skill.
+This skill has **git permissions only**. Don't change anything on GitHub: no PRs, issues,
+statuses or labels. `/issue-status` and `/open-pr` handle GitHub before and after this skill.
 
 The first argument is the issue number `N`. The rest is the **brief**: a file path, or the text
-itself. If you have no brief, stop and ask for one; don't fetch it from GitHub.
+itself. If there's no brief and this environment can already read GitHub issues, use the issue's
+title and body as the brief (`gh issue view N --json title,body`). That fallback is a convenience;
+don't ask for GitHub access to use it. Otherwise, or if the issue has no body, stop and ask for a
+brief.
 
 The handoff file is `$(git rev-parse --git-common-dir)/handoff/<branch>.md`. It's local
 and never committed.

@@ -122,13 +122,13 @@ keeps to one kind of permission:
 | `/new-issue <idea>` | GitHub issues | Files a feature as a product brief: intent, outcome, acceptance criteria. |
 | `/new-bug <what went wrong>` | GitHub issues | Files a bug with reproduction steps and a **Fixed when** list. |
 | `/issue-status <N> <status> [comment]` | GitHub issues | Sets an issue's status, and comments for the user. |
-| `/work-issue <N> <brief>` | git only | Builds the brief on a branch, verifies, pushes, and writes a local handoff. |
+| `/work-issue <N> [brief]` | git only | Builds the brief on a branch (without one, the issue description, if GitHub is readable), verifies, pushes, and writes a local handoff. |
 | `/open-pr <N>` | GitHub PRs | Opens or updates the PR from the handoff. |
 | `/verify` | local | Runs the CI checks. |
 | `pr-screenshots` | git, GitHub PRs | Shows what a PR looks like. |
 
 Working an issue:
 1. `/issue-status N "In progress"`
-2. `/work-issue N <brief>`
+2. `/work-issue N [brief]`
 3. `/open-pr N`
 4. `/issue-status N "In review" "<what to do>"`
