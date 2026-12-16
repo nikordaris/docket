@@ -1,4 +1,13 @@
 //! Opening an item: its workspace directory, settings, Herdr workspace and Claude agent.
+//!
+//! Opening an item has the docket's workspace plugins prepare what it needs (such as a worktree).
+//! Claude then starts in the item's data folder, with those directories added to its settings.
+//! Ending the session releases them, and the item stays in its docket.
+//!
+//! Docket drives Herdr by running the `herdr` CLI and parsing its output ([`HerdrCli`]).
+//! `DOCKET_HERDR_SESSION` picks the Herdr session (`npm run dev` uses `docket-dev`, so dev never
+//! touches the installed app's agents). Agents are named `dk-<hash>` for items, `dk-docket-<name>`
+//! for dockets, and `dk-settings` for Settings.
 use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;

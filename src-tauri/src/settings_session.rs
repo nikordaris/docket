@@ -4,6 +4,10 @@
 //! working directories. Its Claude settings live outside that folder, in `sessions/settings.json`, so
 //! the session can't loosen its own rules. The deny rules are a backstop: what keeps an unreviewed
 //! plugin from running is the enabled record's hash check.
+//!
+//! Its settings keep it away from items, dockets (and their sources) and the enable records. A plugin
+//! it writes or changes doesn't run until the user reviews and enables it. When an update changes
+//! the session's instructions or settings, Docket restarts it the next time Settings opens.
 use crate::hooks;
 use crate::session::Herdr;
 use crate::store::{Store, write_atomic};

@@ -1,3 +1,8 @@
+// The queue: every docket as a foldable group with its items under it. Clicking a docket's header
+// opens its page: its sources and workspaces, its Claude session, and a shell in its folder.
+// Active items (triage, todo, in progress) show by default, and the status filter applies to
+// every group.
+
 import { useEffect, useMemo, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Status, type Tags } from "./lib/api";
 import { docketDot } from "./lib/dots";

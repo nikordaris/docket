@@ -8,6 +8,10 @@
 //! clones a repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
 //! `prepare` only runs when an item is opened, never on sync. The plugin API still calls the docket
 //! "the workspace" (`"workspace"` on stdin, `DOCKET_WORKSPACE`): it is the plugin's work area.
+//!
+//! Two dockets can have sources that list the same issue or PR (one fixes it, another tracks it).
+//! Each keeps its own copy of the item, with its own session. Deleting a docket deletes its items,
+//! sources, folder and session, and is refused while any of its items has a session.
 use crate::plugin;
 use crate::source::{self, Limits, Program, SourceError};
 use crate::store::{ItemRecord, PluginInstance, PluginKind, SourceRecord, Status, Store, DocketRecord, WorkspaceStatus, write_atomic};

@@ -8,7 +8,7 @@ can be continued from the Claude phone app.
 scripted Claude sessions (see [src/mocks/README.md](src/mocks/README.md)). Each PR gets its own preview and
 before/after screenshots in a comment.
 
-Spec and plan: [docs/mvp-plan.md](docs/mvp-plan.md). Task 1 spike results: [spike/RESULTS.md](spike/RESULTS.md).
+Where Docket is heading: [docs/design.md](docs/design.md).
 
 ## Dev setup (macOS)
 
@@ -40,194 +40,39 @@ Herdr session (`docket-dev`; attach with `herdr --session docket-dev`), so it ne
 Under the hood: `DOCKET_HOME=/some/dir` picks the store (default `~/.docket`) and `DOCKET_HERDR_SESSION=name` picks
 the Herdr session (default: Herdr's default session). `npm run tauri dev` runs without either, i.e. against your real data.
 
-## Layout
+## Concepts
 
-- `src-tauri/src/` — `store` (files under `~/.docket`), `plugin` (manifests and settings shared by both plugin
-  kinds), `source` + `sync` (source plugin API v1), `workspace` (workspace plugin API v1), `hooks` (Claude settings and hook scripts), `session` (Herdr), `pty`, `shellenv` (login-shell PATH),
-  `toolconfig` (tool paths from `settings.json` and the setup check),
-  `app` (Tauri commands).
-- `src-tauri/src/settings_session.rs` — the Settings Claude session (see below).
-- `src-tauri/src/mcp.rs` — Docket's MCP server, how Claude sessions change the docket (see below).
-- `src/` — `Queue` (every docket as a foldable group of its items), `Viewer`, `Term` (xterm.js, used for chat
-  and shell), `Sources` / `Workspaces` / `Dockets` / `Home` (their pages in the main area), `Settings`, `Setup` (Settings → Tools
-  and the setup banner), `Plugins` + `PluginReview`
-  (shared plugin list, review and settings form).
-- `source-plugins/` — the bundled GitHub plugin and the source plugin contract (`README.md`); copied to
-  `~/.docket/source-plugins/` on start.
-- `workspace-plugins/` — the bundled git plugin and the workspace plugin contract (`README.md`); copied to
-  `~/.docket/workspace-plugins/` on start.
+- A **docket** is a queue of work items, and the folder they're worked in (`~/.docket/dockets/<name>/`).
+- **Sources** fill a docket: a source plugin plus settings, such as the GitHub plugin with `repo=owner/name` and
+  "issues assigned to me". **Workspace plugins** give an item a place to work, such as a git worktree.
+- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs. Settings has a Claude
+  session that writes plugins.
+- Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
+  Opening an item starts its Claude sessions in Herdr, which run in Claude Code's sandbox.
+- Each docket has its own Claude session for managing it. Sessions change Docket through its MCP tools, not by
+  editing its files.
 
-The top of `~/.docket` holds what's yours: `dockets/`, `items/`, the two plugin folders and `settings.json`.
-Docket's own files go in `~/.docket/.internal/`: the hook scripts item sessions run (`bin/`, rewritten when a
-session opens), the Settings and Docket sessions' folders and Claude settings (`sessions/`), and the plugin enable
-records (`enabled-*.json`, changed only by enabling a plugin in Settings). Older versions kept these at the top;
-Docket moves them on start, leaving the old `bin/` until every item that uses it has been reopened (a running
-session's hooks still point there).
+## Code map
 
-Both use reviewed, then enabled **plugins** and named **instances** of them with settings.
-A **docket** is a queue of work items and the place they're worked on: `~/.docket/dockets/<name>/`. It's filled by
-the **sources** that belong to it. A source says what needs you: the GitHub plugin plus `repo=owner/name` and
-"issues assigned to me" is a source, and its items go in its docket. Sources are kept in the docket's
-`sources.json` (apart from `docket.json`, which Docket rewrites as plugins set up), and their names only need to be
-unique within the docket. You also add **workspace plugins** to a docket: the work area an item is pulled into to
-be worked on. A git repo is one kind (git: a clone in `<instance>/repo`, a worktree per item in
-`<instance>/worktrees/<slug>`); each instance gets its own folder in the docket.
+Each part is documented where it lives (see "Docs live next to the code" in [AGENTS.md](AGENTS.md)).
 
-When a source syncs, each new item is in its docket from the start and gets a data folder there,
-`items/<slug>/`: a copy of the item kept up to date, plus its notes. Sync never runs workspace plugins or starts
-sessions. When you open an item, the docket's workspace plugins prepare what it needs (e.g. a worktree), and Claude
-starts in the data folder with those directories as additional directories in its settings. Ending the session
-releases them; the item stays in its docket. See `workspace-plugins/README.md`.
+| Where | What | Doc |
+| --- | --- | --- |
+| `src-tauri/src/` | The Rust side: store, dockets, sources, sessions, MCP, Tauri commands | [`lib.rs`](src-tauri/src/lib.rs) has the module map; each file's `//!` comment |
+| `src/` | The React UI | each component's header comment; the API in [`src/lib/api.ts`](src/lib/api.ts) |
+| `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
+| `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
+| `workspace-plugins/` | The bundled git plugin, and the workspace plugin contract | [`workspace-plugins/README.md`](workspace-plugins/README.md) |
+| `src-tauri/prompts/` | Default Build plan and Implement prompts | [`flow.rs`](src-tauri/src/flow.rs) |
+| `docs/design.md` | Where the product is heading | |
 
-Every item has Docket's own **status**, kept apart from the source's:
-
-| Status | Set by |
-| --- | --- |
-| `triage` | sync, when the item first arrives |
-| `todo` | you or Claude, accepting it |
-| `in_progress` | starting its Claude session (ending the session leaves it in progress) |
-| `done` | you or Claude |
-| `declined` | you or Claude: an archive you can look through and revive from |
-
-When the source closes an item, Docket marks it **closed at source** and leaves the status alone, so you decide
-whether it's done or declined. Each docket also has `items.json`, an index of its items (slug, title, status,
-source state, folder, tags), which Docket rewrites on every change.
-
-Each docket has its own **Claude session**, for managing that docket (its items, sources and workspace plugins); it
-runs in the docket's folder and can't reach other dockets. It triages new items and settles ones the source closed
-with the MCP tools (see below): `list_items` (filter by status or source state), `set_item_status` and `tag_item`.
-Each item has its own session too, which can set its own item's status and tags. There is no app-wide session.
-
-The queue lists every docket as a group with its items under it; fold a group with its chevron. Click a docket's
-header to see its page (with its sources and workspaces), its Claude session and a shell in its folder. The queue
-shows active items (triage, todo, in progress) by default; filter by status to see done or declined ones. The
-filters apply to every group. Two dockets may have sources
-that list the same issue or PR (one fixes it, another tracks it): each keeps its own copy, with its own session.
-Deleting a docket deletes its items, sources, folder and session; Docket refuses while any of its items has a
-session.
-
-Before dockets, the same folders were **workspaces** (`~/.docket/workspaces/<name>/workspace.json`), sources were
-global (`~/.docket/sources/<name>/source.json`) and an item only got a workspace when opened. On start, Docket moves
-`workspaces/` to `dockets/` (leaving `workspaces` as a link, so git's worktree links and running sessions still
-resolve), then moves each source into the docket most of its items are bound to (or a new `default` docket if none
-are) and puts its unbound items there. A docket holding other items of that source gets its own copy of the source.
-The old source folders go to `~/.docket/legacy/sources/`.
-
-The **Files** button in the viewer shows the same folders Claude can see as a tree (react-arborist). Files open in
-tabs in a CodeMirror editor (Cmd+S saves; selecting lines sends them to Claude as a highlight). File access goes
-through Tauri's fs plugin, which only reaches folders of items you've opened.
-
-## Settings
-
-Settings holds global things: the tools Docket runs (below), the source and workspace plugins (review and enable them here) and a Claude
-session that writes and edits plugins. The session starts when you open Settings and stays attached; it runs in
-`~/.docket/.internal/sessions/settings/` with the two plugin folders as its working directories, and its Claude
-settings (`.internal/sessions/settings.json`, outside its folder) keep it away from items, dockets (and the sources in
-them) and the enabled records. A plugin it writes or changes doesn't run until you review and enable it. When an update changes the
-session's instructions or settings, Docket restarts it the next time you open Settings.
-
-### Tools
-
-Settings → Tools checks each program Docket needs (`herdr`, `claude`, `git`, `python3`, and `gh` for the GitHub
-plugin): where it was found, its version, and whether `gh` is logged in. A banner across the app says when a
-required one is missing. Finding them is instant; running them isn't (`gh auth status` asks GitHub), so results are
-reused while they're good: a version until the program file changes, the GitHub login for 15 minutes. Check again
-runs everything. Docket looks for them on your login shell's PATH. Like an IDE's "path to git", you can
-point a tool at a specific program, and add folders to search first, in `~/.docket/settings.json` (Settings
-edits it; so can you, and Docket picks up the change):
-
-```json
-{
-  "tools": { "gh": "~/bin/gh-work", "python3": "/opt/homebrew/bin/python3.13" },
-  "extraPath": ["~/.local/bin"]
-}
-```
-
-A tool's path is linked into `~/.docket/.internal/tools/`, which goes first on the PATH Docket and its plugins run
-with. Running sessions keep what they started with. `claude` can't be set there: Herdr starts it by typing `claude`
-in the pane's shell, whose startup files set PATH, so your shell config decides which one runs. The same goes for
-the `gh` and `git` Claude itself runs in a session.
-
-## Claude sessions change the docket through MCP
-
-Claude sessions don't edit `item.json`, `sources.json` or `docket.json` themselves. They call Docket's MCP tools
-(`mcp__docket__*`), which run through the same code and locks as the UI. So each change is checked (only user tags
-and Docket's status on items; source settings checked against the plugin), two sessions or a session and sync can't
-overwrite each other, and the UI updates right away. Their settings keep those files read-only to them. Prose
-(`doc.md`, notes) is still edited as files.
-
-How it's wired: the app listens on a Unix socket, `~/.docket/run/mcp.sock` (only you can reach it). Docket starts
-each session with `--mcp-config` pointing at a config it writes (`sessions/dockets/<name>.mcp.json`,
-`items/<slug>/mcp.json`). That config runs `docket mcp --socket … --as <caller>`, the app's own binary as a small
-stdio MCP server that passes each tool call to the socket. Nothing goes in your global Claude config.
-The caller picks the tools: a docket's session (`--as docket:<name>`) gets that docket's items, sources and workspace plugins, and nothing of other dockets; an item session gets
-`get_item`, `tag_item` and `set_item_status` for its own item only, plus `reply_comment` and `add_comment` for the
-comment threads on its plan and Artifact (it can't resolve them; you do). `delete_source` asks first; through Remote
-Control the prompt reaches your phone. If the app isn't running, calls fail with a message saying so and work
-again once it's back; the session keeps going. Roles keep sessions on their own work; they aren't a security boundary
-against other programs running as you.
-
-`cargo test --lib -- --ignored live_claude` (after `cargo build`) has the real `claude` CLI tag an item through
-the shim.
-
-## An item's flow: Item → Plan → Artifact
-
-Working an item has three steps. **Item** is the issue or PR (`doc.md`); opening it starts no item session.
-**Build plan** starts the item's **planning session**, which researches (WebSearch runs, WebFetch asks you first)
-and writes `plan.md`, but changes no code: the worktrees are read-only to it. You edit and comment on the plan, then
-press **Implement**: the plan locks (read-only to everyone) and the item's **build session** starts beside the planning
-one. It builds with no web access and keeps `artifact.md`, the Artifact: an account of what was built and why.
-The two sessions are separate Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation,
-settings (`items/<slug>/settings.<mode>.json`) and MCP identity (`item:<slug>:<mode>`), and both last for the item's
-life; End session closes both. They share no context, so the plan names the files and includes the snippets and
-links it depends on.
-
-The plan starts with **Existing work**: open pull requests already working on the item, found by the planning session
-(for a GitHub issue, the PRs linked to close it or that mention it; for a PR item, the PR itself), with each one's
-branch, state and what it already does, and where the build picks up: continue on a PR's branch, build on top of it, or
-start fresh. You decide by editing that section or commenting on it. The build session checks out the branch it's
-told to continue (`gh pr checkout`) in the item's worktree before changing code.
-
-What Build plan and Implement ask the sessions to do is up to you: each docket has `prompts/plan.md` and
-`prompts/build.md`, shown in the docket's file tree. They start as Docket's defaults; edit them to change what every
-item in that docket is asked. They're plain text, sent as written (`<!-- comments -->` aside): the item's details
-are already in each session's context when it starts (its title, source and tags, where its document, plan and
-Artifact are, and for a GitHub item how to find open PRs on it), so a prompt just says "the item's document" or "the
-plan". Delete a file, or empty it, to go back to the default.
-
-Both docs live in the item's data folder. Docket's own state for them is in `items/<slug>/`: `flow.json` (the stage,
-what you last saw, who wrote each line), `comments.json` (threads; only Docket writes it) and the delivery
-`outbox/`. You comment in threads; Claude replies with the `reply_comment` tool and asks with `add_comment`, and only
-you resolve a thread.
-
-Comments queue until you press Submit, which writes one batch per session to `outbox/<plan|build>/`. A working
-session picks its batches up through its own hooks (`comments_hook.py`): after each tool call (`PostToolUse`), or when
-it tries to stop (`Stop` sends it back to answer them). For an idle session, Docket types them in with
-`herdr agent prompt`; a session blocked on a dialog is left alone until the dialog is answered. Every deliverer claims
-a batch by renaming it into `delivered/` first, so each comment arrives once; Docket then marks it delivered. Build plan
-and Implement send their opening prompts the same way. A background poll of `herdr agent list` (every 1.5s) drives
-this and sends the UI each session's state (`agent-status`). `doc_guard.py` (PreToolUse) keeps the locked plan
-read-only for a planning session that was already running when you pressed Implement.
-
-The Claude panel follows the step you're on: the docket's session on Item, the planning session on Plan, the build
-session on Artifact. On an item it starts collapsed (the docs are where you steer; open it with Chat or the footer
-toggle, and it remembers). Each chat stays attached while you switch steps. When a session waits on a permission
-dialog, the item header says so with **Open chat**, and another step's waiting session shows ⚠ on its step.
-
-## Item sessions run in Claude's sandbox
-
-Item sessions run with Claude Code's [built-in sandbox](https://code.claude.com/docs/en/sandbox-reference), set in
-the item's `settings.json` (`hooks.rs`). Shell commands run without prompting inside it, and there is no way out of it
-(`failIfUnavailable`, no unsandboxed retries). They can reach only GitHub and the npm, PyPI, crates.io and Go
-registries; other hosts are refused without asking. `GITHUB_TOKEN` and `GH_TOKEN` are hidden from them (`gh`'s own
-login still works), and `~/.ssh` and `~/.aws` are blocked. They can write to the item's folder and worktrees, and to
-the clone's shared `.git` so commits work, but not to its hooks or config, and to the package managers' download
-caches in your home folder (`~/.npm`, pip, Cargo, Go, Yarn and pnpm caches) so installs work. The prompts for `git push`, `gh api` and
-PR comments, reviews and merges stay. `WebSearch` and `WebFetch` follow the permission rules, not the network list.
-
-On macOS the sandbox is built in. On Linux it needs `bubblewrap` and `socat`; without them, starting a session says so.
-The session can still use your GitHub login, and GitHub is on the list, so a hijacked session could send data out
-through GitHub.
+Some topics:
+- The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
+- The item flow (Plan → Artifact) and comments: [`flow.rs`](src-tauri/src/flow.rs) and
+  [`delivery.rs`](src-tauri/src/delivery.rs).
+- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
+- The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
+- Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
 ## First run
 

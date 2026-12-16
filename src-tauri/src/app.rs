@@ -1,4 +1,13 @@
 //! Tauri glue: shared state, commands, the sync timer and the file watcher.
+//!
+//! Commands are thin. Each checks its input (slugs come from the UI, so anything that could leave
+//! `items/` is refused), takes the app's locks, and calls the module that owns the behavior. The UI
+//! calls them through `src/lib/api.ts`, and each one needs a handler in `src/mocks/backend.ts` for
+//! Storybook.
+//!
+//! Background work: the sync timer runs each source's sync, the file watcher emits `items-changed`
+//! when an item's docs change, and the session poll (every 1.5s) drives comment delivery and
+//! `agent-status` (see `delivery.rs`).
 use crate::pty::Ptys;
 use crate::session::{self, HerdrCli, Session};
 use crate::source;

@@ -16,6 +16,13 @@
 //! Docket and its plugins run with. `claude` can't be set here: Herdr starts it by typing `claude`
 //! at the pane's interactive shell, whose startup files rebuild PATH, so the user's shell config
 //! decides which one runs.
+//!
+//! Settings → Tools shows each tool: where it was found, its version, and whether `gh` is logged in.
+//! A banner says when a required one is missing. Finding a tool is instant but running it isn't
+//! (`gh auth status` asks GitHub), so results are reused while they hold: a version until the
+//! program file changes, the GitHub login for [`AUTH_TTL`]. Running sessions keep the PATH they
+//! started with, and the `gh` and `git` that Claude runs inside a session also come from the user's
+//! shell config.
 use crate::store::{write_atomic, Store};
 use crate::tools::Tools;
 use serde::{Deserialize, Serialize};
