@@ -64,6 +64,7 @@ pub const NEEDED: &[&str] = &[
     "terminal.kill",
     "terminal.rm",
     "terminal.send",
+    "terminal.label",
     "terminal.attach",
     "events.subscribe",
     "machine.list",
@@ -237,6 +238,10 @@ impl HcClient {
 
     pub fn send(&mut self, p: &types::TerminalSendParams) -> Result<types::SendResult> {
         self.call("terminal.send", p)
+    }
+
+    pub fn label(&mut self, p: &types::TerminalLabelParams) -> Result<types::Terminal> {
+        self.call("terminal.label", p)
     }
 }
 

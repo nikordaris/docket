@@ -6,7 +6,9 @@
 //! - **Names:** the terminal's `name` is the agent name (`dk-…`). hc addresses terminals by
 //!   name, so `get`, `send` and `attach` use it directly.
 //! - **Labels:** `docket=1` marks Docket's terminals, and `docket.workspace=<label>` replaces the
-//!   Herdr workspace label that items and fixed sessions are closed by.
+//!   Herdr workspace label that items and fixed sessions are closed by. The caller adds labels
+//!   for Herdr clients to show (an item session's are [`crate::session::item_labels`]); a
+//!   label change makes Docket's event stream resync once.
 //! - **Status:** a live terminal's status is whatever Claude reported through OSC 7501, and
 //!   `unknown` when it hasn't (core never guesses). Claude Code reports by itself once hc answers
 //!   its startup probe, so Docket adds no status hook. A finished terminal is `unknown`.
@@ -201,7 +203,7 @@ impl Herdr for HcRuntime {
         Ok(label.into())
     }
 
-    fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String> {
+    fn start_agent(&self, name: &str, pane: &str, args: &[String], labels: &[(String, String)]) -> Result<(), String> {
         let p = self.pending.lock().unwrap().remove(pane).ok_or_else(|| format!("no workspace `{pane}` to start {name} in"))?;
         // Claude runs from Docket's PATH (the login shell's, plus the tool settings), and so do
         // the programs it starts.
@@ -213,12 +215,21 @@ impl Herdr for HcRuntime {
             cwd: Some(p.cwd.display().to_string()),
             argv: std::iter::once(claude).chain(args.iter().cloned()).collect(),
             env,
-            labels: HashMap::from([(MARK.0.into(), MARK.1.into()), (WORKSPACE.into(), p.label)]),
+            labels: labels
+                .iter()
+                .cloned()
+                .chain([(MARK.0.into(), MARK.1.into()), (WORKSPACE.into(), p.label)])
+                .collect(),
             // Not kept: see "Core restarts" above.
             keep: false,
             ..Default::default()
         };
         self.with(|c| c.run(&params)).map(|_| ())
+    }
+
+    fn label_agent(&self, name: &str, labels: &[(String, String)]) -> Result<(), String> {
+        let p = types::TerminalLabelParams { terminal: name.into(), labels: labels.iter().cloned().collect() };
+        self.with(|c| c.label(&p)).map(|_| ())
     }
 
     fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
@@ -292,6 +303,15 @@ mod tests {
                     ts.push(t.clone());
                     Ok(t)
                 }
+                "terminal.label" => match find(&ts, &p["terminal"]) {
+                    Some(i) => {
+                        for (k, v) in p["labels"].as_object().unwrap() {
+                            ts[i]["labels"][k] = v.clone();
+                        }
+                        Ok(ts[i].clone())
+                    }
+                    None => missing(),
+                },
                 "terminal.send" if p["terminal"] == "dk-busy" => {
                     Err(json!({ "code": -32000, "message": "on a dialog", "data": { "kind": "blocked" } }))
                 }
@@ -315,7 +335,8 @@ mod tests {
         let h = runtime(&c);
         h.ensure_server().unwrap();
         let pane = h.create_workspace(Path::new("/items/x"), "x-plan", &[("DOCKET_ITEM".into(), "/items/x".into())]).unwrap();
-        h.start_agent("dk-1-plan", &pane, &["--settings".into(), "s.json".into()]).unwrap();
+        let shown = [("docket.title".to_string(), "Fix it".to_string())];
+        h.start_agent("dk-1-plan", &pane, &["--settings".into(), "s.json".into()], &shown).unwrap();
 
         let calls = c.calls.lock().unwrap();
         let run = &calls.iter().find(|(m, _)| m == "terminal.run").unwrap().1;
@@ -325,11 +346,15 @@ mod tests {
         assert_eq!(run["argv"][1], "--settings");
         assert_eq!(run["env"]["DOCKET_ITEM"], "/items/x");
         assert!(run["env"]["PATH"].is_string());
-        assert_eq!(run["labels"], json!({ "docket": "1", "docket.workspace": "x-plan" }));
+        assert_eq!(run["labels"], json!({ "docket": "1", "docket.workspace": "x-plan", "docket.title": "Fix it" }));
         assert_ne!(run["keep"], json!(true), "a kept terminal comes back as a shell after a core stop");
         drop(calls);
         assert!(h.agent_alive("dk-1-plan"));
         assert_eq!(ts.lock().unwrap().len(), 1);
+
+        h.label_agent("dk-1-plan", &[("docket.title".into(), "Fix it now".into())]).unwrap();
+        assert_eq!(ts.lock().unwrap()[0]["labels"]["docket.title"], "Fix it now");
+        assert_eq!(ts.lock().unwrap()[0]["labels"]["docket.workspace"], "x-plan", "other labels stay");
     }
 
     #[test]
@@ -388,8 +413,13 @@ mod tests {
         let h = HcRuntime::new(Tools::login(), Some("docket-test".into()));
         h.ensure_server().unwrap();
         let pane = h.create_workspace(&std::env::temp_dir(), "docket-live", &[]).unwrap();
-        h.start_agent("dk-live-test", &pane, &["--version".into()]).unwrap();
+        let shown = [("docket.title".to_string(), "Live check · plan".to_string())];
+        h.start_agent("dk-live-test", &pane, &["--version".into()], &shown).unwrap();
         assert!(h.list_agents().unwrap().iter().any(|(n, _)| n == "dk-live-test"));
+        h.label_agent("dk-live-test", &[("docket.title".into(), "Renamed".into())]).unwrap();
+        let t = h.list(&[MARK]).unwrap().into_iter().find(|t| t.name.as_deref() == Some("dk-live-test")).unwrap();
+        assert_eq!(t.labels.get("docket.title").map(String::as_str), Some("Renamed"));
+        assert_eq!(t.labels.get("docket.workspace").map(String::as_str), Some("docket-live"));
         h.close_workspaces_labeled("docket-live").unwrap();
         assert!(!h.list_agents().unwrap().iter().any(|(n, _)| n == "dk-live-test"));
         let _ = h.hc().args(["server", "stop"]).output();

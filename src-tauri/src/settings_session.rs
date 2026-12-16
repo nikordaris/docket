@@ -134,7 +134,7 @@ pub fn open_fixed(herdr: &dyn Herdr, f: &Fixed, v: &serde_json::Value) -> Result
     herdr.close_agent(&f.agent)?;
     herdr.close_workspaces_labeled(&f.label)?;
     let pane = herdr.create_workspace(&f.cwd, &f.label, &[("DOCKET_SESSION".into(), f.label.clone())])?;
-    herdr.start_agent(&f.agent, &pane, &f.args)?;
+    herdr.start_agent(&f.agent, &pane, &f.args, &[])?;
     // Record the hash only once the session runs with it, so a failed start is retried.
     write_atomic(&f.hash, hash.as_bytes()).map_err(io)?;
     Ok(f.agent.clone())
