@@ -105,10 +105,14 @@ issue they belong to.
 - Branch from `origin/main` as `issue-<N>-<slug>`.
 - **Commits:** sign off each commit with `git commit -s` (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
   The summary is imperative, and the body explains why.
-- **PR body:** say what changed for the user and how you checked it. The PR that finishes an
-  issue says `Closes #N`; earlier PRs in a stack say `Part of #N`.
-- **Stacked PRs:** use `gh stack` (`init`, `add`, `submit`, `sync`). Don't rebase onto another
-  branch and edit the base by hand.
+- **PRs go through `gh stack`**, even a single branch (`init`, `add`, `rebase`, `sync`,
+  `submit`). Don't rebase onto another branch and edit the base by hand. A stack can span
+  issues: work on an issue that's `Blocked by` an unmerged one stacks on top of it.
+- **PR body:** each branch is one commit when first submitted, and that commit's message is the
+  PR's title and body. Run `gh stack sync` before the first `submit`, or a stale local `main`
+  makes submit drop the commit message. Say what changed for the user and how you checked it. The PR that
+  finishes an issue says `Closes #N`; earlier PRs in a stack say `Part of #N`.
+- **Drafts:** `gh stack submit --auto` opens PRs as drafts. They're marked ready after review.
 - **Tell the user in GitHub:** anything they need to act on goes in an issue or PR comment, never
   only in chat.
 
@@ -122,13 +126,11 @@ keeps to one kind of permission:
 | `/new-issue <idea>` | GitHub issues | Files a feature as a product brief: intent, outcome, acceptance criteria. |
 | `/new-bug <what went wrong>` | GitHub issues | Files a bug with reproduction steps and a **Fixed when** list. |
 | `/issue-status <N> <status> [comment]` | GitHub issues | Sets an issue's status, and comments for the user. |
-| `/work-issue <N> [brief]` | git only | Builds the brief on a branch (without one, the issue description, if GitHub is readable), verifies, pushes, and writes a local handoff. |
-| `/open-pr <N>` | GitHub PRs | Opens or updates the PR from the handoff. |
+| `/work-issue <N> [brief]` | git, `gh stack` | Builds the brief (without one, the issue description, if GitHub is readable), verifies, and submits it as a stack of draft PRs whose descriptions are the commit messages. |
 | `/verify` | local | Runs the CI checks. |
 | `pr-screenshots` | git, GitHub PRs | Shows what a PR looks like. |
 
 Working an issue:
 1. `/issue-status N "In progress"`
 2. `/work-issue N [brief]`
-3. `/open-pr N`
-4. `/issue-status N "In review" "<what to do>"`
+3. `/issue-status N "In review" "<what to do>"`
