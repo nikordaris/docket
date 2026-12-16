@@ -17,8 +17,9 @@ anything another session would need in them.
 - Look for an open PR for it: `gh pr list --search "N in:body" --state open`.
   - **If one exists, this is a resume.** Read its body, comments and review threads, and check
     out its branch. Comments from the user since your last question are your answers.
-- Read the `docs/design.md` section the issue links, and the code it names. If you don't know
-  which code it touches yet, have an `Explore` subagent find it, and keep only its summary.
+- Read the `docs/design.md` section the issue links. The issue says what the product should do,
+  not where the code is. Find that yourself: have an `Explore` subagent locate the code behind
+  the behavior, and keep only its summary.
 
 ## 2. Start
 
@@ -33,7 +34,8 @@ anything another session would need in them.
 - Ask only about **one-way doors**: choices that are expensive to undo once merged, where the
   issue and the design don't decide it. A data shape stored files will depend on is one. Decide
   everything else yourself, and note it in the PR.
-- Write tests for the acceptance criteria first, where the logic can be tested. Then implement.
+- The acceptance criteria are product behavior. Where a criterion can be tested in code, write
+  that test first, then implement.
 - Keep the diff to what the criteria need. Put follow-ups in the PR body instead of doing them.
 - If the work is large, split it into a stack with `gh stack`, one reviewable step per PR.
 
@@ -42,7 +44,8 @@ anything another session would need in them.
 Run `/verify`. Fix the failures your change caused, and run it again. Note pre-existing
 failures in the PR rather than fixing them.
 
-For a UI change, use the `pr-screenshots` skill so the PR shows what changed.
+Gather the **evidence** each acceptance criterion names: test output, screenshots, a recording,
+or sourced answers. For UI evidence, use the `pr-screenshots` skill.
 
 ## 5. Hand over
 
@@ -50,7 +53,8 @@ For a UI change, use the `pr-screenshots` skill so the PR shows what changed.
 - Open the PR, or update it. The body covers:
   - what changed for the user;
   - decisions you made, and the alternatives you rejected;
-  - how you checked it;
+  - each acceptance criterion with its status (met, not met, partly) and a link to its
+    evidence;
   - what's left.
 
   Write `Closes #N`, or `Part of #N` for a step before the last one in a stack.
