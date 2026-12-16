@@ -136,6 +136,8 @@ pub fn run() {
             app::pty_write,
             app::pty_resize,
             app::pty_kill,
+            app::observe_start,
+            app::observe_stop,
             app::list_plugins,
             app::read_plugin_files,
             app::enable_plugin,
@@ -166,7 +168,9 @@ pub fn run() {
         .run(|handle, event| {
             if let tauri::RunEvent::Exit = event {
                 // Shell terminals end with the app; Claude sessions live on in Herdr.
-                handle.state::<app::AppState>().0.ptys.kill_all();
+                let st = &handle.state::<app::AppState>().0;
+                st.ptys.kill_all();
+                st.observers.stop_all();
             }
         });
 }

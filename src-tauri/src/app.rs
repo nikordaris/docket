@@ -59,6 +59,8 @@ pub struct Inner {
     /// Tool check results, kept between visits to Settings (see `toolconfig::CheckCache`).
     checks: crate::toolconfig::CheckCache,
     pub ptys: Ptys,
+    /// Read-only views of Claude terminals (`observe_start`).
+    pub observers: crate::hc::observe::Observers,
     pub status: Mutex<HashMap<String, SourceStatus>>,
     last_run: Mutex<HashMap<String, Instant>>,
     sync_lock: Mutex<()>,
@@ -93,6 +95,7 @@ impl Inner {
             tools: std::sync::RwLock::new(tools),
             checks: Default::default(),
             ptys: Ptys::default(),
+            observers: Default::default(),
             status: Mutex::new(HashMap::new()),
             last_run: Mutex::new(HashMap::new()),
             sync_lock: Mutex::new(()),
@@ -885,6 +888,37 @@ pub fn pty_resize(state: State<AppState>, id: u32, cols: u16, rows: u16) -> Resu
 #[tauri::command]
 pub fn pty_kill(state: State<AppState>, id: u32) {
     state.0.ptys.kill(id)
+}
+
+/// Watch a Claude session read-only (see `hc::observe`): no typing, no resizing, no taking it
+/// from anyone else. `term` is a `chat` or an `agent`; events come on `on_event`.
+#[tauri::command]
+pub fn observe_start(
+    state: State<AppState>,
+    term: TermKind,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<crate::hc::observe::ObserveEvent>,
+) -> Result<u32, String> {
+    let st = &state.0;
+    let agent = match &term {
+        TermKind::Chat { slug, mode } => {
+            check_slug(slug)?;
+            session::chat_agent(&st.herdr(), slug, *mode)
+        }
+        TermKind::Agent { agent } => agent.clone(),
+        _ => return Err("only Claude sessions can be watched".into()),
+    };
+    let hc = st.herdr();
+    let o = crate::hc::observe::Observer::start(move || hc.connect_framed(), agent, cols, rows, Default::default(), move |e| {
+        let _ = on_event.send(e);
+    });
+    Ok(st.observers.add(o))
+}
+
+#[tauri::command]
+pub fn observe_stop(state: State<AppState>, id: u32) {
+    state.0.observers.stop(id)
 }
 
 // ---- Plugins (both kinds) -------------------------------------------------

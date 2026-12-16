@@ -195,6 +195,17 @@ export const handlers = {
     void play(key, steps, (out) => onData.onmessage(out), s, () => ctx.ptys.has(id));
     return id;
   },
+  observeStart: ({ term, cols, rows, onEvent }, s, ctx) => {
+    const id = ++ctx.nextPty.n;
+    ctx.ptys.add(id);
+    const key = termKey(term);
+    onEvent.onmessage({ type: "size", cols, rows });
+    void play(key, ctx.transcripts[key] ?? [welcome()], (data) => onEvent.onmessage({ type: "data", data }), s, () => ctx.ptys.has(id));
+    return id;
+  },
+  observeStop: ({ id }, _s, ctx) => {
+    ctx.ptys.delete(id);
+  },
   ptyWrite: () => undefined,
   ptyResize: () => undefined,
   ptyKill: ({ id }, _s, ctx) => {

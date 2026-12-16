@@ -15,7 +15,8 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   - Anything unmocked throws and lands in `window.__shots.errors`, which fails the screenshot run.
   - Writes change the state and emit `items-changed`, `dockets-changed` or `sources-changed`, as the
     real backend does.
-- `term.ts`: terminals play scripted transcripts instead of running a pty.
+- `term.ts`: terminals play scripted transcripts instead of running a pty. A watched session
+  (`observe_start`) plays the same transcript at the panel's size.
   - Helpers that look like Claude Code: `welcome`, `you`, `say`, `toolCall`, `result`, `approval`,
     `prompt`, plus `shell` for a zsh prompt.
   - A step's `effect` changes the state as the tool call would, then emits the event.

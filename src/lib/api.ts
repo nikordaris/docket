@@ -196,6 +196,13 @@ export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "sh
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };
 
+/** What a watched Claude session sends (see `observeStart`). */
+export type ObserveEvent =
+  | { type: "size"; cols: number; rows: number }
+  | { type: "data"; data: string }
+  | { type: "reset" }
+  | { type: "end"; reason: string };
+
 /** One program Docket needs (`hc`, `claude`, `git`, `python3`, `gh`) as the app finds it. */
 export interface ToolCheck {
   name: string;
@@ -277,6 +284,13 @@ export const api = {
   ptyWrite: (id: number, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: number, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyKill: (id: number) => invoke<void>("pty_kill", { id }),
+  /** Watch a Claude session read-only: it never types, resizes or takes the terminal from anyone. */
+  observeStart: (term: TermSpec, cols: number, rows: number, onEvent: (e: ObserveEvent) => void) => {
+    const ch = new Channel<ObserveEvent>();
+    ch.onmessage = onEvent;
+    return invoke<number>("observe_start", { term, cols, rows, onEvent: ch });
+  },
+  observeStop: (id: number) => invoke<void>("observe_stop", { id }),
   listPlugins: (kind: PluginKind) => invoke<PluginInfo[]>("list_plugins", { kind }),
   pluginFiles: (kind: PluginKind, id: string) => invoke<DocTab[]>("read_plugin_files", { kind, id }),
   enablePlugin: (kind: PluginKind, id: string) => invoke<void>("enable_plugin", { kind, id }),
