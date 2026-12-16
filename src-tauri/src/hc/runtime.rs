@@ -16,6 +16,20 @@
 //! `create_workspace` only records where the next agent runs (hc has no workspaces), and
 //! `start_agent` makes the terminal. Closing kills a live terminal and removes it, so its name is
 //! free again.
+//!
+//! # Core restarts
+//!
+//! - `hc server restart` (planned, e.g. after `hc update`): Claude keeps running and the next core
+//!   adopts the terminal with its name, labels and status. Docket's connection breaks, and
+//!   [`HcRuntime`] reconnects on the next call.
+//! - `hc server stop` (or a reboot) ends Claude. The terminal stays listed as `finished`, with
+//!   reason `server_stop`. Docket sees the agent as not alive, and the next open removes the
+//!   terminal and starts a new Claude under the same name. The new Claude starts a new
+//!   conversation.
+//! - **Don't set `keep`.** A kept terminal comes back after a stop by running the command the
+//!   program gave through OSC 7577, or a login shell if it gave none. Claude Code doesn't give
+//!   one, so the terminal comes back live running a shell. Docket would then count it as a live
+//!   agent and send prompts to the shell.
 use super::{HcClient, HcError, socket_path, types};
 use crate::session::Herdr;
 use crate::tools::Tools;
@@ -186,6 +200,8 @@ impl Herdr for HcRuntime {
             argv: std::iter::once(claude).chain(args.iter().cloned()).collect(),
             env,
             labels: HashMap::from([(MARK.0.into(), MARK.1.into()), (WORKSPACE.into(), p.label)]),
+            // Not kept: see "Core restarts" above.
+            keep: false,
             ..Default::default()
         };
         self.with(|c| c.run(&params)).map(|_| ())
@@ -296,6 +312,7 @@ mod tests {
         assert_eq!(run["env"]["DOCKET_ITEM"], "/items/x");
         assert!(run["env"]["PATH"].is_string());
         assert_eq!(run["labels"], json!({ "docket": "1", "docket.workspace": "x-plan" }));
+        assert_ne!(run["keep"], json!(true), "a kept terminal comes back as a shell after a core stop");
         drop(calls);
         assert!(h.agent_alive("dk-1-plan"));
         assert_eq!(ts.lock().unwrap().len(), 1);
