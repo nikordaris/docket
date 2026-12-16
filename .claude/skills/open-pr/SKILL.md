@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Open or update the GitHub PR for a pushed Docket issue branch, using its local handoff from /work-issue. It touches PRs only: no code changes, no commits, no issue status changes.
+description: Open or update the GitHub PR for a pushed issue branch, using its local handoff from /work-issue. It touches PRs only: no code changes, no commits, no issue status changes.
 argument-hint: <issue-number>
 disable-model-invocation: true
 ---
@@ -12,7 +12,7 @@ status. `/work-issue` did the work, and `/issue-status` moves the issue.
 
 1. **Find the work.**
    - Find the branch or branches: `git branch -a --list '*issue-N-*'`.
-   - Read the handoff at `$(git rev-parse --git-common-dir)/docket-handoff/<branch>.md`.
+   - Read the handoff at `$(git rev-parse --git-common-dir)/handoff/<branch>.md`.
    - If the handoff has an open **Question**, stop. The issue needs an answer before a PR.
    - Check that every branch is pushed and matches `origin`. If one isn't, stop and say so.
 2. **Write the body** from the handoff:

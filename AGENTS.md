@@ -82,8 +82,8 @@ issue they belong to.
 
 ## Skills
 
-Skills in [`.claude/skills/`](.claude/skills/). Each one keeps to one kind of permission, so the
-Docket app can run each step as its own worker:
+Skills in [`.claude/skills/`](.claude/skills/) say how each step is done in this repo. Each one
+keeps to one kind of permission:
 
 | Skill | Permissions | Does |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ Docket app can run each step as its own worker:
 | `/verify` | local | Runs the CI checks. |
 | `pr-screenshots` | git, GitHub PRs | Shows what a PR looks like. |
 
-Working an issue by hand:
+Working an issue:
 1. `/issue-status N "In progress"`
 2. `/work-issue N <brief>`
 3. `/open-pr N`

@@ -1,6 +1,6 @@
 ---
 name: work-issue
-description: Implement a Docket brief on a git branch using git only. Branches, writes tests and code, runs /verify, gathers evidence, commits and pushes, then writes a local handoff. It never calls GitHub: no gh, no PRs, no issue changes. Use /open-pr and /issue-status for those.
+description: Implement an issue's brief on a git branch using git only. Branches, writes tests and code, runs /verify, gathers evidence, commits and pushes, then writes a local handoff. It never calls GitHub: no gh, no PRs, no issue changes. Use /open-pr and /issue-status for those.
 argument-hint: <issue-number> <brief file or pasted brief>
 disable-model-invocation: true
 ---
@@ -8,13 +8,13 @@ disable-model-invocation: true
 # Work issue: $ARGUMENTS
 
 This skill has **git permissions only**. Don't run `gh` or call the GitHub API, and don't touch
-PRs, issues, statuses or labels. Whoever started you (the Docket app, or the user through
-`/issue-status` and `/open-pr`) handles GitHub before and after.
+PRs, issues, statuses or labels. `/issue-status` and `/open-pr` handle GitHub before and after
+this skill.
 
 The first argument is the issue number `N`. The rest is the **brief**: a file path, or the text
 itself. If you have no brief, stop and ask for one; don't fetch it from GitHub.
 
-The handoff file is `$(git rev-parse --git-common-dir)/docket-handoff/<branch>.md`. It's local
+The handoff file is `$(git rev-parse --git-common-dir)/handoff/<branch>.md`. It's local
 and never committed.
 
 ## 1. Read
