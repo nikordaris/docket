@@ -54,7 +54,7 @@ Submitting an item's brief to its coordinator produces a worker plan, shown as a
 
 ## Workers, PRs and review
 
-- Docket does not know about PR slices. To satisfy a criterion, a worker may fan one plan out into a stack of PRs, review each, and restack them (`git rebase --update-refs` can do this). That is the worker's own decision and stays inside its session.
+- Docket does not know about PR slices. To satisfy a criterion, a worker may fan one plan out into a stack of PRs, review each, and restack them (`gh stack` does this). That is the worker's own decision and stays inside its session.
 - Docket tracks criteria. Each criterion has one status and one evidence link that cover the whole body of work, so "merged" means the worker's entire stack merged.
 - The coordinator asks the worker for evidence and status. The worker answers from what it knows about its PR stack.
 - Docket does not inspect code. It links to the PRs the worker reports, and code feedback goes through PR comments. A GitHub pending review serves as the queue of comments until submitted.
