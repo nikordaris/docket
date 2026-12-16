@@ -116,6 +116,7 @@ Docket starts these programs; you install them yourself, and Docket doesn't cont
 | Program | License | Source |
 | --- | --- | --- |
 | Herdr (terminal agent multiplexer) | Apache-2.0 | <https://github.com/herdrdev/herdr> |
+| herdr-core (\`hc\`, terminal runtime; Docket's API types are generated from its schema) | Apache-2.0 | <https://github.com/herdrdev/herdr-core> |
 | Claude Code | Anthropic's commercial terms | <https://www.anthropic.com/legal> |
 | git, GitHub CLI (\`gh\`), Python 3 | GPL-2.0, MIT, PSF-2.0 | their projects |
 
