@@ -14,6 +14,7 @@ Docket starts these programs; you install them yourself, and Docket doesn't cont
 | Program | License | Source |
 | --- | --- | --- |
 | Herdr (terminal agent multiplexer) | Apache-2.0 | <https://github.com/herdrdev/herdr> |
+| herdr-core (`hc`, terminal runtime; Docket's API types are generated from its schema) | Apache-2.0 | <https://github.com/herdrdev/herdr-core> |
 | Claude Code | Anthropic's commercial terms | <https://www.anthropic.com/legal> |
 | git, GitHub CLI (`gh`), Python 3 | GPL-2.0, MIT, PSF-2.0 | their projects |
 
@@ -24,6 +25,7 @@ Docket starts these programs; you install them yourself, and Docket doesn't cont
 - dtoa-short 0.3.5
 - option-ext 0.2.0
 - selectors 0.41.0
+- version-ranges 0.1.3
 
 These are used unmodified. MPL-2.0 is file-level copyleft: if Docket ever changes one of their files, that
 file's source must be made available under MPL-2.0.
@@ -34,114 +36,121 @@ file's source must be made available under MPL-2.0.
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
-| @babel/runtime | 7.29.17 | MIT | <https://github.com/babel/babel> |
-| @codemirror/autocomplete | 6.20.4 | MIT | <https://code.haverbeke.berlin/codemirror/autocomplete> |
-| @codemirror/commands | 6.11.2 | MIT | <https://code.haverbeke.berlin/codemirror/commands> |
-| @codemirror/lang-angular | 0.1.4 | MIT | <https://github.com/codemirror/lang-angular> |
-| @codemirror/lang-cpp | 6.0.3 | MIT | <https://github.com/codemirror/lang-cpp> |
-| @codemirror/lang-css | 6.3.1 | MIT | <https://github.com/codemirror/lang-css> |
-| @codemirror/lang-go | 6.0.1 | MIT | <https://github.com/codemirror/lang-go> |
-| @codemirror/lang-html | 6.4.12 | MIT | <https://code.haverbeke.berlin/codemirror/lang-html> |
-| @codemirror/lang-java | 6.0.2 | MIT | <https://github.com/codemirror/lang-java> |
-| @codemirror/lang-javascript | 6.2.5 | MIT | <https://github.com/codemirror/lang-javascript> |
-| @codemirror/lang-jinja | 6.0.1 | MIT | <https://code.haverbeke.berlin/codemirror/lang-jinja> |
-| @codemirror/lang-json | 6.0.2 | MIT | <https://github.com/codemirror/lang-json> |
-| @codemirror/lang-less | 6.0.2 | MIT | <https://github.com/codemirror/lang-less> |
-| @codemirror/lang-liquid | 6.3.4 | MIT | <https://code.haverbeke.berlin/codemirror/lang-liquid> |
-| @codemirror/lang-markdown | 6.5.3 | MIT | <https://code.haverbeke.berlin/codemirror/lang-markdown> |
-| @codemirror/lang-php | 6.0.2 | MIT | <https://github.com/codemirror/lang-php> |
-| @codemirror/lang-python | 6.2.1 | MIT | <https://github.com/codemirror/lang-python> |
-| @codemirror/lang-rust | 6.0.2 | MIT | <https://github.com/codemirror/lang-rust> |
-| @codemirror/lang-sass | 6.0.2 | MIT | <https://github.com/codemirror/lang-sass> |
-| @codemirror/lang-sql | 6.10.0 | MIT | <https://github.com/codemirror/lang-sql> |
-| @codemirror/lang-vue | 0.1.3 | MIT | <https://github.com/codemirror/lang-vue> |
-| @codemirror/lang-wast | 6.0.2 | MIT | <https://github.com/codemirror/lang-wast> |
-| @codemirror/lang-xml | 6.1.0 | MIT | <https://github.com/codemirror/lang-xml> |
-| @codemirror/lang-yaml | 6.1.3 | MIT | <https://github.com/codemirror/lang-yaml> |
-| @codemirror/language | 6.13.1 | MIT | <https://code.haverbeke.berlin/codemirror/language> |
-| @codemirror/language-data | 6.5.2 | MIT | <https://github.com/codemirror/language-data> |
-| @codemirror/legacy-modes | 6.5.5 | MIT | <https://code.haverbeke.berlin/codemirror/legacy-modes> |
-| @codemirror/lint | 6.9.8 | MIT | <https://code.haverbeke.berlin/codemirror/lint> |
-| @codemirror/search | 6.7.3 | MIT | <https://code.haverbeke.berlin/codemirror/search> |
-| @codemirror/state | 6.7.6 | MIT | <https://code.haverbeke.berlin/codemirror/state> |
-| @codemirror/streamparser | 6.0.0 | MIT | <https://code.haverbeke.berlin/codemirror/streamparser> |
-| @codemirror/theme-one-dark | 6.1.3 | MIT | <https://github.com/codemirror/theme-one-dark> |
-| @codemirror/view | 6.44.3 | MIT | <https://code.haverbeke.berlin/codemirror/view> |
-| @dnd-kit/accessibility | 3.1.1 | MIT | <https://github.com/clauderic/dnd-kit> |
-| @dnd-kit/core | 6.3.1 | MIT | <https://github.com/clauderic/dnd-kit> |
-| @dnd-kit/utilities | 3.2.2 | MIT | <https://github.com/clauderic/dnd-kit> |
-| @lezer/common | 1.5.7 | MIT | <https://code.haverbeke.berlin/lezer/common> |
-| @lezer/cpp | 1.1.6 | MIT | <https://code.haverbeke.berlin/lezer/cpp> |
-| @lezer/css | 1.3.9 | MIT | <https://code.haverbeke.berlin/lezer/css> |
-| @lezer/go | 1.0.2 | MIT | <https://code.haverbeke.berlin/lezer/go> |
-| @lezer/highlight | 1.2.5 | MIT | <https://code.haverbeke.berlin/lezer/highlight> |
-| @lezer/html | 1.3.13 | MIT | <https://github.com/lezer-parser/html> |
-| @lezer/java | 1.2.3 | MIT | <https://code.haverbeke.berlin/lezer/java> |
-| @lezer/javascript | 1.5.8 | MIT | <https://code.haverbeke.berlin/lezer/javascript> |
-| @lezer/json | 1.0.3 | MIT | <https://github.com/lezer-parser/json> |
-| @lezer/lr | 1.4.13 | MIT | <https://code.haverbeke.berlin/lezer/lr> |
-| @lezer/markdown | 1.8.3 | MIT | <https://code.haverbeke.berlin/lezer/markdown> |
-| @lezer/php | 1.0.6 | MIT | <https://code.haverbeke.berlin/lezer/php> |
-| @lezer/python | 1.1.21 | MIT | <https://code.haverbeke.berlin/lezer/python> |
-| @lezer/rust | 1.0.3 | MIT | <https://code.haverbeke.berlin/lezer/rust> |
-| @lezer/sass | 1.1.0 | MIT | <https://github.com/lezer-parser/sass> |
-| @lezer/xml | 1.0.6 | MIT | <https://github.com/lezer-parser/xml> |
-| @lezer/yaml | 1.0.4 | MIT | <https://github.com/lezer-parser/yaml> |
-| @marijn/find-cluster-break | 1.0.4 | MIT | <https://code.haverbeke.berlin/marijn/find-cluster-break> |
-| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT | <https://github.com/tauri-apps/tauri> |
-| @tauri-apps/plugin-dialog | 2.9.0 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
-| @tauri-apps/plugin-fs | 2.8.0 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
-| @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
-| @types/react | 19.3.3 | MIT | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
-| @types/react-window | 1.8.8 | MIT | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
-| @uiw/codemirror-extensions-basic-setup | 4.25.14 | MIT | <https://github.com/uiwjs/react-codemirror> |
-| @uiw/react-codemirror | 4.25.14 | MIT | <https://github.com/uiwjs/react-codemirror> |
-| @xterm/addon-fit | 0.11.0 | MIT | <https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit> |
-| @xterm/xterm | 6.0.0 | MIT | <https://github.com/xtermjs/xterm.js> |
-| argparse | 3.0.4 | PSF-2.0 | <https://github.com/nodeca/argparse> |
-| codemirror | 6.0.2 | MIT | <https://github.com/codemirror/basic-setup> |
-| crelt | 1.0.7 | MIT | <https://code.haverbeke.berlin/marijn/crelt> |
-| csstype | 3.2.4 | MIT | <https://github.com/frenic/csstype> |
-| entities | 8.1.0 | BSD-2-Clause | <https://github.com/fb55/entities> |
-| highlight.js | 11.12.0 | BSD-3-Clause | <https://github.com/highlightjs/highlight.js> |
-| linkify-it | 6.1.0 | MIT | <https://github.com/markdown-it/linkify-it> |
-| markdown-it | 15.0.3 | MIT | <https://github.com/markdown-it/markdown-it> |
-| mdurl | 2.1.0 | MIT | <https://github.com/markdown-it/mdurl> |
-| memoize-one | 5.2.1 | MIT | <https://github.com/alexreardon/memoize-one> |
-| punycode.js | 2.3.1 | MIT | <https://github.com/mathiasbynens/punycode.js> |
-| react | 19.3.1 | MIT | <https://github.com/react/react> |
-| react-arborist | 5.3.0 | MIT | <https://github.com/jameskerr/react-arborist> |
-| react-dom | 19.3.1 | MIT | <https://github.com/react/react> |
-| react-window | 1.8.11 | MIT | <https://github.com/bvaughn/react-window> |
-| redux | 5.0.1 | MIT | <https://github.com/reduxjs/redux> |
-| scheduler | 0.28.0 | MIT | <https://github.com/react/react> |
-| style-mod | 4.1.5 | MIT | <https://code.haverbeke.berlin/marijn/style-mod> |
-| tslib | 2.9.1 | 0BSD | <https://github.com/Microsoft/tslib> |
-| uc.micro | 3.0.0 | MIT | <https://github.com/markdown-it/uc.micro> |
-| w3c-keyname | 2.2.8 | MIT | <https://github.com/marijnh/w3c-keyname> |
+| @babel/runtime | 7.29.17 | MIT |  |
+| @codemirror/autocomplete | 6.20.4 | MIT |  |
+| @codemirror/commands | 6.11.2 | MIT |  |
+| @codemirror/lang-angular | 0.1.4 | MIT |  |
+| @codemirror/lang-cpp | 6.0.3 | MIT |  |
+| @codemirror/lang-css | 6.3.1 | MIT |  |
+| @codemirror/lang-go | 6.0.1 | MIT |  |
+| @codemirror/lang-html | 6.4.12 | MIT |  |
+| @codemirror/lang-java | 6.0.2 | MIT |  |
+| @codemirror/lang-javascript | 6.2.5 | MIT |  |
+| @codemirror/lang-jinja | 6.0.1 | MIT |  |
+| @codemirror/lang-json | 6.0.2 | MIT |  |
+| @codemirror/lang-less | 6.0.2 | MIT |  |
+| @codemirror/lang-liquid | 6.3.4 | MIT |  |
+| @codemirror/lang-markdown | 6.5.3 | MIT |  |
+| @codemirror/lang-php | 6.0.2 | MIT |  |
+| @codemirror/lang-python | 6.2.1 | MIT |  |
+| @codemirror/lang-rust | 6.0.2 | MIT |  |
+| @codemirror/lang-sass | 6.0.2 | MIT |  |
+| @codemirror/lang-sql | 6.10.0 | MIT |  |
+| @codemirror/lang-vue | 0.1.3 | MIT |  |
+| @codemirror/lang-wast | 6.0.2 | MIT |  |
+| @codemirror/lang-xml | 6.1.0 | MIT |  |
+| @codemirror/lang-yaml | 6.1.3 | MIT |  |
+| @codemirror/language | 6.13.1 | MIT |  |
+| @codemirror/language-data | 6.5.2 | MIT |  |
+| @codemirror/legacy-modes | 6.5.5 | MIT |  |
+| @codemirror/lint | 6.9.8 | MIT |  |
+| @codemirror/search | 6.7.3 | MIT |  |
+| @codemirror/state | 6.7.6 | MIT |  |
+| @codemirror/streamparser | 6.0.0 | MIT |  |
+| @codemirror/theme-one-dark | 6.1.3 | MIT |  |
+| @codemirror/view | 6.44.3 | MIT |  |
+| @dnd-kit/accessibility | 3.1.1 | MIT |  |
+| @dnd-kit/core | 6.3.1 | MIT |  |
+| @dnd-kit/utilities | 3.2.2 | MIT |  |
+| @lezer/common | 1.5.7 | MIT |  |
+| @lezer/cpp | 1.1.6 | MIT |  |
+| @lezer/css | 1.3.9 | MIT |  |
+| @lezer/go | 1.0.2 | MIT |  |
+| @lezer/highlight | 1.2.5 | MIT |  |
+| @lezer/html | 1.3.13 | MIT |  |
+| @lezer/java | 1.2.3 | MIT |  |
+| @lezer/javascript | 1.5.8 | MIT |  |
+| @lezer/json | 1.0.3 | MIT |  |
+| @lezer/lr | 1.4.13 | MIT |  |
+| @lezer/markdown | 1.8.3 | MIT |  |
+| @lezer/php | 1.0.6 | MIT |  |
+| @lezer/python | 1.1.21 | MIT |  |
+| @lezer/rust | 1.0.3 | MIT |  |
+| @lezer/sass | 1.1.0 | MIT |  |
+| @lezer/xml | 1.0.6 | MIT |  |
+| @lezer/yaml | 1.0.4 | MIT |  |
+| @marijn/find-cluster-break | 1.0.4 | MIT |  |
+| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT |  |
+| @tauri-apps/plugin-dialog | 2.9.0 | MIT OR Apache-2.0 |  |
+| @tauri-apps/plugin-fs | 2.8.0 | MIT OR Apache-2.0 |  |
+| @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 |  |
+| @types/react | 19.3.3 | MIT |  |
+| @types/react-window | 1.8.8 | MIT |  |
+| @uiw/codemirror-extensions-basic-setup | 4.25.14 | MIT |  |
+| @uiw/react-codemirror | 4.25.14 | MIT |  |
+| @xterm/addon-fit | 0.11.0 | MIT |  |
+| @xterm/xterm | 6.0.0 | MIT |  |
+| argparse | 3.0.4 | PSF-2.0 |  |
+| codemirror | 6.0.2 | MIT |  |
+| crelt | 1.0.7 | MIT |  |
+| csstype | 3.2.4 | MIT |  |
+| entities | 8.1.0 | BSD-2-Clause |  |
+| highlight.js | 11.12.0 | BSD-3-Clause |  |
+| linkify-it | 6.1.0 | MIT |  |
+| markdown-it | 15.0.3 | MIT |  |
+| mdurl | 2.1.0 | MIT |  |
+| memoize-one | 5.2.1 | MIT |  |
+| punycode.js | 2.3.1 | MIT |  |
+| react | 19.3.1 | MIT |  |
+| react-arborist | 5.3.0 | MIT |  |
+| react-dom | 19.3.1 | MIT |  |
+| react-window | 1.8.11 | MIT |  |
+| redux | 5.0.1 | MIT |  |
+| scheduler | 0.28.0 | MIT |  |
+| style-mod | 4.1.5 | MIT |  |
+| tslib | 2.9.1 | 0BSD |  |
+| uc.micro | 3.0.0 | MIT |  |
+| w3c-keyname | 2.2.8 | MIT |  |
 
 ## Rust crates (the app binary, macOS arm64)
 
-261 crates: MIT OR Apache-2.0 (115), MIT (44), Apache-2.0 OR MIT (31), Unicode-3.0 (18), Zlib OR Apache-2.0 OR MIT (11), MIT/Apache-2.0 (9), Unlicense OR MIT (7), MPL-2.0 (5), BSD-3-Clause (2), MIT OR Apache-2.0 OR Zlib (2), MIT OR Zlib OR Apache-2.0 (2), Unlicense/MIT (2), Zlib (2), (MIT OR Apache-2.0) AND Unicode-3.0 (1), 0BSD OR MIT OR Apache-2.0 (1), Apache-2.0 (1), Apache-2.0 / MIT (1), Apache-2.0 AND MIT (1), BSD-2-Clause OR Apache-2.0 (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), BSL-1.0 (1), CC0-1.0 (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1).
+303 crates: MIT OR Apache-2.0 (126), MIT (59), Apache-2.0 OR MIT (33), Unicode-3.0 (18), Zlib OR Apache-2.0 OR MIT (11), Apache-2.0 (10), MIT/Apache-2.0 (10), Unlicense OR MIT (7), MPL-2.0 (6), BSD-3-Clause (2), MIT OR Apache-2.0 OR Zlib (2), MIT OR Zlib OR Apache-2.0 (2), Unlicense/MIT (2), Zlib (2), (MIT OR Apache-2.0) AND Unicode-3.0 (1), 0BSD OR MIT OR Apache-2.0 (1), Apache-2.0 / MIT (1), Apache-2.0 AND MIT (1), Apache-2.0/MIT (1), BSD-2-Clause OR Apache-2.0 (1), BSD-2-Clause OR Apache-2.0 OR MIT (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), BSL-1.0 (1), CC0-1.0 (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), MIT-0 (1).
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | <https://github.com/oyvindln/adler2> |
+| ahash | 0.8.17 | MIT OR Apache-2.0 | <https://github.com/tkaitchuck/ahash> |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | <https://github.com/BurntSushi/aho-corasick> |
 | alloc-no-stdlib | 3.0.0 | BSD-3-Clause | <https://github.com/dropbox/rust-alloc-no-stdlib> |
 | alloc-stdlib | 0.3.0 | BSD-3-Clause | <https://github.com/dropbox/rust-alloc-no-stdlib> |
+| allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | <https://github.com/zakarumych/allocator-api2> |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | <https://github.com/dtolnay/anyhow> |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | <https://github.com/cuviper/autocfg> |
 | base64 | 0.21.7 | MIT OR Apache-2.0 | <https://github.com/marshallpierce/rust-base64> |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | <https://github.com/marshallpierce/rust-base64> |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT | <https://github.com/contain-rs/bit-vec> |
+| bit-set | 0.8.0 | Apache-2.0 OR MIT | <https://github.com/contain-rs/bit-set> |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT | <https://github.com/contain-rs/bit-vec> |
+| bit-vec | 0.8.0 | Apache-2.0 OR MIT | <https://github.com/contain-rs/bit-vec> |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | <https://github.com/bitflags/bitflags> |
 | block-buffer | 0.12.2 | MIT OR Apache-2.0 | <https://github.com/RustCrypto/utils> |
 | block2 | 0.6.2 | MIT | <https://github.com/madsmtm/objc2> |
+| borrow-or-share | 0.2.4 | MIT-0 | <https://github.com/yescallop/borrow-or-share> |
 | brotli | 9.1.5 | BSD-3-Clause AND MIT | <https://github.com/dropbox/rust-brotli> |
 | brotli-decompressor | 6.4.2 | BSD-3-Clause/MIT | <https://github.com/dropbox/rust-brotli-decompressor> |
 | bs58 | 0.5.1 | MIT/Apache-2.0 | <https://github.com/Nullus157/bs58-rs> |
+| bstr | 1.14.0 | MIT OR Apache-2.0 | <https://github.com/BurntSushi/bstr> |
+| bytecount | 0.6.9 | Apache-2.0/MIT | <https://github.com/llogiq/bytecount> |
 | byteorder | 1.5.1 | Unlicense OR MIT | <https://github.com/BurntSushi/byteorder> |
 | bytes | 1.12.2 | MIT | <https://github.com/tokio-rs/bytes> |
 | camino | 1.2.6 | MIT OR Apache-2.0 | <https://github.com/camino-rs/camino> |
@@ -153,6 +162,7 @@ file's source must be made available under MPL-2.0.
 | cfg_aliases | 0.1.1 | MIT | <https://github.com/katharostech/cfg_aliases> |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | <https://github.com/rust-lang/cfg-if> |
 | chrono | 0.4.46 | MIT OR Apache-2.0 | <https://github.com/chronotope/chrono> |
+| codespace | 0.1.1 | Apache-2.0 | <https://github.com/oxidecomputer/codespace> |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | <https://github.com/RustCrypto/formats> |
 | cookie | 0.18.3 | MIT OR Apache-2.0 | <https://github.com/SergioBenitez/cookie-rs> |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | <https://github.com/servo/core-foundation-rs> |
@@ -170,6 +180,7 @@ file's source must be made available under MPL-2.0.
 | darling | 0.24.1 | MIT | <https://github.com/TedDriggs/darling> |
 | darling_core | 0.24.1 | MIT | <https://github.com/TedDriggs/darling> |
 | darling_macro | 0.24.1 | MIT | <https://github.com/TedDriggs/darling> |
+| data-encoding | 2.11.1 | MIT | <https://github.com/ia0/data-encoding> |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | <https://github.com/jhpratt/deranged> |
 | derive_more | 2.1.1 | MIT | <https://github.com/JelteF/derive_more> |
 | derive_more-impl | 2.1.1 | MIT | <https://github.com/JelteF/derive_more> |
@@ -185,16 +196,19 @@ file's source must be made available under MPL-2.0.
 | dtoa-short | 0.3.5 | MPL-2.0 | <https://github.com/upsuper/dtoa-short> |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | <https://gitlab.com/kornelski/dunce> |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | <https://github.com/dtolnay/dyn-clone> |
+| email_address | 0.2.10 | MIT OR Apache-2.0 | <https://github.com/johnstonskj/rust-email_address.git> |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 | <https://github.com/nvzqz/embed-plist-rs> |
 | embed-resource | 3.0.12 | MIT | <https://github.com/nabijaczleweli/rust-embed-resource> |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | <https://github.com/indexmap-rs/equivalent> |
 | erased-serde | 0.4.11 | MIT OR Apache-2.0 | <https://github.com/dtolnay/erased-serde> |
+| fancy-regex | 0.20.2 | MIT | <https://github.com/fancy-regex/fancy-regex> |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | <https://github.com/smol-rs/fastrand> |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | <https://github.com/image-rs/fdeflate> |
 | file-id | 0.2.3 | MIT OR Apache-2.0 | <https://github.com/notify-rs/notify.git> |
 | filedescriptor | 0.8.3 | MIT | <https://github.com/wezterm/wezterm> |
 | find-msvc-tools | 0.1.17 | MIT OR Apache-2.0 | <https://github.com/rust-lang/cc-rs> |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | <https://github.com/rust-lang/flate2-rs> |
+| fluent-uri | 0.4.1 | MIT | <https://github.com/yescallop/fluent-uri-rs> |
 | fnv | 1.0.7 | Apache-2.0 / MIT | <https://github.com/servo/rust-fnv> |
 | foldhash | 0.2.0 | Zlib | <https://github.com/orlp/foldhash> |
 | foreign-types | 0.5.0 | MIT/Apache-2.0 | <https://github.com/sfackler/foreign-types> |
@@ -232,7 +246,13 @@ file's source must be made available under MPL-2.0.
 | jiff-core | 0.1.8 | Unlicense OR MIT | <https://github.com/BurntSushi/jiff> |
 | jiff-core | 1.1.1 | Unlicense OR MIT | <https://github.com/BurntSushi/jiff> |
 | json-patch | 5.0.0 | MIT/Apache-2.0 | <https://github.com/idubrov/json-patch> |
+| json-serde | 1.1.1 | Apache-2.0 | <https://github.com/oxidecomputer/json-serde> |
 | jsonptr | 0.8.2 | MIT OR Apache-2.0 | <https://github.com/chanced/jsonptr> |
+| jsonschema | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
+| jsonschema-macros | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
+| jsonschema-macros-core | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
+| jsonschema-regex | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
+| jsonschema-value | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | <https://github.com/rust-windowing/keyboard-types> |
 | libc | 0.2.191 | MIT OR Apache-2.0 | <https://github.com/rust-lang/libc> |
 | litemap | 0.8.3 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
@@ -240,6 +260,7 @@ file's source must be made available under MPL-2.0.
 | log | 0.4.35 | MIT OR Apache-2.0 | <https://github.com/rust-lang/log> |
 | markup5ever | 0.40.0 | MIT OR Apache-2.0 | <https://github.com/servo/html5ever> |
 | memchr | 2.8.4 | Unlicense OR MIT | <https://github.com/BurntSushi/memchr> |
+| micromap | 0.3.0 | MIT | <https://github.com/yegor256/micromap> |
 | mime | 0.3.18 | MIT OR Apache-2.0 | <https://github.com/hyperium/mime> |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
@@ -250,7 +271,10 @@ file's source must be made available under MPL-2.0.
 | notify | 9.0.0 | CC0-1.0 | <https://github.com/notify-rs/notify.git> |
 | notify-debouncer-full | 0.8.0 | MIT OR Apache-2.0 | <https://github.com/notify-rs/notify.git> |
 | notify-types | 2.3.1 | MIT OR Apache-2.0 | <https://github.com/notify-rs/notify.git> |
+| num-bigint | 0.4.8 | MIT OR Apache-2.0 | <https://github.com/rust-num/num-bigint> |
+| num-cmp | 0.1.0 | MIT/Apache-2.0 | <https://github.com/lifthrasiir/num-cmp> |
 | num-conv | 0.2.2 | MIT OR Apache-2.0 | <https://github.com/jhpratt/num-conv> |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 | <https://github.com/rust-num/num-integer> |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | <https://github.com/rust-num/num-traits> |
 | objc2 | 0.6.5 | MIT | <https://github.com/madsmtm/objc2> |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | <https://github.com/madsmtm/objc2> |
@@ -264,8 +288,10 @@ file's source must be made available under MPL-2.0.
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | <https://github.com/madsmtm/objc2> |
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | <https://github.com/madsmtm/objc2> |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | <https://github.com/madsmtm/objc2> |
+| once_cell | 1.21.4 | MIT OR Apache-2.0 | <https://github.com/matklad/once_cell> |
 | open | 5.4.5 | MIT | <https://github.com/Byron/open-rs> |
 | option-ext | 0.2.0 | MPL-2.0 | <https://github.com/soc/option-ext.git> |
+| outref | 0.5.2 | MIT | <https://github.com/Nugine/outref> |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | <https://github.com/Amanieu/parking_lot> |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | <https://github.com/Amanieu/parking_lot> |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | <https://github.com/servo/rust-url/> |
@@ -281,15 +307,19 @@ file's source must be made available under MPL-2.0.
 | potential_utf | 0.1.6 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 | <https://github.com/jhpratt/powerfmt> |
 | precomputed-hash | 0.1.1 | MIT | <https://github.com/emilio/precomputed-hash> |
+| prettyplease | 0.3.0 | MIT OR Apache-2.0 | <https://github.com/dtolnay/prettyplease> |
+| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | <https://github.com/bkchr/proc-macro-crate> |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | <https://github.com/dtolnay/proc-macro2> |
 | quick-xml | 0.42.0 | MIT | <https://github.com/tafia/quick-xml> |
 | quote | 1.0.47 | MIT OR Apache-2.0 | <https://github.com/dtolnay/quote> |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | <https://github.com/rust-windowing/raw-window-handle> |
 | ref-cast | 1.0.27 | MIT OR Apache-2.0 | <https://github.com/dtolnay/ref-cast> |
 | ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | <https://github.com/dtolnay/ref-cast> |
+| referencing | 0.64.1 | MIT | <https://github.com/Stranger6667/jsonschema> |
 | regex | 1.13.2 | MIT OR Apache-2.0 | <https://github.com/rust-lang/regex> |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | <https://github.com/rust-lang/regex> |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | <https://github.com/rust-lang/regex> |
+| regress | 0.12.0 | MIT OR Apache-2.0 | <https://github.com/ridiculousfish/regress> |
 | rfd | 0.18.0 | MIT | <https://github.com/PolyMeilex/rfd> |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | <https://github.com/djc/rustc-version-rs> |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT | <https://github.com/rust-lang/rustc-hash> |
@@ -308,6 +338,7 @@ file's source must be made available under MPL-2.0.
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | <https://github.com/serde-rs/json> |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | <https://github.com/dtolnay/serde-repr> |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
+| serde_tokenstream | 0.3.0 | Apache-2.0 | <https://github.com/oxidecomputer/serde_tokenstream> |
 | serde_with | 3.25.0 | MIT OR Apache-2.0 | <https://github.com/jonasbb/serde_with/> |
 | serde_with_macros | 3.25.0 | MIT OR Apache-2.0 | <https://github.com/jonasbb/serde_with/> |
 | serde-untagged | 0.1.9 | MIT OR Apache-2.0 | <https://github.com/dtolnay/serde-untagged> |
@@ -319,6 +350,7 @@ file's source must be made available under MPL-2.0.
 | shell-words | 1.1.1 | MIT/Apache-2.0 | <https://github.com/tmiasko/shell-words> |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | <https://github.com/comex/rust-shlex> |
 | simd-adler32 | 0.3.10 | MIT | <https://github.com/mcountryman/simd-adler32> |
+| similar | 3.3.0 | Apache-2.0 | <https://github.com/mitsuhiko/similar> |
 | siphasher | 1.0.5 | MIT OR Apache-2.0 | <https://github.com/jedisct1/rust-siphash> |
 | smallvec | 1.16.6 | MIT OR Apache-2.0 | <https://github.com/smallvec/smallvec> |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | <https://github.com/rust-lang/socket2> |
@@ -327,6 +359,8 @@ file's source must be made available under MPL-2.0.
 | string_cache | 0.11.0 | MIT OR Apache-2.0 | <https://github.com/servo/string-cache> |
 | string_cache_codegen | 0.11.2 | MIT OR Apache-2.0 | <https://github.com/servo/string-cache> |
 | strsim | 0.11.1 | MIT | <https://github.com/rapidfuzz/strsim-rs> |
+| strum | 0.28.0 | MIT | <https://github.com/Peternator7/strum> |
+| strum_macros | 0.28.0 | MIT | <https://github.com/Peternator7/strum> |
 | swift-rs | 1.0.9 | MIT OR Apache-2.0 | <https://github.com/Brendonovich/swift-rs> |
 | syn | 2.0.119 | MIT OR Apache-2.0 | <https://github.com/dtolnay/syn> |
 | syn | 3.0.10 | MIT OR Apache-2.0 | <https://github.com/dtolnay/syn> |
@@ -358,18 +392,27 @@ file's source must be made available under MPL-2.0.
 | tokio | 1.54.1 | MIT | <https://github.com/tokio-rs/tokio> |
 | toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
 | toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | <https://github.com/toml-rs/toml> |
 | tray-icon | 0.27.0 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/tray-icon> |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | <https://github.com/dtolnay/typeid> |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | <https://github.com/paholg/typenum> |
+| typespace | 0.2.0 | Apache-2.0 | <https://github.com/oxidecomputer/typespace> |
+| typify | 0.11.0 | Apache-2.0 | <https://github.com/oxidecomputer/typify> |
+| typify-impl | 0.11.0 | Apache-2.0 | <https://github.com/oxidecomputer/typify> |
+| typify-macro | 0.11.0 | Apache-2.0 | <https://github.com/oxidecomputer/typify> |
+| unicode-general-category | 1.1.0 | Apache-2.0 | <https://github.com/yeslogic/unicode-general-category> |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | <https://github.com/dtolnay/unicode-ident> |
 | url | 2.5.9 | MIT OR Apache-2.0 | <https://github.com/servo/rust-url> |
 | urlpattern | 0.6.0 | MIT | <https://github.com/denoland/rust-urlpattern> |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | <https://github.com/hsivonen/utf_types> |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | <https://github.com/hsivonen/utf8_iter> |
 | uuid | 1.29.3 | Apache-2.0 OR MIT | <https://github.com/uuid-rs/uuid> |
+| uuid-simd | 0.8.0 | MIT | <https://github.com/Nugine/simd> |
 | version_check | 0.9.5 | MIT/Apache-2.0 | <https://github.com/SergioBenitez/version_check> |
+| version-ranges | 0.1.3 | MPL-2.0 | <https://github.com/pubgrub-rs/pubgrub> |
+| vsimd | 0.8.0 | MIT | <https://github.com/Nugine/simd> |
 | walkdir | 2.5.1 | Unlicense/MIT | <https://github.com/BurntSushi/walkdir> |
 | web_atoms | 0.3.0 | MIT OR Apache-2.0 | <https://github.com/servo/html5ever> |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | <https://github.com/daxpedda/web-time> |
@@ -380,6 +423,7 @@ file's source must be made available under MPL-2.0.
 | xxhash-rust | 0.8.21 | BSL-1.0 | <https://github.com/DoumanAsh/xxhash-rust> |
 | yoke | 0.8.4 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
 | yoke-derive | 0.8.4 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | <https://github.com/google/zerocopy> |
 | zerofrom | 0.1.8 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |
 | zerotrie | 0.2.5 | Unicode-3.0 | <https://github.com/unicode-org/icu4x> |

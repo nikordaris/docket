@@ -4,6 +4,7 @@
 //! - [`store`]: all state as files under `~/.docket`, item status, and moving older layouts.
 //! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, sources, and plugin manifests.
 //! - [`session`], [`pty`]: opening items in Herdr, and terminals for the chat and shell panels.
+//! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
 //! - [`flow`], [`delivery`], [`hooks`]: an item's Plan → Artifact flow, comment delivery, and each
 //!   session's Claude settings and sandbox.
 //! - [`docket_session`], [`settings_session`]: the docket and Settings Claude sessions.
@@ -15,6 +16,7 @@ pub mod app;
 pub mod delivery;
 pub mod docket_session;
 pub mod flow;
+pub mod hc;
 pub mod plugin;
 pub mod hooks;
 pub mod mcp;

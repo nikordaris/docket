@@ -667,9 +667,13 @@ mod tests {
     fn each_result_is_handed_over_as_it_finishes() {
         let (t, s) = store();
         let bin = t.path().join("bin");
-        script(&bin.join("git"), "echo git version 2");
+        // Every tool but gh answers at once, so the order doesn't depend on how fast the machine's
+        // real `python3` or `claude` start (on CI, `python3` took longer than gh's sleep).
+        for t in TOOLS.iter().filter(|t| t.name != "gh") {
+            script(&bin.join(t.name), &format!("echo {} 1", t.name));
+        }
         script(&bin.join("gh"), r#"[ "$1" = auth ] && sleep 1; echo gh 2"#);
-        // The system folders are for `sleep`; tools the fake folder lacks may still turn up there.
+        // The system folders are only for `sleep`.
         let tools = Tools { path: format!("{}:/usr/bin:/bin", bin.display()) };
         let order = std::sync::Mutex::new(Vec::new());
         let all = check_each(&s, &tools, &CheckCache::default(), false, |c| order.lock().unwrap().push(c.name.clone()));
