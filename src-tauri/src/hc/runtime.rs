@@ -105,6 +105,15 @@ impl HcRuntime {
         unreachable!()
     }
 
+    /// Subscribes to Docket's terminals on a connection of its own (see [`super::events`]).
+    pub fn subscribe(&self) -> Result<(super::events::Subscription, types::SubscribeResult), HcError> {
+        let p = types::EventsSubscribeParams {
+            labels: HashMap::from([(MARK.0.into(), MARK.1.into())]),
+            ..Default::default()
+        };
+        self.connect()?.subscribe(&p)
+    }
+
     fn list(&self, labels: &[(&str, &str)]) -> Result<Vec<types::Terminal>, String> {
         let p = types::TerminalListParams {
             all: true,
@@ -142,8 +151,13 @@ fn message(e: HcError) -> String {
 
 /// A terminal's state for the UI and delivery: its reported status while live, else `unknown`.
 fn status_of(t: &types::Terminal) -> String {
-    match (&t.status, t.state.as_str()) {
-        (Some(s), "live") => s.state.clone(),
+    status_word(t.state == "live", t.status.as_ref().map(|s| s.state.as_str()))
+}
+
+/// The reported `status` while the terminal is live, else `unknown`.
+pub(crate) fn status_word(live: bool, status: Option<&str>) -> String {
+    match status {
+        Some(s) if live => s.into(),
         _ => "unknown".into(),
     }
 }

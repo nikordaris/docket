@@ -6,8 +6,8 @@
 //! Storybook.
 //!
 //! Background work: the sync timer runs each source's sync, the file watcher emits `items-changed`
-//! when an item's docs change, and the session poll (every 1.5s) drives comment delivery and
-//! `agent-status` (see `delivery.rs`).
+//! when an item's docs change, and hc's session events, with a 1.5s poll as the fallback, drive
+//! comment delivery and `agent-status` (see `delivery.rs`).
 use crate::pty::Ptys;
 use crate::hc::HcRuntime;
 use crate::session::{self, Session};
@@ -224,17 +224,32 @@ pub fn start_background(app: &AppHandle, state: AppState) {
     });
 
     // What each Claude session is doing, for the UI; and comments typed into idle item sessions.
-    let s = state.clone();
-    let h = app.clone();
-    std::thread::spawn(move || {
-        let mut poller = crate::delivery::Poller::default();
-        loop {
-            if let Some(states) = poller.tick(&s.0.store, &s.0.herdr()) {
-                *AGENT_STATES.lock().unwrap_or_else(|e| e.into_inner()) = states.clone();
-                let _ = h.emit("agent-status", states);
-            }
-            std::thread::sleep(Duration::from_millis(1500));
+    // hc's events push statuses as they change; the timer delivers on those, or reads hc while
+    // the subscription is down (see `delivery.rs`).
+    let poller = Arc::new(Mutex::new(crate::delivery::Poller::default()));
+    let report = |h: &AppHandle, states: Option<Vec<crate::delivery::AgentState>>| {
+        if let Some(states) = states {
+            *AGENT_STATES.lock().unwrap_or_else(|e| e.into_inner()) = states.clone();
+            let _ = h.emit("agent-status", states);
         }
+    };
+    let (s, h, p) = (state.clone(), app.clone(), poller.clone());
+    std::thread::spawn(move || {
+        crate::hc::events::follow(
+            || s.0.herdr().subscribe(),
+            |statuses| {
+                let mut p = p.lock().unwrap_or_else(|e| e.into_inner());
+                report(&h, p.push(&s.0.store, &s.0.herdr(), statuses));
+                true
+            },
+            Duration::from_secs(1),
+        )
+    });
+    let (s, h) = (state.clone(), app.clone());
+    std::thread::spawn(move || loop {
+        let states = poller.lock().unwrap_or_else(|e| e.into_inner()).tick(&s.0.store, &s.0.herdr());
+        report(&h, states);
+        std::thread::sleep(Duration::from_millis(1500));
     });
 
     use notify::{RecursiveMode, Watcher};

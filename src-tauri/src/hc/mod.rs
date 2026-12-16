@@ -30,7 +30,8 @@
 //!
 //! The client is blocking and holds one connection; call it from `spawn_blocking` or a thread.
 //! Event notifications that arrive while waiting for a reply are dropped: subscribe on a
-//! connection of its own.
+//! connection of its own ([`HcClient::subscribe`] takes the client, so nothing else can call on
+//! it; see [`events`]).
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -41,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+pub mod events;
 pub mod runtime;
 pub use runtime::HcRuntime;
 
@@ -192,11 +194,7 @@ impl HcClient {
         self.writer.write_all(line.as_bytes())?;
         self.writer.flush()?;
         loop {
-            let mut buf = String::new();
-            if self.reader.read_line(&mut buf)? == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "hc closed the connection").into());
-            }
-            let reply: Value = serde_json::from_str(&buf).map_err(|e| HcError::Protocol(format!("{e}: {buf}")))?;
+            let reply = self.read_message()?;
             if reply.get("id").and_then(Value::as_u64) != Some(id) {
                 continue; // a notification, or a reply to an earlier call that gave up
             }
@@ -206,6 +204,15 @@ impl HcClient {
             let result = reply.get("result").cloned().unwrap_or(Value::Null);
             return serde_json::from_value(result).map_err(|e| HcError::Protocol(format!("{method}: {e}")));
         }
+    }
+
+    /// The next message core sends, whatever it is.
+    fn read_message(&mut self) -> Result<Value> {
+        let mut buf = String::new();
+        if self.reader.read_line(&mut buf)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "hc closed the connection").into());
+        }
+        serde_json::from_str(&buf).map_err(|e| HcError::Protocol(format!("{e}: {buf}")))
     }
 
     pub fn run(&mut self, p: &types::TerminalRunParams) -> Result<types::RunResult> {
@@ -287,8 +294,10 @@ pub(crate) mod fake {
         })
     }
 
-    /// Serves one connection. `handle(method, params)` gives the messages to send back:
-    /// `Ok(result)` becomes the reply, `Err(error)` an error, and `notes` go out first.
+    /// Serves connections one at a time. `handle(method, params)` gives the messages to send back:
+    /// `Ok(result)` becomes the reply, `Err(error)` an error, and `notes` go out first. For
+    /// `events.subscribe` the notes follow the reply instead, and a `null` note closes the
+    /// connection there.
     pub struct FakeCore {
         pub path: PathBuf,
         pub calls: Arc<Mutex<Vec<(String, Value)>>>,
@@ -314,14 +323,25 @@ pub(crate) mod fake {
                         let method = msg["method"].as_str().unwrap().to_string();
                         seen.lock().unwrap().push((method.clone(), msg["params"].clone()));
                         let (notes, res) = handle(&method, &msg["params"]);
-                        for n in notes {
-                            writeln!(out, "{n}").unwrap();
-                        }
                         let reply = match res {
                             Ok(r) => json!({ "jsonrpc": "2.0", "id": msg["id"], "result": r }),
                             Err(e) => json!({ "jsonrpc": "2.0", "id": msg["id"], "error": e }),
                         };
+                        // A subscription's notes follow its reply; a call's come before it.
+                        let after = method == "events.subscribe";
+                        if !after {
+                            notes.iter().for_each(|n| writeln!(out, "{n}").unwrap());
+                        }
                         writeln!(out, "{reply}").unwrap();
+                        if after {
+                            for n in &notes {
+                                if n.is_null() {
+                                    let _ = out.shutdown(std::net::Shutdown::Both);
+                                    break;
+                                }
+                                writeln!(out, "{n}").unwrap();
+                            }
+                        }
                     }
                 }
             });

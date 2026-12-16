@@ -6,8 +6,10 @@
 //! in with hc's `terminal.send`. One that's blocked on a dialog is left alone until it's answered.
 //! Every deliverer claims a batch by renaming it into `delivered/` first, so each is delivered once.
 //!
-//! A background poll of hc's terminals (every 1.5s, in `app.rs`) drives delivery and sends the
-//! UI each session's state (`agent-status`). Claude Code reports its own state to hc (OSC 7501,
+//! [`Poller`] drives delivery and sends the UI each session's state (`agent-status`). hc's events
+//! (`hc::events`, followed in `app.rs`) push statuses as they change, and a timer ticks every
+//! 1.5 s: on the pushed statuses while the subscription is up (so a comment submitted to an idle
+//! session still goes out), and by reading hc's terminals while it's down. Claude Code reports its own state to hc (OSC 7501,
 //! once hc answers its startup probe); a session that hasn't reported is `unknown` and isn't typed
 //! into. Build plan and Implement send their opening prompts the
 //! same way. `doc_guard.py` (PreToolUse) keeps the locked plan read-only for a planning session that
@@ -108,18 +110,34 @@ pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, O
     prompted
 }
 
-/// The poller's memory between ticks: the last statuses sent to the UI, and who owns each agent
-/// name (rebuilt when an agent shows up that it doesn't know).
+/// The poller's memory between ticks: the last statuses sent to the UI, who owns each agent name
+/// (rebuilt when an agent shows up that it doesn't know), and the statuses hc's events last pushed.
 #[derive(Default)]
 pub struct Poller {
     last: BTreeMap<String, String>,
     owners: HashMap<String, Owner>,
+    pushed: Option<Vec<(String, String)>>,
 }
 
 impl Poller {
-    /// One tick: read Herdr, deliver to idle sessions, and return the UI's view if anything changed.
+    /// One timed tick: deliver to idle sessions, and return the UI's view if anything changed.
+    /// While events are pushing statuses it uses those; otherwise it reads hc.
     pub fn tick(&mut self, store: &Store, herdr: &dyn Herdr) -> Option<Vec<AgentState>> {
-        let statuses = herdr.agent_statuses().ok()?;
+        let statuses = match &self.pushed {
+            Some(s) => s.clone(),
+            None => herdr.agent_statuses().ok()?,
+        };
+        self.apply(store, herdr, statuses)
+    }
+
+    /// Statuses pushed by hc's events: delivered on and reported at once. `None` means the
+    /// subscription is down, so ticks read hc again.
+    pub fn push(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Option<Vec<(String, String)>>) -> Option<Vec<AgentState>> {
+        self.pushed = statuses.clone();
+        self.apply(store, herdr, statuses?)
+    }
+
+    fn apply(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Vec<(String, String)>) -> Option<Vec<AgentState>> {
         if statuses.iter().any(|(n, _)| n.starts_with("dk-") && !self.owners.contains_key(n)) {
             self.owners = owners(store);
         }
@@ -220,6 +238,33 @@ mod tests {
         let owners = owners(&store);
         flow::claim(&store, SLUG, Mode::Plan).unwrap(); // the session's hook got it
         assert!(deliver_tick(&store, &herdr, &owners, &[(plan_agent(), "idle".into())]).is_empty());
+    }
+
+    #[test]
+    fn pushed_statuses_deliver_at_once_and_stand_in_for_reads() {
+        let (_t, store, herdr) = setup();
+        flow::start_plan(&store, SLUG).unwrap();
+        let mut p = Poller::default();
+        let working = p.push(&store, &herdr, Some(vec![(plan_agent(), "working".into())])).unwrap();
+        assert_eq!(working[0].status, "working");
+        assert!(flow::has_outbox(&store, SLUG, Mode::Plan), "held while working");
+        // hc lists no agents, so a tick that read it would report a change.
+        assert!(p.tick(&store, &herdr).is_none(), "ticks use the pushed statuses");
+
+        let idle = p.push(&store, &herdr, Some(vec![(plan_agent(), "idle".into())])).unwrap();
+        assert_eq!(idle[0].status, "idle");
+        assert!(!flow::has_outbox(&store, SLUG, Mode::Plan), "typed in as soon as it went idle");
+    }
+
+    #[test]
+    fn ticks_read_hc_again_while_the_subscription_is_down() {
+        let (_t, store, herdr) = setup();
+        herdr.agents.lock().unwrap().push(plan_agent());
+        let mut p = Poller::default();
+        p.push(&store, &herdr, Some(vec![(plan_agent(), "working".into())]));
+        assert!(p.push(&store, &herdr, None).is_none());
+        let read = p.tick(&store, &herdr).unwrap();
+        assert_eq!(read[0].status, "idle", "what hc says now");
     }
 
     #[test]
