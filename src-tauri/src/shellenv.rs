@@ -1,5 +1,5 @@
 //! An app opened from Finder gets a short PATH (`/usr/bin:/bin:...`). Ask the user's login shell
-//! for the real one so `gh`, `herdr`, `claude` and `python3` are found.
+//! for the real one so `gh`, `hc`, `claude` and `python3` are found.
 use std::process::Command;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;

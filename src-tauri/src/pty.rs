@@ -1,4 +1,4 @@
-//! Pseudo-terminals for the chat (`herdr agent attach`) and shell panels.
+//! Pseudo-terminals for the chat (`hc attach`) and shell panels.
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -55,7 +55,7 @@ impl Utf8Stream {
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
-    // Herdr refuses a zero-sized grid.
+    // A terminal program can't draw in a zero-sized grid.
     PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 }
 }
 

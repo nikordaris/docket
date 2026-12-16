@@ -4,10 +4,10 @@
 //! Claude then starts in the item's data folder, with those directories added to its settings.
 //! Ending the session releases them, and the item stays in its docket.
 //!
-//! Docket drives Herdr by running the `herdr` CLI and parsing its output ([`HerdrCli`]).
-//! `DOCKET_HERDR_SESSION` picks the Herdr session (`npm run dev` uses `docket-dev`, so dev never
-//! touches the installed app's agents). Agents are named `dk-<hash>` for items, `dk-docket-<name>`
-//! for dockets, and `dk-settings` for Settings.
+//! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
+//! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
+//! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
+//! named `dk-<hash>` for items, `dk-docket-<name>` for dockets, and `dk-settings` for Settings.
 use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
@@ -28,7 +28,7 @@ pub enum OpenError {
     NoItem(String),
     #[error(transparent)]
     Workspace(#[from] DocketError),
-    #[error("herdr: {0}")]
+    #[error("hc: {0}")]
     Herdr(String),
     #[error("{0}")]
     Sandbox(String),
@@ -36,22 +36,24 @@ pub enum OpenError {
     Io(#[from] std::io::Error),
 }
 
-/// The Herdr operations Docket needs.
+/// The runtime operations Docket needs (Herdr, in the design's words).
 pub trait Herdr: Send + Sync {
+    /// Connect to the runtime, starting it if it isn't running.
     fn ensure_server(&self) -> Result<(), String>;
-    /// Whether an agent with this name is registered and Claude is still running in it. Herdr keeps
-    /// a name registered after its program exits (the pane drops back to a shell); that counts as
-    /// not alive, and attaching to it just detaches.
+    /// Whether an agent with this name exists and Claude is still running in it. An agent whose
+    /// Claude has exited can stay listed until it's closed; that counts as not alive.
     fn agent_alive(&self, name: &str) -> bool;
-    /// Close the workspace holding the agent with this name, alive or not, wherever it is (its
-    /// workspace may carry another label, e.g. an item's old slug). No-op when there is none.
+    /// End and remove the agent with this name, alive or not, whatever its workspace label (it may
+    /// carry another, e.g. an item's old slug). No-op when there is none.
     fn close_agent(&self, name: &str) -> Result<(), String>;
-    /// Registered agents: name, and whether its program is running.
+    /// Docket's agents: name, and whether its program is running.
     fn list_agents(&self) -> Result<Vec<(String, bool)>, String>;
-    /// Close any workspace with this label (left over from an agent that has gone).
+    /// End and remove every agent with this workspace label (left over from one that has gone).
     fn close_workspaces_labeled(&self, label: &str) -> Result<(), String>;
-    /// Returns the root pane id.
+    /// Where the next agent runs: its folder, workspace label and environment. Returns the handle
+    /// to start it with.
     fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String>;
+    /// Start Claude with `args` as the agent `name`, where `pane` (from `create_workspace`) says.
     fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String>;
     /// Each registered agent's state: `idle`, `working`, `blocked` (on a dialog), `done` or
     /// `unknown`.
@@ -60,8 +62,8 @@ pub trait Herdr: Send + Sync {
     fn prompt(&self, name: &str, text: &str) -> Result<(), String>;
 }
 
-/// Herdr session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
-/// the installed app's agents); `None` means Herdr's default session.
+/// hc session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
+/// the installed app's agents); `None` means core's default session.
 pub fn session_from_env() -> Option<String> {
     std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())
 }
@@ -242,200 +244,6 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
         })?;
     }
     Ok(Session { agent: name, cwd })
-}
-
-/// How long to wait for a new pane's shell to reach its prompt.
-/// Prompts like starship can take a while to draw in a big repo.
-const PANE_READY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Run `start` (a Herdr `agent start`), retrying while the pane is still busy. A new pane's login
-/// shell takes a moment to reach its prompt, and until then Herdr answers `agent_pane_busy`.
-fn start_when_ready(
-    mut start: impl FnMut() -> Result<(), String>,
-    wait: std::time::Duration,
-    every: std::time::Duration,
-) -> Result<(), String> {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match start() {
-            Ok(()) => return Ok(()),
-            // Claude is waiting on a dialog (e.g. folder trust); the agent exists and the chat
-            // panel shows the dialog.
-            Err(e) if e.starts_with("agent_not_ready") => return Ok(()),
-            Err(e) if e.starts_with("agent_pane_busy") && std::time::Instant::now() < deadline => {
-                std::thread::sleep(every)
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Whether an `agent get` reply shows the agent's program running: Herdr reports its kind (e.g.
-/// `"agent": "claude"`) only while it is.
-fn agent_running(v: &serde_json::Value) -> bool {
-    agent_kind(&v["result"]["agent"])
-}
-
-/// Whether one agent entry (from `agent get` or `agent list`) has a running program.
-fn agent_kind(a: &serde_json::Value) -> bool {
-    a["agent"].as_str().is_some_and(|k| !k.is_empty())
-}
-
-/// One `agent list` entry's name and state. An agent whose program has exited is `unknown`.
-fn agent_status(a: &serde_json::Value) -> Option<(String, String)> {
-    let name = a["name"].as_str()?.to_string();
-    let status = match a["agent_status"].as_str() {
-        Some(s) if agent_kind(a) => s.to_string(),
-        _ => "unknown".to_string(),
-    };
-    Some((name, status))
-}
-
-/// A Herdr CLI reply. Results come as JSON on stdout; errors as `{"error":{"code","message"}}`,
-/// on stderr. Errors become `"<code>: <message>"` so callers can match on the code.
-fn parse_reply(ok: bool, stdout: &str, stderr: &str) -> Result<serde_json::Value, String> {
-    let json = |s: &str| serde_json::from_str::<serde_json::Value>(s.trim()).ok();
-    let v = json(stdout).filter(|v| !v.is_null()).or_else(|| json(stderr)).unwrap_or(serde_json::Value::Null);
-    if ok && v.get("error").is_none() {
-        return Ok(v);
-    }
-    let code = v["error"]["code"].as_str().unwrap_or("");
-    Err(match v["error"]["message"].as_str() {
-        Some(msg) if !code.is_empty() => format!("{code}: {msg}"),
-        Some(msg) => msg.to_string(),
-        None => format!("{} {}", stdout.trim(), stderr.trim()).trim().to_string(),
-    })
-}
-
-/// The real Herdr, through its CLI.
-pub struct HerdrCli {
-    pub tools: Tools,
-    /// Herdr session name; `None` is Herdr's default session (shared with the Herdr TUI).
-    pub session: Option<String>,
-}
-
-impl HerdrCli {
-    fn herdr(&self) -> std::process::Command {
-        let mut c = self.tools.cmd("herdr");
-        if let Some(s) = &self.session {
-            c.args(["--session", s]);
-        }
-        c
-    }
-
-    fn run(&self, args: &[&str]) -> Result<serde_json::Value, String> {
-        let o = self.herdr().args(args).output().map_err(|e| format!("cannot run herdr: {e}"))?;
-        parse_reply(o.status.success(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr))
-    }
-
-    fn server_running(&self) -> bool {
-        self.herdr()
-            .args(["status", "server"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("status: running"))
-            .unwrap_or(false)
-    }
-}
-
-impl Herdr for HerdrCli {
-    fn ensure_server(&self) -> Result<(), String> {
-        if self.server_running() {
-            return Ok(());
-        }
-        // `herdr server` runs the headless server in the foreground. Start it detached, in its
-        // own process group, so it keeps running after Docket quits; then wait until it answers.
-        let mut c = self.herdr();
-        c.arg("server")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            c.process_group(0);
-        }
-        let mut child = c.spawn().map_err(|e| format!("cannot start herdr server: {e}"))?;
-        // Reap it whenever it exits so it never lingers as a zombie.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        for _ in 0..100 {
-            if self.server_running() {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        Err("the Herdr server did not start; run `herdr status` in a terminal".into())
-    }
-
-    fn agent_alive(&self, name: &str) -> bool {
-        self.run(&["agent", "get", name]).is_ok_and(|v| agent_running(&v))
-    }
-
-    fn list_agents(&self) -> Result<Vec<(String, bool)>, String> {
-        let v = self.run(&["agent", "list"])?;
-        let list = v["result"]["agents"].as_array().cloned().unwrap_or_default();
-        Ok(list
-            .iter()
-            .filter_map(|a| {
-                let name = a["name"].as_str()?.to_string();
-                Some((name, agent_kind(a)))
-            })
-            .collect())
-    }
-
-    fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
-        let v = self.run(&["agent", "list"])?;
-        let list = v["result"]["agents"].as_array().cloned().unwrap_or_default();
-        Ok(list.iter().filter_map(agent_status).collect())
-    }
-
-    fn prompt(&self, name: &str, text: &str) -> Result<(), String> {
-        self.run(&["agent", "prompt", name, text]).map(|_| ())
-    }
-
-    fn close_agent(&self, name: &str) -> Result<(), String> {
-        let v = match self.run(&["agent", "get", name]) {
-            Ok(v) => v,
-            Err(e) if e.starts_with("agent_not_found") => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        match v["result"]["agent"]["workspace_id"].as_str() {
-            Some(id) => self.run(&["workspace", "close", id]).map(|_| ()),
-            None => Ok(()),
-        }
-    }
-
-    fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
-        let v = self.run(&["workspace", "list"])?;
-        let list = v["result"]["workspaces"].as_array().cloned().unwrap_or_default();
-        for w in list {
-            if w["label"].as_str() == Some(label) {
-                if let Some(id) = w["workspace_id"].as_str() {
-                    self.run(&["workspace", "close", id])?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String> {
-        let cwd = cwd.display().to_string();
-        let envs: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        let mut args = vec!["workspace", "create", "--cwd", &cwd, "--label", label, "--no-focus"];
-        for e in &envs {
-            args.push("--env");
-            args.push(e);
-        }
-        let v = self.run(&args)?;
-        v["result"]["root_pane"]["pane_id"].as_str().map(str::to_string).ok_or_else(|| "no pane id in herdr reply".into())
-    }
-
-    fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String> {
-        let mut a: Vec<&str> = vec!["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--"];
-        a.extend(args.iter().map(String::as_str));
-        start_when_ready(|| self.run(&a).map(|_| ()), PANE_READY_WAIT, std::time::Duration::from_millis(200))
-    }
 }
 
 #[cfg(test)]
@@ -621,22 +429,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn statuses_come_from_the_agent_list() {
-        let live = serde_json::json!({"name": "dk-x-plan", "agent": "claude", "agent_status": "working"});
-        let gone = serde_json::json!({"name": "dk-y-plan", "agent_status": "idle"});
-        assert_eq!(agent_status(&live), Some(("dk-x-plan".into(), "working".into())));
-        assert_eq!(agent_status(&gone), Some(("dk-y-plan".into(), "unknown".into())), "its program exited");
-    }
-
-    #[test]
-    fn agent_running_needs_a_kind() {
-        let live = serde_json::json!({"result": {"agent": {"agent": "claude", "name": "dk-x"}}});
-        let ended = serde_json::json!({"result": {"agent": {"agent_status": "unknown", "name": "dk-x"}}});
-        assert!(agent_running(&live));
-        assert!(!agent_running(&ended));
-    }
-
-    #[test]
     fn same_item_id_from_two_sources_gets_two_agents() {
         let id = "62486e508c75";
         let a = agent_name(&format!("source-a-{id}"));
@@ -777,48 +569,6 @@ pub(crate) mod tests {
         assert!(matches!(err, OpenError::Workspace(DocketError::NoDocket(_))), "{err:?}");
         assert!(herdr.calls.lock().unwrap().is_empty());
         assert_eq!(store.read_item("manual-0123456789ab").unwrap().unwrap(), it);
-    }
-
-    #[test]
-    fn herdr_errors_on_stderr_keep_their_code() {
-        let busy = r#"{"error":{"code":"agent_pane_busy","message":"agent target pane w3:p1 is not an available shell"},"id":"cli:agent:start"}"#;
-        assert_eq!(parse_reply(false, "", busy), Err("agent_pane_busy: agent target pane w3:p1 is not an available shell".into()));
-        assert_eq!(parse_reply(true, r#"{"result":{"x":1}}"#, "").unwrap()["result"]["x"], 1);
-        assert_eq!(parse_reply(false, "", "boom"), Err("boom".into()));
-        assert!(parse_reply(true, busy, "").unwrap_err().starts_with("agent_pane_busy"), "error on stdout counts too");
-    }
-
-    #[test]
-    fn agent_start_waits_for_a_busy_pane() {
-        use std::time::Duration;
-        let mut n = 0;
-        let r = start_when_ready(
-            || {
-                n += 1;
-                if n < 3 { Err("agent_pane_busy: not an available shell".into()) } else { Ok(()) }
-            },
-            Duration::from_secs(5),
-            Duration::from_millis(1),
-        );
-        assert_eq!((r, n), (Ok(()), 3));
-        // Dialog at startup counts as started; other errors and a pane that stays busy do not.
-        assert_eq!(start_when_ready(|| Err("agent_not_ready: blocked".into()), Duration::ZERO, Duration::ZERO), Ok(()));
-        assert!(start_when_ready(|| Err("agent_pane_busy: x".into()), Duration::from_millis(20), Duration::from_millis(1)).is_err());
-        assert!(start_when_ready(|| Err("pane_not_found".into()), Duration::from_secs(5), Duration::ZERO).is_err());
-    }
-
-    /// Live check against the installed Herdr, in a throwaway session.
-    /// Run with `cargo test --lib -- --ignored herdr_server`.
-    #[test]
-    #[ignore]
-    fn herdr_server_starts_detached() {
-        let h = HerdrCli { tools: Tools::login(), session: Some("docket-test".into()) };
-        let t = std::time::Instant::now();
-        h.ensure_server().unwrap();
-        assert!(t.elapsed() < std::time::Duration::from_secs(12));
-        assert!(h.server_running());
-        h.ensure_server().unwrap(); // already running: returns at once
-        let _ = h.herdr().args(["server", "stop"]).output();
     }
 
     #[test]

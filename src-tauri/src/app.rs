@@ -9,7 +9,8 @@
 //! when an item's docs change, and the session poll (every 1.5s) drives comment delivery and
 //! `agent-status` (see `delivery.rs`).
 use crate::pty::Ptys;
-use crate::session::{self, HerdrCli, Session};
+use crate::hc::HcRuntime;
+use crate::session::{self, Session};
 use crate::source;
 use crate::plugin;
 use crate::store::{ItemRecord, PluginKind, SourceRecord, Status, Store, Tags, DocketRecord, write_atomic};
@@ -111,8 +112,8 @@ impl Inner {
         r
     }
 
-    fn herdr(&self) -> HerdrCli {
-        HerdrCli { tools: self.tools(), session: session::session_from_env() }
+    fn herdr(&self) -> HcRuntime {
+        HcRuntime::new(self.tools(), session::session_from_env())
     }
 
     fn sync_one(&self, ws: &str, name: &str) {
@@ -803,27 +804,27 @@ pub fn pty_spawn(
         }
     }
     let st = &state.0;
-    let herdr = st.tools().which("herdr").unwrap_or_else(|| "herdr".into());
-    let herdr_cmd = || {
-        let mut c = CommandBuilder::new(&herdr);
+    let hc = st.tools().which("hc").unwrap_or_else(|| "hc".into());
+    // `hc attach` lets several viewers share a terminal, so an attach a page reload left behind
+    // (it skips React cleanup) doesn't block a new one.
+    let attach = |agent: &str| {
+        let mut c = CommandBuilder::new(&hc);
+        c.env("PATH", st.tools().path);
         if let Some(s) = session::session_from_env() {
-            c.args(["--session", &s]);
+            c.env("HC_SESSION", s);
         }
+        c.args(["attach", agent]);
         c
     };
-    // Attaches use --takeover: Herdr allows one client per terminal, and a page reload skips
-    // React cleanup, leaving the old attach running and blocking every new one.
     let mut cmd = match &term {
         TermKind::Chat { slug, mode } => {
             let agent = session::chat_agent(&st.herdr(), slug, *mode);
-            let mut c = herdr_cmd();
-            c.args(["agent", "attach", &agent, "--takeover"]);
+            let mut c = attach(&agent);
             c.cwd(st.store.item_dir(slug));
             c
         }
         TermKind::Agent { agent } => {
-            let mut c = herdr_cmd();
-            c.args(["agent", "attach", agent, "--takeover"]);
+            let mut c = attach(agent);
             c.cwd(&st.store.root);
             c
         }

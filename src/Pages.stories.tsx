@@ -32,7 +32,7 @@ export const WorkspaceFailed: Story = {
 export const WorkspaceCreating: Story = { render: () => <WorkspacePage docket="api" name="api" onDocket={fn()} onGone={fn()} /> };
 export const Settings: Story = { render: () => <SettingsPage /> };
 
-/** Settings → Tools on a Mac that isn't set up: Herdr missing, gh not logged in, git and an extra
+/** Settings → Tools on a Mac that isn't set up: hc missing, gh not logged in, git and an extra
  * PATH folder set by hand. */
 export const SettingsToolProblems: Story = {
   render: () => <SettingsPage />,
@@ -40,7 +40,7 @@ export const SettingsToolProblems: Story = {
     demo: {
       state: (s: State) => {
         const t = (n: string) => s.tools.find((x) => x.name === n)!;
-        Object.assign(t("herdr"), { path: null, version: null, problem: "Not found on PATH" });
+        Object.assign(t("hc"), { path: null, version: null, problem: "Not found on PATH" });
         Object.assign(t("gh"), { problem: "Not logged in to GitHub: run `gh auth login` in a terminal" });
         Object.assign(t("git"), { configured: "/opt/homebrew/bin/git", path: "/opt/homebrew/Cellar/git/2.52.0/bin/git", version: "git version 2.52.0" });
         s.toolSettings = { tools: { git: "/opt/homebrew/bin/git" }, extraPath: ["~/.local/bin"] };

@@ -13,9 +13,12 @@
 //! ```
 //!
 //! A tool's path wins by linking it into `.internal/tools/`, which goes first on the PATH that
-//! Docket and its plugins run with. `claude` can't be set here: Herdr starts it by typing `claude`
-//! at the pane's interactive shell, whose startup files rebuild PATH, so the user's shell config
-//! decides which one runs.
+//! Docket and its plugins run with. Sessions start `claude` from that PATH too, but it isn't
+//! configurable: the PATH Claude passes on to the programs it runs is the same one, and a linked
+//! `claude` there would hide the one the user's shell finds.
+//!
+//! A tool can have a version floor (`min_version`): `hc` must be at least [`crate::hc::HC_VERSION`],
+//! the herdr-core release Docket's API types come from. Older is shown as a problem.
 //!
 //! Settings → Tools shows each tool: where it was found, its version, and whether `gh` is logged in.
 //! A banner says when a required one is missing. Finding a tool is instant but running it isn't
@@ -46,15 +49,18 @@ pub struct ToolSpec {
     pub configurable: bool,
     /// How to get it.
     pub install: &'static str,
+    /// The oldest version Docket works with; an older one is a problem.
+    pub min_version: Option<&'static str>,
 }
 
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
-        name: "herdr",
-        purpose: "Runs the Claude sessions, so they outlive the app",
+        name: "hc",
+        purpose: "herdr-core: runs the Claude sessions, so they outlive the app",
         required: true,
         configurable: true,
-        install: "brew install herdr",
+        install: "curl -fsSL https://releases.herdr.dev/core/install.sh | sh",
+        min_version: Some(crate::hc::HC_VERSION),
     },
     ToolSpec {
         name: "claude",
@@ -62,6 +68,7 @@ pub const TOOLS: &[ToolSpec] = &[
         required: true,
         configurable: false,
         install: "Install Claude Code: https://claude.com/claude-code",
+        min_version: None,
     },
     ToolSpec {
         name: "git",
@@ -69,6 +76,7 @@ pub const TOOLS: &[ToolSpec] = &[
         required: true,
         configurable: true,
         install: "xcode-select --install",
+        min_version: None,
     },
     ToolSpec {
         name: "python3",
@@ -76,6 +84,7 @@ pub const TOOLS: &[ToolSpec] = &[
         required: true,
         configurable: true,
         install: "xcode-select --install",
+        min_version: None,
     },
     ToolSpec {
         name: "gh",
@@ -83,6 +92,7 @@ pub const TOOLS: &[ToolSpec] = &[
         required: false,
         configurable: true,
         install: "brew install gh && gh auth login",
+        min_version: None,
     },
 ];
 
@@ -133,7 +143,7 @@ pub fn validate(s: &ToolSettings) -> Result<(), String> {
         match spec(name) {
             None => return Err(format!("`{name}` isn't a tool Docket runs")),
             Some(t) if !t.configurable => {
-                return Err(format!("`{name}`'s path can't be set here: Herdr starts it from your shell's PATH"))
+                return Err(format!("`{name}`'s path can't be set here: sessions start the one on your PATH"))
             }
             _ => {}
         }
@@ -456,7 +466,7 @@ fn probe(mut c: ToolCheck, exe: &Path, tools: &Tools, cache: &CheckCache, force:
     });
     let mut at = version.at;
     c.version = version.version;
-    c.problem = version.problem;
+    c.problem = version.problem.or_else(|| too_old(&c));
     if c.problem.is_none() && c.name == "gh" {
         let login = cached(&cache.logins, Some(AUTH_TTL)).unwrap_or_else(|| {
             let problem = match run(exe, &["auth", "status"], &tools.path) {
@@ -476,6 +486,17 @@ fn probe(mut c: ToolCheck, exe: &Path, tools: &Tools, cache: &CheckCache, force:
     }
     c.checked_at = Some(secs(at));
     c
+}
+
+/// A problem when the tool's version is below its spec's floor (or can't be read).
+fn too_old(c: &ToolCheck) -> Option<String> {
+    let floor = spec(&c.name)?.min_version?;
+    let v = c.version.as_deref().unwrap_or("");
+    match crate::hc::parse_version(v) {
+        _ if crate::hc::version_at_least(v, floor) => None,
+        Some((a, b, p)) => Some(format!("Version {a}.{b}.{p} is older than {floor}, the oldest Docket works with")),
+        None => Some(format!("Can't read its version; Docket needs {floor} or later")),
+    }
 }
 
 fn located(store: &Store, tools: &Tools) -> Vec<(ToolCheck, Option<PathBuf>)> {
@@ -582,7 +603,7 @@ mod tests {
     fn bad_settings_are_refused() {
         assert!(validate(&settings(&[("gh", "bin/gh")], &[])).unwrap_err().contains("full path"));
         assert!(validate(&settings(&[("vim", "/usr/bin/vim")], &[])).is_err());
-        assert!(validate(&settings(&[("claude", "/usr/local/bin/claude")], &[])).unwrap_err().contains("shell's PATH"));
+        assert!(validate(&settings(&[("claude", "/usr/local/bin/claude")], &[])).unwrap_err().contains("on your PATH"));
         assert!(validate(&settings(&[], &["relative"])).is_err());
         assert!(validate(&settings(&[], &["/a:/b"])).is_err());
         assert!(validate(&settings(&[("gh", "~/bin/gh")], &["~/bin", "/opt/x"])).is_ok());
@@ -627,7 +648,7 @@ mod tests {
     fn check_reports_versions_and_problems() {
         let (t, s) = store();
         let bin = t.path().join("bin");
-        script(&bin.join("herdr"), "echo herdr 0.9.5");
+        script(&bin.join("hc"), &format!("echo hc {}", crate::hc::HC_VERSION));
         script(&bin.join("git"), "echo 'git version 2.50.1'");
         script(&bin.join("python3"), "echo 'Python 3.13.1' >&2"); // old Pythons print it to stderr
         script(&bin.join("gh"), r#"[ "$1" = auth ] && exit 1; echo 'gh version 2.106.1'"#);
@@ -637,15 +658,15 @@ mod tests {
         let checks = check(&s, &tools);
         let by = |n: &str| checks.iter().find(|c| c.name == n).unwrap().clone();
 
-        assert_eq!(by("herdr").version.as_deref(), Some("herdr 0.9.5"));
-        assert_eq!(by("herdr").problem, None);
+        assert_eq!(by("hc").version, Some(format!("hc {}", crate::hc::HC_VERSION)));
+        assert_eq!(by("hc").problem, None);
         assert_eq!(by("python3").version.as_deref(), Some("Python 3.13.1"));
         assert_eq!(by("claude").problem.as_deref(), Some("Not found on PATH"));
         assert!(by("claude").required && !by("claude").configurable);
         assert_eq!(by("git").configured.as_deref(), Some("/no/such/git"));
         assert!(by("git").problem.unwrap().contains("No program at /no/such/git"));
         assert!(by("gh").problem.unwrap().contains("gh auth login"));
-        assert_eq!(checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["herdr", "claude", "git", "python3", "gh"]);
+        assert_eq!(checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["hc", "claude", "git", "python3", "gh"]);
     }
 
     #[test]
@@ -659,8 +680,8 @@ mod tests {
         let by = |n: &str| found.iter().find(|c| c.name == n).unwrap().clone();
         assert!(!ran.exists(), "locate must not run programs");
         assert!(!by("git").checked && by("git").path.is_some() && by("git").version.is_none());
-        assert!(by("herdr").checked, "nothing to run, so already final");
-        assert_eq!(by("herdr").problem.as_deref(), Some("Not found on PATH"));
+        assert!(by("hc").checked, "nothing to run, so already final");
+        assert_eq!(by("hc").problem.as_deref(), Some("Not found on PATH"));
     }
 
     #[test]
@@ -681,7 +702,7 @@ mod tests {
         assert_eq!(order.len(), TOOLS.len());
         assert_eq!(order.last().map(String::as_str), Some("gh"), "the slow login check comes last: {order:?}");
         assert!(all.iter().all(|c| c.checked));
-        assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["herdr", "claude", "git", "python3", "gh"]);
+        assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["hc", "claude", "git", "python3", "gh"]);
     }
 
     /// A `bin` folder whose `git` and `gh` count their runs in `runs/<tool>-<arg>`.
@@ -787,10 +808,26 @@ mod tests {
     fn a_failing_tool_is_a_problem() {
         let (t, s) = store();
         let bin = t.path().join("bin");
-        script(&bin.join("herdr"), "echo 'boom' >&2; exit 3");
+        script(&bin.join("hc"), "echo 'boom' >&2; exit 3");
         let tools = Tools { path: bin.display().to_string() };
-        let herdr = check(&s, &tools).into_iter().find(|c| c.name == "herdr").unwrap();
-        assert!(herdr.problem.unwrap().contains("boom"));
+        let hc = check(&s, &tools).into_iter().find(|c| c.name == "hc").unwrap();
+        assert!(hc.problem.unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn an_hc_below_the_floor_is_a_problem() {
+        let (t, s) = store();
+        let bin = t.path().join("bin");
+        let tools = Tools { path: bin.display().to_string() };
+        let hc = |out: &str| {
+            script(&bin.join("hc"), &format!("echo '{out}'"));
+            check_each(&s, &tools, &CheckCache::default(), true, |_| ()).into_iter().find(|c| c.name == "hc").unwrap()
+        };
+        let old = hc("hc 0.1.20");
+        assert_eq!(old.version.as_deref(), Some("hc 0.1.20"));
+        assert_eq!(old.problem.as_deref(), Some("Version 0.1.20 is older than 0.1.23, the oldest Docket works with"));
+        assert_eq!(hc("hc 0.2.0").problem, None);
+        assert!(hc("hc dev build").problem.unwrap().contains("Can't read its version"));
     }
 }
 

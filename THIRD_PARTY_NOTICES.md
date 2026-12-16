@@ -13,7 +13,6 @@ Docket starts these programs; you install them yourself, and Docket doesn't cont
 
 | Program | License | Source |
 | --- | --- | --- |
-| Herdr (terminal agent multiplexer) | Apache-2.0 | <https://github.com/herdrdev/herdr> |
 | herdr-core (`hc`, terminal runtime; Docket's API types are generated from its schema) | Apache-2.0 | <https://github.com/herdrdev/herdr-core> |
 | Claude Code | Anthropic's commercial terms | <https://www.anthropic.com/legal> |
 | git, GitHub CLI (`gh`), Python 3 | GPL-2.0, MIT, PSF-2.0 | their projects |
@@ -36,91 +35,91 @@ file's source must be made available under MPL-2.0.
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
-| @babel/runtime | 7.29.17 | MIT |  |
-| @codemirror/autocomplete | 6.20.4 | MIT |  |
-| @codemirror/commands | 6.11.2 | MIT |  |
-| @codemirror/lang-angular | 0.1.4 | MIT |  |
-| @codemirror/lang-cpp | 6.0.3 | MIT |  |
-| @codemirror/lang-css | 6.3.1 | MIT |  |
-| @codemirror/lang-go | 6.0.1 | MIT |  |
-| @codemirror/lang-html | 6.4.12 | MIT |  |
-| @codemirror/lang-java | 6.0.2 | MIT |  |
-| @codemirror/lang-javascript | 6.2.5 | MIT |  |
-| @codemirror/lang-jinja | 6.0.1 | MIT |  |
-| @codemirror/lang-json | 6.0.2 | MIT |  |
-| @codemirror/lang-less | 6.0.2 | MIT |  |
-| @codemirror/lang-liquid | 6.3.4 | MIT |  |
-| @codemirror/lang-markdown | 6.5.3 | MIT |  |
-| @codemirror/lang-php | 6.0.2 | MIT |  |
-| @codemirror/lang-python | 6.2.1 | MIT |  |
-| @codemirror/lang-rust | 6.0.2 | MIT |  |
-| @codemirror/lang-sass | 6.0.2 | MIT |  |
-| @codemirror/lang-sql | 6.10.0 | MIT |  |
-| @codemirror/lang-vue | 0.1.3 | MIT |  |
-| @codemirror/lang-wast | 6.0.2 | MIT |  |
-| @codemirror/lang-xml | 6.1.0 | MIT |  |
-| @codemirror/lang-yaml | 6.1.3 | MIT |  |
-| @codemirror/language | 6.13.1 | MIT |  |
-| @codemirror/language-data | 6.5.2 | MIT |  |
-| @codemirror/legacy-modes | 6.5.5 | MIT |  |
-| @codemirror/lint | 6.9.8 | MIT |  |
-| @codemirror/search | 6.7.3 | MIT |  |
-| @codemirror/state | 6.7.6 | MIT |  |
-| @codemirror/streamparser | 6.0.0 | MIT |  |
-| @codemirror/theme-one-dark | 6.1.3 | MIT |  |
-| @codemirror/view | 6.44.3 | MIT |  |
-| @dnd-kit/accessibility | 3.1.1 | MIT |  |
-| @dnd-kit/core | 6.3.1 | MIT |  |
-| @dnd-kit/utilities | 3.2.2 | MIT |  |
-| @lezer/common | 1.5.7 | MIT |  |
-| @lezer/cpp | 1.1.6 | MIT |  |
-| @lezer/css | 1.3.9 | MIT |  |
-| @lezer/go | 1.0.2 | MIT |  |
-| @lezer/highlight | 1.2.5 | MIT |  |
-| @lezer/html | 1.3.13 | MIT |  |
-| @lezer/java | 1.2.3 | MIT |  |
-| @lezer/javascript | 1.5.8 | MIT |  |
-| @lezer/json | 1.0.3 | MIT |  |
-| @lezer/lr | 1.4.13 | MIT |  |
-| @lezer/markdown | 1.8.3 | MIT |  |
-| @lezer/php | 1.0.6 | MIT |  |
-| @lezer/python | 1.1.21 | MIT |  |
-| @lezer/rust | 1.0.3 | MIT |  |
-| @lezer/sass | 1.1.0 | MIT |  |
-| @lezer/xml | 1.0.6 | MIT |  |
-| @lezer/yaml | 1.0.4 | MIT |  |
-| @marijn/find-cluster-break | 1.0.4 | MIT |  |
-| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT |  |
-| @tauri-apps/plugin-dialog | 2.9.0 | MIT OR Apache-2.0 |  |
-| @tauri-apps/plugin-fs | 2.8.0 | MIT OR Apache-2.0 |  |
-| @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 |  |
-| @types/react | 19.3.3 | MIT |  |
-| @types/react-window | 1.8.8 | MIT |  |
-| @uiw/codemirror-extensions-basic-setup | 4.25.14 | MIT |  |
-| @uiw/react-codemirror | 4.25.14 | MIT |  |
-| @xterm/addon-fit | 0.11.0 | MIT |  |
-| @xterm/xterm | 6.0.0 | MIT |  |
-| argparse | 3.0.4 | PSF-2.0 |  |
-| codemirror | 6.0.2 | MIT |  |
-| crelt | 1.0.7 | MIT |  |
-| csstype | 3.2.4 | MIT |  |
-| entities | 8.1.0 | BSD-2-Clause |  |
-| highlight.js | 11.12.0 | BSD-3-Clause |  |
-| linkify-it | 6.1.0 | MIT |  |
-| markdown-it | 15.0.3 | MIT |  |
-| mdurl | 2.1.0 | MIT |  |
-| memoize-one | 5.2.1 | MIT |  |
-| punycode.js | 2.3.1 | MIT |  |
-| react | 19.3.1 | MIT |  |
-| react-arborist | 5.3.0 | MIT |  |
-| react-dom | 19.3.1 | MIT |  |
-| react-window | 1.8.11 | MIT |  |
-| redux | 5.0.1 | MIT |  |
-| scheduler | 0.28.0 | MIT |  |
-| style-mod | 4.1.5 | MIT |  |
-| tslib | 2.9.1 | 0BSD |  |
-| uc.micro | 3.0.0 | MIT |  |
-| w3c-keyname | 2.2.8 | MIT |  |
+| @babel/runtime | 7.29.17 | MIT | <https://github.com/babel/babel> |
+| @codemirror/autocomplete | 6.20.4 | MIT | <https://code.haverbeke.berlin/codemirror/autocomplete> |
+| @codemirror/commands | 6.11.2 | MIT | <https://code.haverbeke.berlin/codemirror/commands> |
+| @codemirror/lang-angular | 0.1.4 | MIT | <https://github.com/codemirror/lang-angular> |
+| @codemirror/lang-cpp | 6.0.3 | MIT | <https://github.com/codemirror/lang-cpp> |
+| @codemirror/lang-css | 6.3.1 | MIT | <https://github.com/codemirror/lang-css> |
+| @codemirror/lang-go | 6.0.1 | MIT | <https://github.com/codemirror/lang-go> |
+| @codemirror/lang-html | 6.4.12 | MIT | <https://code.haverbeke.berlin/codemirror/lang-html> |
+| @codemirror/lang-java | 6.0.2 | MIT | <https://github.com/codemirror/lang-java> |
+| @codemirror/lang-javascript | 6.2.5 | MIT | <https://github.com/codemirror/lang-javascript> |
+| @codemirror/lang-jinja | 6.0.1 | MIT | <https://code.haverbeke.berlin/codemirror/lang-jinja> |
+| @codemirror/lang-json | 6.0.2 | MIT | <https://github.com/codemirror/lang-json> |
+| @codemirror/lang-less | 6.0.2 | MIT | <https://github.com/codemirror/lang-less> |
+| @codemirror/lang-liquid | 6.3.4 | MIT | <https://code.haverbeke.berlin/codemirror/lang-liquid> |
+| @codemirror/lang-markdown | 6.5.3 | MIT | <https://code.haverbeke.berlin/codemirror/lang-markdown> |
+| @codemirror/lang-php | 6.0.2 | MIT | <https://github.com/codemirror/lang-php> |
+| @codemirror/lang-python | 6.2.1 | MIT | <https://github.com/codemirror/lang-python> |
+| @codemirror/lang-rust | 6.0.2 | MIT | <https://github.com/codemirror/lang-rust> |
+| @codemirror/lang-sass | 6.0.2 | MIT | <https://github.com/codemirror/lang-sass> |
+| @codemirror/lang-sql | 6.10.0 | MIT | <https://github.com/codemirror/lang-sql> |
+| @codemirror/lang-vue | 0.1.3 | MIT | <https://github.com/codemirror/lang-vue> |
+| @codemirror/lang-wast | 6.0.2 | MIT | <https://github.com/codemirror/lang-wast> |
+| @codemirror/lang-xml | 6.1.0 | MIT | <https://github.com/codemirror/lang-xml> |
+| @codemirror/lang-yaml | 6.1.3 | MIT | <https://github.com/codemirror/lang-yaml> |
+| @codemirror/language | 6.13.1 | MIT | <https://code.haverbeke.berlin/codemirror/language> |
+| @codemirror/language-data | 6.5.2 | MIT | <https://github.com/codemirror/language-data> |
+| @codemirror/legacy-modes | 6.5.5 | MIT | <https://code.haverbeke.berlin/codemirror/legacy-modes> |
+| @codemirror/lint | 6.9.8 | MIT | <https://code.haverbeke.berlin/codemirror/lint> |
+| @codemirror/search | 6.7.3 | MIT | <https://code.haverbeke.berlin/codemirror/search> |
+| @codemirror/state | 6.7.6 | MIT | <https://code.haverbeke.berlin/codemirror/state> |
+| @codemirror/streamparser | 6.0.0 | MIT | <https://code.haverbeke.berlin/codemirror/streamparser> |
+| @codemirror/theme-one-dark | 6.1.3 | MIT | <https://github.com/codemirror/theme-one-dark> |
+| @codemirror/view | 6.44.3 | MIT | <https://code.haverbeke.berlin/codemirror/view> |
+| @dnd-kit/accessibility | 3.1.1 | MIT | <https://github.com/clauderic/dnd-kit> |
+| @dnd-kit/core | 6.3.1 | MIT | <https://github.com/clauderic/dnd-kit> |
+| @dnd-kit/utilities | 3.2.2 | MIT | <https://github.com/clauderic/dnd-kit> |
+| @lezer/common | 1.5.7 | MIT | <https://code.haverbeke.berlin/lezer/common> |
+| @lezer/cpp | 1.1.6 | MIT | <https://code.haverbeke.berlin/lezer/cpp> |
+| @lezer/css | 1.3.9 | MIT | <https://code.haverbeke.berlin/lezer/css> |
+| @lezer/go | 1.0.2 | MIT | <https://code.haverbeke.berlin/lezer/go> |
+| @lezer/highlight | 1.2.5 | MIT | <https://code.haverbeke.berlin/lezer/highlight> |
+| @lezer/html | 1.3.13 | MIT | <https://github.com/lezer-parser/html> |
+| @lezer/java | 1.2.3 | MIT | <https://code.haverbeke.berlin/lezer/java> |
+| @lezer/javascript | 1.5.8 | MIT | <https://code.haverbeke.berlin/lezer/javascript> |
+| @lezer/json | 1.0.3 | MIT | <https://github.com/lezer-parser/json> |
+| @lezer/lr | 1.4.13 | MIT | <https://code.haverbeke.berlin/lezer/lr> |
+| @lezer/markdown | 1.8.3 | MIT | <https://code.haverbeke.berlin/lezer/markdown> |
+| @lezer/php | 1.0.6 | MIT | <https://code.haverbeke.berlin/lezer/php> |
+| @lezer/python | 1.1.21 | MIT | <https://code.haverbeke.berlin/lezer/python> |
+| @lezer/rust | 1.0.3 | MIT | <https://code.haverbeke.berlin/lezer/rust> |
+| @lezer/sass | 1.1.0 | MIT | <https://github.com/lezer-parser/sass> |
+| @lezer/xml | 1.0.6 | MIT | <https://github.com/lezer-parser/xml> |
+| @lezer/yaml | 1.0.4 | MIT | <https://github.com/lezer-parser/yaml> |
+| @marijn/find-cluster-break | 1.0.4 | MIT | <https://code.haverbeke.berlin/marijn/find-cluster-break> |
+| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT | <https://github.com/tauri-apps/tauri> |
+| @tauri-apps/plugin-dialog | 2.9.0 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
+| @tauri-apps/plugin-fs | 2.8.0 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
+| @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 | <https://github.com/tauri-apps/plugins-workspace> |
+| @types/react | 19.3.3 | MIT | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
+| @types/react-window | 1.8.8 | MIT | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
+| @uiw/codemirror-extensions-basic-setup | 4.25.14 | MIT | <https://github.com/uiwjs/react-codemirror> |
+| @uiw/react-codemirror | 4.25.14 | MIT | <https://github.com/uiwjs/react-codemirror> |
+| @xterm/addon-fit | 0.11.0 | MIT | <https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit> |
+| @xterm/xterm | 6.0.0 | MIT | <https://github.com/xtermjs/xterm.js> |
+| argparse | 3.0.4 | PSF-2.0 | <https://github.com/nodeca/argparse> |
+| codemirror | 6.0.2 | MIT | <https://github.com/codemirror/basic-setup> |
+| crelt | 1.0.7 | MIT | <https://code.haverbeke.berlin/marijn/crelt> |
+| csstype | 3.2.4 | MIT | <https://github.com/frenic/csstype> |
+| entities | 8.1.0 | BSD-2-Clause | <https://github.com/fb55/entities> |
+| highlight.js | 11.12.0 | BSD-3-Clause | <https://github.com/highlightjs/highlight.js> |
+| linkify-it | 6.1.0 | MIT | <https://github.com/markdown-it/linkify-it> |
+| markdown-it | 15.0.3 | MIT | <https://github.com/markdown-it/markdown-it> |
+| mdurl | 2.1.0 | MIT | <https://github.com/markdown-it/mdurl> |
+| memoize-one | 5.2.1 | MIT | <https://github.com/alexreardon/memoize-one> |
+| punycode.js | 2.3.1 | MIT | <https://github.com/mathiasbynens/punycode.js> |
+| react | 19.3.1 | MIT | <https://github.com/react/react> |
+| react-arborist | 5.3.0 | MIT | <https://github.com/jameskerr/react-arborist> |
+| react-dom | 19.3.1 | MIT | <https://github.com/react/react> |
+| react-window | 1.8.11 | MIT | <https://github.com/bvaughn/react-window> |
+| redux | 5.0.1 | MIT | <https://github.com/reduxjs/redux> |
+| scheduler | 0.28.0 | MIT | <https://github.com/react/react> |
+| style-mod | 4.1.5 | MIT | <https://code.haverbeke.berlin/marijn/style-mod> |
+| tslib | 2.9.1 | 0BSD | <https://github.com/Microsoft/tslib> |
+| uc.micro | 3.0.0 | MIT | <https://github.com/markdown-it/uc.micro> |
+| w3c-keyname | 2.2.8 | MIT | <https://github.com/marijnh/w3c-keyname> |
 
 ## Rust crates (the app binary, macOS arm64)
 

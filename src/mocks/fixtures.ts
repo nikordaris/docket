@@ -56,7 +56,7 @@ const tool = (name: string, purpose: string, path: string, version: string, inst
 
 /** Every tool found and working, as on a set-up Mac. */
 export const readyTools = (): ToolCheck[] => [
-  tool("herdr", "Runs the Claude sessions, so they outlive the app", "/opt/homebrew/Cellar/herdr/0.9.5/bin/herdr", "herdr 0.9.5", "brew install herdr"),
+  tool("hc", "herdr-core: runs the Claude sessions, so they outlive the app", "/Users/demo/.local/bin/herdr-core", "hc 0.1.23", "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"),
   tool("claude", "Claude Code, started in each session", "/Users/demo/.local/share/claude/versions/2.1.332", "2.1.332 (Claude Code)", "Install Claude Code: https://claude.com/claude-code", { configurable: false }),
   tool("git", "Clones and worktrees for the Git repository plugin", "/usr/bin/git", "git version 2.50.1 (Apple Git-155)", "xcode-select --install"),
   tool("python3", "Runs the bundled plugins and session hooks", "/usr/bin/python3", "Python 3.9.6", "xcode-select --install"),
