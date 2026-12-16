@@ -82,9 +82,21 @@ issue they belong to.
 
 ## Skills
 
-Skills in [`.claude/skills/`](.claude/skills/):
-- `/new-issue <idea>`: file a feature as a product brief (intent, outcome, acceptance criteria).
-- `/new-bug <what went wrong>`: file a bug with reproduction steps and a **Fixed when** list.
-- `/work-issue <N>`: implement an issue and open its PR.
-- `/verify`: run the CI checks.
-- `pr-screenshots`: show what a PR looks like.
+Skills in [`.claude/skills/`](.claude/skills/). Each one keeps to one kind of permission, so the
+Docket app can run each step as its own worker:
+
+| Skill | Permissions | Does |
+| --- | --- | --- |
+| `/new-issue <idea>` | GitHub issues | Files a feature as a product brief: intent, outcome, acceptance criteria. |
+| `/new-bug <what went wrong>` | GitHub issues | Files a bug with reproduction steps and a **Fixed when** list. |
+| `/issue-status <N> <status> [comment]` | GitHub issues | Sets an issue's status, and comments for the user. |
+| `/work-issue <N> <brief>` | git only | Builds the brief on a branch, verifies, pushes, and writes a local handoff. |
+| `/open-pr <N>` | GitHub PRs | Opens or updates the PR from the handoff. |
+| `/verify` | local | Runs the CI checks. |
+| `pr-screenshots` | git, GitHub PRs | Shows what a PR looks like. |
+
+Working an issue by hand:
+1. `/issue-status N "In progress"`
+2. `/work-issue N <brief>`
+3. `/open-pr N`
+4. `/issue-status N "In review" "<what to do>"`
