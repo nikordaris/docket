@@ -46,6 +46,8 @@ describe("mock backend", () => {
       ptyWrite: () => api.ptyWrite(1, "x"),
       ptyResize: () => api.ptyResize(1, 80, 24),
       ptyKill: () => api.ptyKill(1),
+      observeStart: () => api.observeStart({ kind: "chat", slug, mode: "plan" }, 80, 24, () => {}),
+      observeStop: () => api.observeStop(1),
       listPlugins: () => api.listPlugins("source"),
       pluginFiles: () => api.pluginFiles("source", "linear"),
       enablePlugin: () => api.enablePlugin("source", "linear"),

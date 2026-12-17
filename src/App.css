@@ -191,6 +191,8 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .shell[hidden] { display: none; }
 .shell { grid-area: shell; min-height: 0; background: var(--term); border-top: 1px solid var(--line); }
 .term { width: 100%; height: 100%; min-height: 0; flex: 1; padding: 4px; }
+/* A watched session draws at its own grid, which can be bigger than the panel. */
+.term.watch { overflow: auto; }
 
 /* Source and workspace pages in the main area. */
 button.link.row-name { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: inherit; }
@@ -268,7 +270,7 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .explorer-note { margin: 4px 8px; font-size: 11px; color: var(--muted); }
 .tree-box { flex: 1; min-height: 0; }
 .chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.end-session { font-size: 12px; }
+.end-session, .watch-toggle { font-size: 12px; }
 .hide-chat { font-size: 16px; line-height: 1; }
 tr.reviewing td { background: var(--sel); }
 

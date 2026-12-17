@@ -138,6 +138,20 @@ export const ItemSession: Story = {
   },
 };
 
+/** The same build session, watched read-only: Watch swaps typing for herdr-core's observer, which
+ * never types into or resizes the session. Type switches back. (#51) */
+export const ItemSessionWatch: Story = {
+  parameters: ItemSession.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: "Watch" }));
+    await c.findByRole("button", { name: "Type" });
+    await waitFor(() => expect(canvasElement.querySelector(".term.watch")).not.toBeNull());
+    await transcriptsDone();
+  },
+};
+
 /** An item not planned yet, with the Claude panel open: on the item step it shows the docket's session. */
 export const ItemNoSession: Story = {
   parameters: demo({

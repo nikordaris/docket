@@ -74,7 +74,7 @@ impl HcRuntime {
         c
     }
 
-    fn socket(&self) -> PathBuf {
+    pub(super) fn socket(&self) -> PathBuf {
         self.socket.clone().unwrap_or_else(|| {
             let home = dirs::home_dir().unwrap_or_else(|| "/".into());
             socket_path(self.session.as_deref(), |k| std::env::var(k).ok(), &home)
@@ -83,6 +83,15 @@ impl HcRuntime {
 
     fn connect(&self) -> Result<HcClient, HcError> {
         HcClient::connect(&self.socket(), || {
+            let mut c = self.hc();
+            c.arg("connect");
+            c
+        })
+    }
+
+    /// A framed connection of its own, for watching a terminal (see [`super::observe`]).
+    pub fn connect_framed(&self) -> Result<super::observe::Framed, HcError> {
+        HcClient::connect_framed(&self.socket(), || {
             let mut c = self.hc();
             c.arg("connect");
             c

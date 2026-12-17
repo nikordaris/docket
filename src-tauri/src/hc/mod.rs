@@ -32,6 +32,9 @@
 //! Event notifications that arrive while waiting for a reply are dropped: subscribe on a
 //! connection of its own ([`HcClient::subscribe`] takes the client, so nothing else can call on
 //! it; see [`events`]).
+//!
+//! [`HcClient`] speaks plain mode only. Watching a terminal needs framed mode, on a connection of
+//! its own: see [`observe`].
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -43,6 +46,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub mod events;
+pub mod observe;
 pub mod runtime;
 pub use runtime::HcRuntime;
 
@@ -137,6 +141,8 @@ pub struct HcClient {
     reader: Box<dyn BufRead + Send>,
     writer: Box<dyn Write + Send>,
     child: Option<Child>,
+    /// The socket, when connected through one, so a framed stream can be shut from outside.
+    sock: Option<UnixStream>,
     next_id: u64,
     /// Core's answer to `hello`: its version, generation, methods and features.
     pub hello: types::HelloResult,
@@ -145,28 +151,54 @@ pub struct HcClient {
 impl HcClient {
     /// Core's socket if it answers, else `hc connect` started with `hc_cmd`.
     pub fn connect(socket: &Path, hc_cmd: impl FnOnce() -> Command) -> Result<Self> {
-        match Self::socket(socket) {
-            Err(HcError::Io(_)) => Self::stdio(hc_cmd()),
+        Self::connect_mode(socket, hc_cmd, false)
+    }
+
+    /// Like [`connect`](Self::connect), but `framed` asks core to switch to framed mode after
+    /// `hello` (see [`observe`]).
+    fn connect_mode(socket: &Path, hc_cmd: impl FnOnce() -> Command, framed: bool) -> Result<Self> {
+        match Self::open_socket(socket, framed) {
+            Err(HcError::Io(_)) => Self::open_stdio(hc_cmd(), framed),
             other => other,
         }
     }
 
     pub fn socket(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(120)))?;
-        let reader = BufReader::new(stream.try_clone()?);
-        Self::handshake(Box::new(reader), Box::new(stream), None)
+        Self::open_socket(path, false)
     }
 
     /// Speaks to `cmd` (`hc connect`, or `ssh box hc connect`) over its stdin and stdout.
-    pub fn stdio(mut cmd: Command) -> Result<Self> {
+    pub fn stdio(cmd: Command) -> Result<Self> {
+        Self::open_stdio(cmd, false)
+    }
+
+    fn open_socket(path: &Path, framed: bool) -> Result<Self> {
+        let stream = UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+        let reader = BufReader::new(stream.try_clone()?);
+        let sock = stream.try_clone()?;
+        let mut c = Self::handshake(Box::new(reader), Box::new(stream), None, framed)?;
+        if framed {
+            // A watched terminal can stay quiet for hours; only a closed socket ends the stream.
+            sock.set_read_timeout(None)?;
+        }
+        c.sock = Some(sock);
+        Ok(c)
+    }
+
+    fn open_stdio(mut cmd: Command, framed: bool) -> Result<Self> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let reader = BufReader::new(child.stdout.take().expect("piped stdout"));
         let writer = child.stdin.take().expect("piped stdin");
-        Self::handshake(Box::new(reader), Box::new(writer), Some(child))
+        Self::handshake(Box::new(reader), Box::new(writer), Some(child), framed)
     }
 
-    fn handshake(reader: Box<dyn BufRead + Send>, writer: Box<dyn Write + Send>, child: Option<Child>) -> Result<Self> {
+    fn handshake(
+        reader: Box<dyn BufRead + Send>,
+        writer: Box<dyn Write + Send>,
+        child: Option<Child>,
+        framed: bool,
+    ) -> Result<Self> {
         let placeholder = types::HelloResult {
             core: types::CoreInfo { id: String::new(), name: String::new() },
             features: vec![],
@@ -178,9 +210,16 @@ impl HcClient {
             methods: vec![],
             version: String::new(),
         };
-        let mut c = HcClient { reader, writer, child, next_id: 0, hello: placeholder };
-        c.hello = c.call("hello", &json!({ "generation": HC_GENERATION }))?;
+        let mut c = HcClient { reader, writer, child, sock: None, next_id: 0, hello: placeholder };
+        let mut p = json!({ "generation": HC_GENERATION });
+        if framed {
+            p["framed"] = json!(true);
+        }
+        c.hello = c.call("hello", &p)?;
         check_hello(&c.hello)?;
+        if framed && !c.hello.framed {
+            return Err(HcError::Unsupported(format!("hc {} didn't switch to framed mode", c.hello.version)));
+        }
         Ok(c)
     }
 

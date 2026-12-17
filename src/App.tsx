@@ -136,6 +136,8 @@ export default function App() {
   /** The item's planning and build sessions in the chat panel. */
   const [chats, setChats] = useState<Record<Mode, Chat>>(NO_CHATS);
   const setChat = (mode: Mode, c: Chat) => setChats((all) => ({ ...all, [mode]: c }));
+  /** Sessions shown read-only (Watch) instead of typed into. */
+  const [watching, setWatching] = useState<Record<Mode, boolean>>({ plan: false, build: false });
   /** Panes shown for this item so far: they stay mounted (hidden) so switching steps keeps them. */
   const [mounted, setMounted] = useState<Set<Step>>(new Set());
   /** Every docket; null until the first load. */
@@ -404,7 +406,12 @@ export default function App() {
     const name = SESSION_NAME[mode];
     const alive = agentStates.some((a) => a.slug === it.slug && a.mode === mode);
     return c.state === "live" ? (
-      <Term key={`chat-${it.slug}-${mode}-${c.n}`} spec={{ kind: "chat", slug: it.slug, mode }} onExit={() => setChat(mode, { state: "ended" })} />
+      <Term
+        key={`chat-${it.slug}-${mode}-${c.n}`}
+        spec={{ kind: "chat", slug: it.slug, mode }}
+        watch={watching[mode]}
+        onExit={() => setChat(mode, { state: "ended" })}
+      />
     ) : (
       <div className="chat-empty">
         {c.state === "opening" && <p>Starting the {name} session…</p>}
@@ -450,6 +457,16 @@ export default function App() {
         stepMode ? `${stepMode === "plan" ? "Planning" : "Build"} · ${item.title}` : item.docket ? `Docket · ${item.docket.name}` : "Claude",
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
+          {stepMode && chats[stepMode].state === "live" && (
+            <button
+              className="link watch-toggle"
+              aria-pressed={watching[stepMode]}
+              onClick={() => setWatching((w) => ({ ...w, [stepMode]: !w[stepMode] }))}
+              title={watching[stepMode] ? "Type into the session again" : "Watch the session read-only: no typing, no resizing it"}
+            >
+              {watching[stepMode] ? "Type" : "Watch"}
+            </button>
+          )}
           {stepMode && (anyLive || item.session || !!item.docket?.dirs.length) && !MODES.some((m) => chats[m].state === "opening") && (
             <button className="end-session" onClick={endSession} title="End the item's planning and build sessions and delete its working folders">
               End session

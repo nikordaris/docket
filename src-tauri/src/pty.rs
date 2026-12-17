@@ -1,4 +1,5 @@
-//! Pseudo-terminals for the chat (`hc attach`) and shell panels.
+//! Pseudo-terminals for the chat (`hc attach`) and shell panels. Watching a session read-only
+//! doesn't use one: see `hc::observe`.
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::HashMap;
 use std::io::{Read, Write};
