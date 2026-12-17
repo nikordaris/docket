@@ -8,7 +8,7 @@ export function reached(stage: Stage): Step[] {
   return stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : STEPS;
 }
 
-/** The doc a step shows (the item step shows the source's `doc.md`, which isn't a flow doc). */
+/** The doc a step shows (the item step shows the source's `item.md`, which isn't a flow doc). */
 export function docOf(step: Step): FlowDoc | null {
   return step === "plan" ? PLAN_DOC : step === "artifact" ? ARTIFACT_DOC : null;
 }

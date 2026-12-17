@@ -21,8 +21,8 @@
 //! The app listens on `~/.docket/run/mcp.sock`. Each session starts with `--mcp-config` pointing at
 //! a config Docket writes (`sessions/dockets/<name>.mcp.json`, `items/<slug>/mcp.json`) that runs
 //! the shim. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
-//! `sources.json` and `docket.json` read-only, so changes go through the tools. Prose (`doc.md`,
-//! notes) is still edited as files.
+//! `sources.json` and `docket.json` read-only, so changes go through the tools. Prose (notes,
+//! `plan.md`, `artifact.md`) is still edited as files.
 //!
 //! # Tools by caller
 //!
@@ -113,7 +113,7 @@ impl Caller {
             }
             Caller::Item(_) | Caller::ItemAs(..) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Edit doc.md, notes, plan.md and artifact.md as files. Answer the user's comment threads on plan.md \
+                 Edit notes, plan.md and artifact.md as files; item.md is the source's copy. Answer the user's comment threads on plan.md \
                  and artifact.md with reply_comment, and ask with add_comment; comments.json is Docket's."
             }
         }

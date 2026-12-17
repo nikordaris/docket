@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(view(&store, SLUG).docs[PLAN].seen, "v1\n");
         mark_seen(&store, SLUG, PLAN).unwrap();
         assert_eq!(view(&store, SLUG).docs[PLAN].seen, "v2\n");
-        assert!(mark_seen(&store, SLUG, "doc.md").is_err());
+        assert!(mark_seen(&store, SLUG, "item.md").is_err());
     }
 
     #[test]

@@ -329,7 +329,7 @@ mod tests {
 
         std::fs::write(
             store.item_dir("s-abc").join("selection.json"),
-            r#"{"doc":"doc.md","heading":"src/a.rs","text":"+let x = retry();"}"#,
+            r#"{"doc":"item.md","heading":"src/a.rs","text":"+let x = retry();"}"#,
         )
         .unwrap();
         let first = run_hook(&cmd);
@@ -467,7 +467,7 @@ mod tests {
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
         assert!(out.contains("Fix retry loop"));
         assert!(out.contains("jira=X-1"));
-        assert!(out.contains("doc.md"));
+        assert!(out.contains("item.md"));
         assert!(out.contains("notes"));
         assert!(out.contains("closed at the source"), "{out}");
 

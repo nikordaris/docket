@@ -66,7 +66,7 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          `updatedAt`, `tags` from the source, `userTags` (the user's; they win over `tags`), `payload`, `status` \
          (Docket's own: `triage`, `todo`, `in_progress`, `done`, or `declined`, an archive the user can revive \
          from), `sourceState` (`open` or `closed`: what the source says, which never changes `status`), \
-         `session`, `docket`), `doc.md` (its document) and `notes/*.md`.\n\
+         `session`, `docket`), `item.md` (the source's copy of the item) and `notes/*.md`.\n\
          - `items.json`: an index of the docket, newest first, each line with `slug`, `title`, `status`, \
          `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
          rewrites it on every change; read it, don't edit it.\n\

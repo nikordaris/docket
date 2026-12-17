@@ -48,7 +48,7 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 | Command | Stdin | Stdout |
 | --- | --- | --- |
 | `<exec> list` | nothing | `{"items": [Item, ...]}` |
-| `<exec> render` | one Item (JSON) | Markdown, saved as the item's `doc.md` |
+| `<exec> render` | one Item (JSON) | Markdown, saved as the item's `item.md` |
 | `<exec> check` | one Item (JSON) | `{"state": "open"}` or `{"state": "closed"}` |
 
 ## Item

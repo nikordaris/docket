@@ -195,7 +195,7 @@ export function Viewer(props: {
   );
 }
 
-/** A rendered Markdown document (an item's doc.md or a note). Selecting text saves a highlight. */
+/** A rendered Markdown document (an item's item.md or a note). Selecting text saves a highlight. */
 export function DocView({ doc, onSelect }: { doc: DocTab; onSelect: (s: Selection) => void }) {
   const body = useRef<HTMLDivElement>(null);
   const html = useMemo(() => renderMarkdown(doc.content), [doc.content]);

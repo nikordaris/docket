@@ -34,6 +34,9 @@
 //! - Each global source (`sources/<name>/source.json`) moves into the docket most of its items are
 //!   bound to, or a new `default` docket. Its unbound items go there too, and a docket holding other
 //!   items of that source gets its own copy. The old folders go to `legacy/sources/`.
+//! - The source's copy of an item was `doc.md`; it is now `item.md`, in Docket's item folder and in
+//!   the item's data folder. This runs once (`.internal/item-md` marks it done), so a later
+//!   `doc.md` is never mistaken for the old copy.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -42,6 +45,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub type Tags = BTreeMap<String, String>;
+
+/// The source's rendered copy of an item, in Docket's item folder and the item's data folder.
+pub const SOURCE_COPY: &str = "item.md";
 
 /// The folder under the root for Docket's own files.
 pub const INTERNAL: &str = ".internal";
@@ -205,7 +211,7 @@ pub struct DocketEntry {
     pub updated_at: String,
     #[serde(default)]
     pub session: Option<String>,
-    /// The item's folder in the docket: notes, and a copy of `item.json` and `doc.md`.
+    /// The item's folder in the docket: notes, and a copy of `item.json` and `item.md`.
     pub dir: PathBuf,
     /// Source tags overlaid with the user's.
     #[serde(default)]
@@ -419,7 +425,36 @@ impl Store {
         self.move_workspaces_to_dockets()?;
         fs::create_dir_all(self.dockets_dir())?;
         self.move_global_sources()?;
+        self.rename_source_copies()?;
         self.rebuild_indexes()
+    }
+
+    /// The source's copy of an item was `doc.md`. Rename it to `item.md` in every item folder and
+    /// data folder, once.
+    fn rename_source_copies(&self) -> io::Result<()> {
+        let done = self.internal_dir().join("item-md");
+        if done.exists() {
+            return Ok(());
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut children = |p: PathBuf| {
+            for e in fs::read_dir(p).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                }
+            }
+        };
+        children(self.root.join("items"));
+        for d in fs::read_dir(self.dockets_dir()).into_iter().flatten().flatten() {
+            children(d.path().join("items"));
+        }
+        for dir in dirs {
+            let (from, to) = (dir.join("doc.md"), dir.join(SOURCE_COPY));
+            if from.is_file() && !to.exists() {
+                fs::rename(from, to)?;
+            }
+        }
+        write_atomic(&done, b"")
     }
 
     /// Rewrite every docket's `items.json` from the item records.
@@ -904,6 +939,31 @@ mod tests {
         // Running again is harmless.
         store.init().unwrap();
         assert_eq!(store.enabled_of(PluginKind::Workspace).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_sources_copy_moves_from_doc_md_to_item_md_once() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for d in ["items/s-1", "dockets/w/items/s-1", "items/s-2"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("items/s-1/doc.md"), "# old").unwrap();
+        fs::write(root.join("dockets/w/items/s-1/doc.md"), "# old").unwrap();
+        fs::write(root.join("items/s-2/doc.md"), "# stale").unwrap();
+        fs::write(root.join("items/s-2/item.md"), "# new").unwrap();
+        let store = Store::new(root);
+        store.init().unwrap();
+
+        assert_eq!(fs::read_to_string(root.join("items/s-1/item.md")).unwrap(), "# old");
+        assert_eq!(fs::read_to_string(root.join("dockets/w/items/s-1/item.md")).unwrap(), "# old");
+        assert!(!root.join("items/s-1/doc.md").exists());
+        assert_eq!(fs::read_to_string(root.join("items/s-2/item.md")).unwrap(), "# new", "an existing item.md wins");
+
+        // Once done, a new doc.md is left alone.
+        fs::write(root.join("items/s-1/doc.md"), "# the item doc").unwrap();
+        store.init().unwrap();
+        assert!(root.join("items/s-1/doc.md").exists());
     }
 
     #[test]

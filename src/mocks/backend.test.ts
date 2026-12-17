@@ -27,7 +27,7 @@ describe("mock backend", () => {
       docketRoots: () => api.docketRoots("web-app"),
       setUserTags: () => api.setUserTags(slug, { a: "b" }),
       setStatus: () => api.setStatus(slug, "todo"),
-      saveSelection: () => api.saveSelection(slug, { doc: "doc.md", heading: null, text: "x" }),
+      saveSelection: () => api.saveSelection(slug, { doc: "item.md", heading: null, text: "x" }),
       readSelection: () => api.readSelection(slug),
       clearSelection: () => api.clearSelection(slug),
       openItem: () => api.openItem(slug),
@@ -89,7 +89,7 @@ describe("mock backend", () => {
     remove = installBackend(s);
     const slug = slugOf(s, "Checkout");
     const root = `/Users/demo/.docket/items/${slug}`;
-    expect((await readDir(root)).map((e) => e.name).sort()).toEqual(["doc.md", "review.md"]);
+    expect((await readDir(root)).map((e) => e.name).sort()).toEqual(["item.md", "review.md"]);
     expect((await stat(root)).isDirectory).toBe(true);
     expect(new TextDecoder().decode(await readFile(`${root}/review.md`))).toContain("Review notes");
   });

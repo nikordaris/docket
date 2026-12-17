@@ -19,7 +19,7 @@ dockets/<docket>/
   items.json            Docket's index of the docket's items: slug, title, status, folder, ... (read-only)
   <instance>/           owned by that workspace plugin instance (git: repo/, worktrees/<item slug>/)
   items/<item slug>/    the item's data folder, made on sync; Claude's session starts here
-    item.json, doc.md   a copy of the item, kept up to date by Docket on every sync
+    item.json, item.md  a copy of the item, kept up to date by Docket on every sync
     notes/              write-ups by Claude and you; Docket never overwrites them
 ```
 

@@ -59,7 +59,7 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         // Merge against the record as it is now, not as it was before the render.
         store.update_item(&slug, |now| {
             let rec = merge(store, now.as_ref(), ws, source, &slug, item);
-            write_atomic(&store.item_dir(&slug).join("doc.md"), doc.as_bytes()).ok()?;
+            write_atomic(&store.item_dir(&slug).join(crate::store::SOURCE_COPY), doc.as_bytes()).ok()?;
             Some(rec)
         })?;
         if existing.is_some() {
@@ -359,7 +359,7 @@ esac
         // The docket copy follows the source; notes there are left alone.
         let copy: crate::store::ItemRecord = serde_json::from_slice(&std::fs::read(data.join("item.json")).unwrap()).unwrap();
         assert_eq!(copy.updated_at, "2026-03-01");
-        assert_eq!(std::fs::read_to_string(data.join("doc.md")).unwrap(), std::fs::read_to_string(s.item_dir(&slug).join("doc.md")).unwrap());
+        assert_eq!(std::fs::read_to_string(data.join("item.md")).unwrap(), std::fs::read_to_string(s.item_dir(&slug).join("item.md")).unwrap());
         assert_eq!(std::fs::read_to_string(data.join("notes/mine.md")).unwrap(), "mine");
     }
 
@@ -379,7 +379,7 @@ esac
         assert_eq!((b.name.as_str(), &b.cwd, b.dirs.len()), (WS, &s.docket_item_dir(WS, &slug), 0));
         // It is in the docket's folder already...
         let data = s.docket_item_dir(WS, &slug);
-        assert!(data.join("item.json").is_file() && data.join("doc.md").is_file());
+        assert!(data.join("item.json").is_file() && data.join("item.md").is_file());
         // ...but no plugin prepared anything, and no session was started.
         assert!(!s.docket_dir(WS).join("code/prepare.in").exists());
         assert!(!s.docket_dir(WS).join("code/wt").exists());
