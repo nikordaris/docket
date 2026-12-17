@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { readDir, readFile, stat } from "@tauri-apps/plugin-fs";
+import { Channel } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { installBackend } from "./backend";
 import { defaultState, slugOf } from "./fixtures";
@@ -97,5 +99,24 @@ describe("mock backend", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     await expect(invoke("no_such_command")).rejects.toThrow("unmocked command: no_such_command");
     expect(progress().errors).toEqual(["unmocked command: no_such_command"]);
+  });
+
+  it("keeps IPC working after a story's cleanup, until the next story installs", async () => {
+    // Storybook runs a story's cleanup before it unmounts the story, so the old tree still listens,
+    // unlistens and opens channels after it.
+    const first = defaultState();
+    installBackend(first)();
+    const got: unknown[] = [];
+    const unlisten = await listen("items-changed", (e) => got.push(e.payload));
+    expect(() => new Channel<string>()).not.toThrow();
+    await emit("items-changed", 1);
+    expect(got).toEqual([1]);
+    unlisten();
+    expect((await api.listItems()).length).toBe(first.items.length);
+
+    const second = defaultState();
+    second.items = second.items.slice(0, 1);
+    remove = installBackend(second);
+    expect(await api.listItems()).toHaveLength(1);
   });
 });

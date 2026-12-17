@@ -9,6 +9,8 @@ configure({ asyncUtilTimeout: 5000 });
 
 const item: Record<string, unknown> = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 let dockets = [{ name: "web", plugins: [] }];
+/** When set, listDockets waits for it (to order the load against clicks). */
+let docketsGate: Promise<void> | null = null;
 /** The dockets whose file roots were asked for. */
 const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
 /** The open item's flow (null: none yet), and which of its sessions are running. */
@@ -23,7 +25,7 @@ vi.mock("./lib/api", () => ({
         k === "listItems"
           ? async () => [item]
           : k === "listDockets"
-            ? async () => dockets
+            ? async () => (await docketsGate, dockets)
             : k === "docketRoots"
               ? async (name: string | null) => (rootsAsked.push(name), [])
             : k === "openDocketSession"
@@ -170,10 +172,36 @@ afterEach(() => {
   alive = [];
   item.docket = null;
   termMounts.length = 0;
+  docketsGate = null;
 });
 
 const shell = () => screen.getByText("term:shell").closest("section") as HTMLElement;
 const grid = (c: HTMLElement) => (c.querySelector("main") as HTMLElement).style.gridTemplateAreas;
+
+describe("startup", () => {
+  it("keeps an item opened while the dockets load", async () => {
+    let open!: () => void;
+    docketsGate = new Promise((r) => (open = r));
+    render(<App />);
+    const a = await screen.findByText("Item A");
+    // The dockets arrive, and the item is clicked once they render but before React runs that
+    // render's effects (a MutationObserver callback runs right after the commit).
+    await new Promise<void>((done) => {
+      const seen = new MutationObserver(() => {
+        if (!screen.queryByText("current:web")) return;
+        seen.disconnect();
+        fireEvent.click(a);
+        done();
+      });
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true });
+      open();
+    });
+    await screen.findByText("item tab");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("item tab")).toBeTruthy();
+    expect(screen.queryByText(/docket page/)).toBeNull();
+  });
+});
 
 describe("terminal toggle", () => {
   it("hides the item's shell without closing it, and shows it again", async () => {

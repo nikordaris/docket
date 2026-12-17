@@ -4,8 +4,13 @@
  *
  * `handlers` must cover every `api` method (it's typed against `api`), so adding a command without a
  * mock fails `tsc`. A command nobody mocks (a plugin call, say) throws and is recorded in
- * `window.__shots.errors`, which fails the screenshot run. */
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+ * `window.__shots.errors`, which fails the screenshot run.
+ *
+ * Tauri's IPC mock is installed once and stays for the page's life; each story only swaps the
+ * handler behind it. Don't call `clearMocks` in a story's cleanup: Storybook runs the cleanup before
+ * it unmounts the old story, so the unmounting tree (unlisten, channels, transcript timers) would
+ * hit a deleted `transformCallback` and throw, leaving the preview stuck. */
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, promptFiles, type State } from "./fixtures";
@@ -381,15 +386,28 @@ const plugin: Record<string, (a: Args, s: State) => unknown> = {
 
 let commandTable: Map<string, keyof Api> | null = null;
 
+type Handler = (cmd: string, args: unknown) => unknown;
+/** The handler the installed IPC mock forwards to: the current story's backend. */
+let active: Handler | null = null;
+
+/** Install Tauri's IPC mock once (again if something has cleared it), forwarding to `active`. */
+function ensureMocked() {
+  const internals = (window as { __TAURI_INTERNALS__?: { transformCallback?: unknown } }).__TAURI_INTERNALS__;
+  if (typeof internals?.transformCallback === "function") return;
+  mockIPC((cmd, args) => (active ? active(cmd, args) : null), { shouldMockEvents: true });
+}
+
 /** Which command each `api` method invokes, found by calling each one under a recording mock. */
 function commands(): Map<string, keyof Api> {
   if (commandTable) return commandTable;
   const table = new Map<string, keyof Api>();
   let current: keyof Api | null = null;
-  mockIPC((cmd) => {
+  ensureMocked();
+  const previous = active;
+  active = (cmd) => {
     if (current && !cmd.startsWith("plugin:")) table.set(cmd, current);
     return null;
-  });
+  };
   for (const k of Object.keys(api) as (keyof Api)[]) {
     current = k;
     // Arguments don't matter: only the command name is recorded.
@@ -397,7 +415,7 @@ function commands(): Map<string, keyof Api> {
     void (api[k] as (...a: any[]) => Promise<unknown>)("", "", "", {}, () => {}).catch(() => {});
   }
   current = null;
-  clearMocks();
+  active = previous;
   commandTable = table;
   return table;
 }
@@ -406,28 +424,26 @@ export interface BackendOptions {
   transcripts?: Transcripts;
 }
 
-/** Mock Tauri's IPC with `state`. Returns a function that removes the mock. */
+/** Answer Tauri's IPC from `state`. Returns a cleanup that stops the fake ptys; the handler stays
+ * until the next `installBackend`, so the old story can still unmount cleanly. */
 export function installBackend(state: State = defaultState(), opts: BackendOptions = {}): () => void {
   const table = commands();
   const ctx: Ctx = { transcripts: opts.transcripts ?? {}, ptys: new Set(), nextPty: { n: 0 } };
   const errors = progress().errors;
   progress().expected = Object.keys(ctx.transcripts);
-  mockIPC(
-    (cmd, args) => {
-      const a = (args ?? {}) as Args;
-      const key = table.get(cmd);
-      if (key) return (handlers[key] as (a: Args, s: State, c: Ctx) => unknown)(a, state, ctx);
-      const p = plugin[cmd];
-      if (p) return p(a, state);
-      const msg = `unmocked command: ${cmd}`;
-      errors.push(msg);
-      console.error(`[mock backend] ${msg}`, args);
-      throw new Error(msg);
-    },
-    { shouldMockEvents: true },
-  );
+  ensureMocked();
+  active = (cmd, args) => {
+    const a = (args ?? {}) as Args;
+    const key = table.get(cmd);
+    if (key) return (handlers[key] as (a: Args, s: State, c: Ctx) => unknown)(a, state, ctx);
+    const p = plugin[cmd];
+    if (p) return p(a, state);
+    const msg = `unmocked command: ${cmd}`;
+    errors.push(msg);
+    console.error(`[mock backend] ${msg}`, args);
+    throw new Error(msg);
+  };
   return () => {
     ctx.ptys.clear();
-    clearMocks();
   };
 }

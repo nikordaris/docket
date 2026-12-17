@@ -253,9 +253,15 @@ export default function App() {
     setPage(p);
   };
   // A docket context that resolved to another docket (none picked, or a deleted one) stands for
-  // the one shown, so its tabs and history line up.
+  // the one shown, so its tabs and history line up. Replace only that stale entry: a click can
+  // land between this render and its effect (the dockets arriving as an item is opened), and its
+  // entry must stay.
   useEffect(() => {
-    if (!inItem && nav.ctx !== ctxKey) go({ ctx: ctxKey, tab: activeBy[ctxKey] ?? "overview" }, true);
+    if (inItem || nav.ctx === ctxKey) return;
+    const n = { ctx: ctxKey, tab: activeBy[ctxKey] ?? "overview" };
+    const stale = nav.ctx;
+    enter(n);
+    setHist((h) => (currentNav(h).ctx === stale ? histReplace(h, n) : h));
   });
   // ⌘[ and ⌘] (Ctrl on other systems) step back and forward.
   const keys = { goBack, goForward };
