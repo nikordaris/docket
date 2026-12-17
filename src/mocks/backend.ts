@@ -13,7 +13,7 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, findItem, itemDir, promptFiles, type State } from "./fixtures";
+import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
 import { threadOpen, type AgentState, type Flow, type Mode, type Thread } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
@@ -275,7 +275,7 @@ export const handlers = {
   listDockets: (_a, s) => structuredClone(s.dockets),
   createDocket: ({ name }, s) => {
     s.dockets.push({ name, plugins: [] });
-    Object.assign(s.files, promptFiles(name));
+    Object.assign(s.files, agentFiles(name));
     changed("dockets-changed");
   },
   deleteDocket: ({ name }, s) => {

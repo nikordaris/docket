@@ -8,13 +8,14 @@ Docket gets the human out of the chat and into the workflow: people align with a
 
 ## Core model
 
-Each docket list has one orchestrator AI, and the human talks to that orchestrator about the list and every item on it. Each item has its own coordinator AI, which plans and directs the item's work. An item is an entry in the docket list. Inside an item, the plan's criteria are handed to worker tasks: each worker task is run by one worker and is responsible for one or more of the item's criteria.
+Each docket list has one orchestrator AI, and the human talks to that orchestrator about the list and every item on it. Each item has its own coordinator AI, which plans and directs the item's work, and one worker, which does it. An item is an entry in the docket list. Inside an item, the plan's criteria are handed to worker tasks: the worker runs each worker task with one of the docket's agents, and each task is responsible for one or more of the item's criteria.
 
 - **Docket list as shell.** A queue filled by source plugins. Every item carries an attention status.
 - **Orchestrator per docket.** The front-line AI and the one place to chat. It routes the human's messages to the right item's coordinator or worker, and it does no item work itself. Through the Docket MCP server it knows which item is selected in the app, so it has that context when acting for the human. It also drives the app: app settings, creating a docket, creating a plugin. Each docket list has its own orchestrator session, so switching lists switches orchestrators and their contexts stay separate. Every orchestrator can reach the app-wide settings and actions.
-- **Coordinator per item.** Plans and directs the item's work. It turns the brief into a worker plan, starts workers, fetches from and sends commands to their sessions, and draws dependency chains and summaries of what each worker is doing. It is stateless: it can be restarted from the item doc plus worker task states.
+- **Coordinator per item.** Plans and directs the item's work. It turns the brief into a worker plan, starts the item's worker, sends it commands, and draws dependency chains and summaries of what each worker task is doing. It has no terminal: it researches and works through the Docket MCP server. It is stateless: it can be restarted from the item doc plus worker task states.
+- **Worker per item.** Does the item's work by starting the docket's agents, one per worker task, within the rules its docket sets for which agents it may start.
 - **Attention status** is derived from the doc and worker events, not set by hand: running, needs you, blocked externally, ready to verify, done.
-- **One flow for every item.** Every item starts with a brief. Execution produces a plan with criteria and concludes with evidence for each one. A criterion can be software behavior or a question answered with gathered evidence. Items differ only in what the agent can do, which the worker types and their permissions define.
+- **One flow for every item.** Every item starts with a brief. Execution produces a plan with criteria and concludes with evidence for each one. A criterion can be software behavior or a question answered with gathered evidence. Items differ only in what the agents can do, which each agent's permissions define.
 - **Items nest and wait.** An item can spawn child items, and can pause and resume on a schedule or a signal, for example to check a metric after shipping.
 
 ## Docs and the submit flow
@@ -29,21 +30,22 @@ How changes work:
 
 - Changes are bundled. Each side edits a draft and submits it as one change, authored by a human or an AI. Reverting restores an old version as a new change.
 - No prescribed lifecycle stages. Work can be messy, with many iterations and returns to earlier ideas; version history covers that.
-- **Submit is approval.** It shows the changes since the last submit and any open threads. Resolved threads count as accepted; submitting with open threads needs confirmation. Approval authorizes the stated next action within the worker type's permissions. Closing an item is proposed as a next action and approved the same way.
+- **Submit is approval.** It shows the changes since the last submit and any open threads. Resolved threads count as accepted; submitting with open threads needs confirmation. Approval authorizes the stated next action within the permissions of the agents it uses. Closing an item is proposed as a next action and approved the same way.
 - Concurrent edits to the item doc are resolved at submit with a three-way merge and a visible notice.
 
-## Workers and permissions
+## Agents and permissions
 
-- **Worker types are declared config:** tools, filesystem scope, network, secrets, and what outputs are allowed (for example, open a PR but not merge). The human picks the type when writing the brief, and the harness enforces it.
-- The coordinator can choose among allowed types and cannot widen one. The same limits apply to the coordinator and the docket orchestrator themselves.
-- Submitting a brief is the authorization moment. By default the coordinator may submit briefs for low-risk worker types; anything touching production or external systems needs human confirmation.
-- Risky actions such as merging or publishing need their own explicit action, even after a doc approval.
+- **Agents are declared config, per docket:** a prompt saying what the agent is for, and what it may do: tools, filesystem scope, network, secrets, and what outputs are allowed (for example, open a PR but not merge). The harness enforces it, and an agent cannot widen its own declaration. Agents are per docket because what an agent may do depends on what the docket's work needs.
+- Docket ships default agents (planning research, building in a sandbox) and the user defines their own as files.
+- **The worker's config says which agents it may start:** on its own, or only after human confirmation. Starting an agent is the authorization moment. By default low-risk agents start on their own; anything touching production or external systems needs human confirmation.
+- The coordinator and the docket orchestrator are held to declared limits too. The coordinator has no terminal; it researches and acts through the Docket MCP server.
+- Risky actions such as merging or publishing need their own explicit action, even after a doc approval, and even for an agent allowed to do them.
 
 ## Worker plan
 
 Submitting an item's brief to its coordinator produces a worker plan, shown as a graph of worker tasks and how they depend on each other.
 
-- Each node is a worker task: it shows the selected worker type, that worker's instructions, and the criteria it is responsible for.
+- Each node is a worker task: it shows the agent that runs it, its instructions, and the criteria it is responsible for.
 - The graph shows how the workers map to the plan the human had in mind, so the human can check that the coordinator understood the brief before any worker starts.
 - The human can edit the plan and resubmit, and approval follows the same submit flow as the item doc.
 - For now the full map is always shown. Once there is confidence in worker orchestration, the detail can be hidden behind a summary.
@@ -102,7 +104,7 @@ Each doc has one home, chosen by who needs it and how long it should live.
 Herdr owns where and how agents run: machines, sessions, terminals and agent state. Docket owns what is being done and why.
 
 - Docket stores a mapping from each worker task to its Herdr session and machine, and subscribes to Herdr's state events (blocked, done) to update attention status.
-- The coordinator spawns workers through Herdr's socket API. Placement is a Docket decision: the Mac mini, a VPS or a sandbox.
+- The worker spawns agents through Herdr's socket API, and Docket checks each start against the docket's rules. Placement is a Docket decision: the Mac mini, a VPS or a sandbox.
 - Docket is built as its own client on herdr-core, not as a layout inside the Herdr desktop app. Herdr plugins add actions, hooks and terminal panes, which do not cover Docket's non-terminal surfaces.
 - Risk: multi-machine connectivity is where Herdr says it will focus, and it may become the paid layer. The core is Apache-2.0 today.
 - Hedge: a thin adapter on the documented API, Docket state kept in its own files, a pinned core version, and a check that the remote features Docket needs live in herdr-core.
@@ -110,7 +112,7 @@ Herdr owns where and how agents run: machines, sessions, terminals and agent sta
 ## Open questions
 
 - [x] In what consistent format does a worker report status and evidence per criterion, so the coordinator can rely on it?
-- [x] Which worker types may the coordinator submit briefs for on its own?
+- [x] Which agents may the worker start on its own? Those its docket's worker config marks as automatic.
 - [x] What can Herdr or Claude expose as a read-only view of a worker session?
 - [x] How does the criteria-to-evidence chain differ from existing spec-driven development tools? Not yet researched.
 - [x] Is there a docket-level chat? Yes: the docket orchestrator, one per docket list. It routes chat and drives the app, and each item's coordinator does the item's planning and worker direction.

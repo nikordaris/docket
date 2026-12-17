@@ -25,7 +25,7 @@ window. Check the log once, or ask the user.
 - **Scope:** the **MVP** milestone is a working product on macOS. Linux, release builds and
   distribution are **v1**. Don't build ahead of the issue you're on.
 - **Design terms:** use the design's words: item, docket, docket orchestrator, item coordinator,
-  worker, worker task, criterion, evidence. Read the matching section of `docs/design.md`
+  worker, worker task, agent, criterion, evidence. Read the matching section of `docs/design.md`
   before changing how they work. If code and the design disagree, ask; don't quietly pick one.
 - **Items are the user's tasks.** An item's status is the user's call. Never change it from
   source events such as a PR merging or an issue closing. One item can have many PRs, often a

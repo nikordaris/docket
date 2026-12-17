@@ -66,7 +66,7 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
 | `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
 | `workspace-plugins/` | The bundled git plugin, and the workspace plugin contract | [`workspace-plugins/README.md`](workspace-plugins/README.md) |
-| `src-tauri/prompts/` | Default Build plan and Implement prompts | [`flow.rs`](src-tauri/src/flow.rs) |
+| `src-tauri/defaults/` | Each docket's default agents and worker config | [`agent.rs`](src-tauri/src/agent.rs), [`worker.rs`](src-tauri/src/worker.rs) |
 | `docs/design.md` | Where the product is heading | |
 
 Some topics:
@@ -74,7 +74,7 @@ Some topics:
 - The item flow (Plan → Artifact) and comments: [`flow.rs`](src-tauri/src/flow.rs) and
   [`delivery.rs`](src-tauri/src/delivery.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
-- The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
+- Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
 ## First run
