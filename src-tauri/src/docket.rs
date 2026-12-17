@@ -3,7 +3,8 @@
 //!
 //! A docket is `dockets/<name>/`. Docket keeps `docket.json` there (its workspace plugin instances),
 //! `sources.json` (the sources that fill it) and each item's data folder, `items/<slug>/` (a copy of
-//! the item kept in step with its source, plus notes), made when the item is synced. Each workspace
+//! the item kept in step with its source, plus notes), made when the item is synced. Its `agents/`
+//! and `worker.md` say what item sessions may do (see `agent.rs` and `worker.rs`). Each workspace
 //! plugin instance added to the docket owns `dockets/<name>/<instance>/`: `add` sets it up once (e.g.
 //! clones a repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
 //! `prepare` only runs when an item is opened, never on sync. The plugin API still calls the docket
@@ -25,7 +26,7 @@ pub const ADD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const PREPARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Folder names in a docket that Docket keeps for itself.
-const RESERVED: &[&str] = &["items"];
+const RESERVED: &[&str] = &["items", crate::agent::AGENTS];
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -119,8 +120,15 @@ pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
     }
     let rec = DocketRecord { name: name.into(), plugins: vec![] };
     store.write_docket(&rec)?;
-    crate::flow::ensure_prompts(store, name)?;
+    ensure_agents(store, name)?;
     Ok(rec)
+}
+
+/// Docket `name`'s default agents (`agents/`) and worker config (`worker.md`), leaving the user's
+/// own files alone.
+pub fn ensure_agents(store: &Store, name: &str) -> std::io::Result<()> {
+    crate::agent::ensure_defaults(store, name)?;
+    crate::worker::ensure_default(store, name)
 }
 
 /// Check the request and record the instance as `creating`. Fast; call [`add`] next.
@@ -818,8 +826,9 @@ esac
         let store = Store::new(t.path());
         crate::sync::tests::fake_source_in(&store, "a", "prs");
         create(&store, "b").unwrap();
-        // A new docket comes with the opening prompts to edit.
-        assert!(store.docket_dir("b").join("prompts/plan.md").exists() && store.docket_dir("b").join("prompts/build.md").exists());
+        // A new docket comes with the default agents and worker config to edit.
+        assert!(store.docket_dir("b").join("agents/plan.md").exists() && store.docket_dir("b").join("agents/build.md").exists());
+        assert!(store.docket_dir("b").join("worker.md").exists());
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
         // Same name in another docket is fine; twice in one is not.
         add_source(&store, "b", "prs", "fake", cfg.clone()).unwrap();

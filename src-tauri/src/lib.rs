@@ -12,6 +12,7 @@
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`app`]: Tauri commands and background work.
 
+pub mod agent;
 pub mod app;
 pub mod delivery;
 pub mod docket_session;
@@ -29,6 +30,7 @@ pub mod store;
 pub mod sync;
 pub mod toolconfig;
 pub mod tools;
+pub mod worker;
 pub mod docket;
 
 use std::sync::mpsc;

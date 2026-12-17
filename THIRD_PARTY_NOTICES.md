@@ -123,7 +123,7 @@ file's source must be made available under MPL-2.0.
 
 ## Rust crates (the app binary, macOS arm64)
 
-303 crates: MIT OR Apache-2.0 (126), MIT (59), Apache-2.0 OR MIT (33), Unicode-3.0 (18), Zlib OR Apache-2.0 OR MIT (11), Apache-2.0 (10), MIT/Apache-2.0 (10), Unlicense OR MIT (7), MPL-2.0 (6), BSD-3-Clause (2), MIT OR Apache-2.0 OR Zlib (2), MIT OR Zlib OR Apache-2.0 (2), Unlicense/MIT (2), Zlib (2), (MIT OR Apache-2.0) AND Unicode-3.0 (1), 0BSD OR MIT OR Apache-2.0 (1), Apache-2.0 / MIT (1), Apache-2.0 AND MIT (1), Apache-2.0/MIT (1), BSD-2-Clause OR Apache-2.0 (1), BSD-2-Clause OR Apache-2.0 OR MIT (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), BSL-1.0 (1), CC0-1.0 (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), MIT-0 (1).
+306 crates: MIT OR Apache-2.0 (126), MIT (61), Apache-2.0 OR MIT (33), Unicode-3.0 (18), Zlib OR Apache-2.0 OR MIT (11), Apache-2.0 (10), MIT/Apache-2.0 (10), Unlicense OR MIT (7), MPL-2.0 (6), BSD-3-Clause (2), MIT OR Apache-2.0 OR Zlib (2), MIT OR Zlib OR Apache-2.0 (2), Unlicense/MIT (2), Zlib (2), (MIT OR Apache-2.0) AND Unicode-3.0 (1), 0BSD OR MIT OR Apache-2.0 (1), Apache-2.0 / MIT (1), Apache-2.0 AND MIT (1), Apache-2.0 OR BSL-1.0 (1), Apache-2.0/MIT (1), BSD-2-Clause OR Apache-2.0 (1), BSD-2-Clause OR Apache-2.0 OR MIT (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), BSL-1.0 (1), CC0-1.0 (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), MIT-0 (1).
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
@@ -322,6 +322,7 @@ file's source must be made available under MPL-2.0.
 | rfd | 0.18.0 | MIT | <https://github.com/PolyMeilex/rfd> |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | <https://github.com/djc/rustc-version-rs> |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT | <https://github.com/rust-lang/rustc-hash> |
+| ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | <https://github.com/dtolnay/ryu> |
 | same-file | 1.0.6 | Unlicense/MIT | <https://github.com/BurntSushi/same-file> |
 | schemars | 0.8.22 | MIT | <https://github.com/GREsau/schemars> |
 | schemars | 0.9.0 | MIT | <https://github.com/GREsau/schemars> |
@@ -340,6 +341,7 @@ file's source must be made available under MPL-2.0.
 | serde_tokenstream | 0.3.0 | Apache-2.0 | <https://github.com/oxidecomputer/serde_tokenstream> |
 | serde_with | 3.25.0 | MIT OR Apache-2.0 | <https://github.com/jonasbb/serde_with/> |
 | serde_with_macros | 3.25.0 | MIT OR Apache-2.0 | <https://github.com/jonasbb/serde_with/> |
+| serde_yaml_ng | 0.10.0 | MIT | <https://github.com/acatton/serde-yaml-ng> |
 | serde-untagged | 0.1.9 | MIT OR Apache-2.0 | <https://github.com/dtolnay/serde-untagged> |
 | serial2 | 0.2.40 | BSD-2-Clause OR Apache-2.0 | <https://github.com/de-vri-es/serial2-rs> |
 | serialize-to-javascript | 0.1.2 | MIT OR Apache-2.0 | <https://github.com/chippers/serialize-to-javascript> |
@@ -403,6 +405,7 @@ file's source must be made available under MPL-2.0.
 | typify-macro | 0.11.0 | Apache-2.0 | <https://github.com/oxidecomputer/typify> |
 | unicode-general-category | 1.1.0 | Apache-2.0 | <https://github.com/yeslogic/unicode-general-category> |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | <https://github.com/dtolnay/unicode-ident> |
+| unsafe-libyaml | 0.2.11 | MIT | <https://github.com/dtolnay/unsafe-libyaml> |
 | url | 2.5.9 | MIT OR Apache-2.0 | <https://github.com/servo/rust-url> |
 | urlpattern | 0.6.0 | MIT | <https://github.com/denoland/rust-urlpattern> |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | <https://github.com/hsivonen/utf_types> |

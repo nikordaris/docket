@@ -13,7 +13,6 @@
 //!
 //! It triages new items and settles ones the source closed with `list_items`, `set_item_status` and
 //! `tag_item`.
-use crate::hooks;
 use crate::mcp;
 use crate::session::Herdr;
 use crate::settings_session::{Fixed, open_fixed, rule_path, sessions_dir};
@@ -70,9 +69,11 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          - `items.json`: an index of the docket, newest first, each line with `slug`, `title`, `status`, \
          `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
          rewrites it on every change; read it, don't edit it.\n\
-         - `prompts/plan.md`, `prompts/build.md`: what Build plan and Implement ask an item's planning and \
-         build sessions to do, in plain words (the sessions already know their item). The user edits them in \
-         the app's file tree; you can't, but can suggest wording.\n\
+         - `agents/<name>.md`: the docket's agents. Each has YAML frontmatter saying what it may do (`tools`, \
+         `filesystem`, `network`, `secrets`, `outputs`) and a prompt saying what it's for. `plan` and `build` are \
+         what Build plan and Implement start for an item. `worker.md`: which agents an item's worker may start \
+         on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app's file \
+         tree; you can't, but can suggest changes.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
          ## Changing the docket\n\n\
          Read the files freely, but make every change with the `docket` MCP tools (`list_items`, `get_item`, \
@@ -111,7 +112,11 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
     // Dockets change through the MCP tools. That covers docket.json, sources.json, workspace plugin
     // folders (clones, worktrees) and item folders, in this docket and every other.
     edit(&mut deny, format!("{}/**", rule_path(&store.dockets_dir())));
-    let mut ask: Vec<String> = hooks::ASK.iter().map(|s| s.to_string()).collect();
+    // Like every session, it's held to declared outputs: it has none, so it can't push, merge or
+    // publish (see `agent.rs`).
+    let outputs = crate::agent::no_outputs();
+    deny.extend(outputs.deny);
+    let mut ask = outputs.ask;
     ask.extend(mcp::ask_rules());
     let v = json!({
         "permissions": {
@@ -204,6 +209,11 @@ mod tests {
         }
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
         assert!(v["permissions"]["ask"].as_array().unwrap().contains(&json!("mcp__docket__delete_source")));
+        // It produces no outputs: no pushing, merging or publishing.
+        for r in ["Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)"] {
+            assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
+        }
+        assert!(v["permissions"]["ask"].as_array().unwrap().contains(&json!("Bash(gh api:*)")));
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read the whole docket: {deny:?}");
         assert!(prompt.contains("docket, `web`") && prompt.contains("sources.json") && prompt.contains("items/<slug>/"));
         assert!(prompt.contains("`tag_item`") && prompt.contains("read-only to you") && prompt.contains("Other dockets are not yours"));

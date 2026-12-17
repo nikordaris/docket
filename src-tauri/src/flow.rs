@@ -15,9 +15,11 @@
 //!
 //! # Sessions
 //!
-//! Build plan starts the item's planning session, which researches (WebSearch runs, WebFetch asks
-//! first) and writes `plan.md`, but changes no code: the worktrees are read-only to it. Implement
-//! locks the plan and starts the build session beside it, with no web access. They are separate
+//! Build plan starts the item's planning session, which runs the docket's `plan` agent: by default
+//! it researches (WebSearch runs, WebFetch asks first) and writes `plan.md`, but changes no code.
+//! Implement locks the plan and starts the build session beside it, running the `build` agent, by
+//! default with no web access. Each session owns its doc whatever its agent says: the planning
+//! session can't edit the Artifact, nor the build session the plan. They are separate
 //! Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation, settings
 //! (`items/<slug>/settings.<mode>.json`) and MCP caller (`item:<slug>:<mode>`), and both last for
 //! the item's life. They share no context, so the plan names the files and includes the snippets
@@ -29,10 +31,11 @@
 //!
 //! # Prompts
 //!
-//! What Build plan and Implement ask is up to the user. Each docket has `prompts/plan.md` and
-//! `prompts/build.md`, which start as the defaults in `src-tauri/prompts/`. They're sent as written
-//! (`<!-- comments -->` aside). The item's details are already in each session's context, so a
-//! prompt just says "the item's document" or "the plan". An empty or deleted file means the default.
+//! What Build plan and Implement ask is up to the user: it's the body of the docket's `plan` and
+//! `build` agents (`agents/plan.md`, `agents/build.md`, see `agent.rs`), whose frontmatter also says
+//! what each session may do. They're sent as written (`<!-- comments -->` aside). The item's details
+//! are already in each session's context, so a prompt just says "the item's document" or "the
+//! plan". An empty body means the default.
 //!
 //! # Comments
 //!
@@ -367,44 +370,20 @@ pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
     Ok(f.stage)
 }
 
-/// The opening prompts' templates, written to each docket's `prompts/` for the user to edit. A
-/// missing or empty file falls back to these.
-pub const PLAN_PROMPT: &str = include_str!("../prompts/plan.md");
-pub const BUILD_PROMPT: &str = include_str!("../prompts/build.md");
-/// `prompts/` in a docket's folder.
-pub const PROMPTS: &str = "prompts";
-
-/// Write the default prompts into docket `ws`'s `prompts/`, leaving any that exist (they're the
-/// user's). Delete one to get the default back.
-pub fn ensure_prompts(store: &Store, ws: &str) -> std::io::Result<()> {
-    let dir = store.docket_dir(ws).join(PROMPTS);
-    std::fs::create_dir_all(&dir)?;
-    for (name, text) in [("plan.md", PLAN_PROMPT), ("build.md", BUILD_PROMPT)] {
-        let p = dir.join(name);
-        if !p.exists() {
-            write_atomic(&p, text.as_bytes())?;
-        }
-    }
-    Ok(())
-}
-
-/// The item's docket's `prompts/<name>`, or the default when it's missing or empty, without comments.
-/// The prompts are plain text: the item's details (title, paths, where to look for existing work) are
-/// in the session's own context (`session_start.py`), and the prompts refer to them in words.
-fn render_prompt(store: &Store, slug: &str, name: &str, default: &str) -> String {
-    let custom = store
-        .read_item(slug)
-        .ok()
-        .flatten()
-        .and_then(|i| i.docket)
-        .and_then(|b| std::fs::read_to_string(store.docket_dir(&b.name).join(PROMPTS).join(name)).ok())
-        .map(|t| strip_comments(&t))
-        .filter(|t| !t.trim().is_empty());
-    custom.unwrap_or_else(|| strip_comments(default)).trim().to_string()
+/// The opening prompt of agent `name` in the item's docket (`agents/<name>.md`, see `agent.rs`),
+/// without comments. The prompts are plain text: the item's details (title, paths, where to look for
+/// existing work) are in the session's own context (`session_start.py`), and the prompts refer to them
+/// in words. A broken agent file sends the default's prompt; opening the session reports the error.
+fn render_prompt(store: &Store, slug: &str, name: &str) -> String {
+    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
+    crate::agent::load(store, docket.as_deref(), name)
+        .or_else(|_| crate::agent::builtin(name).ok_or(()))
+        .map(|a| a.opening_prompt())
+        .unwrap_or_default()
 }
 
 /// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("<!--") {
@@ -418,14 +397,14 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
-/// What Build plan asks the planning session to do: the docket's `prompts/plan.md`.
+/// What Build plan asks the planning session to do: the body of the docket's `agents/plan.md`.
 pub fn plan_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, "plan.md", PLAN_PROMPT)
+    render_prompt(store, slug, crate::agent::PLAN)
 }
 
-/// What Implement asks the build session to do: the docket's `prompts/build.md`.
+/// What Implement asks the build session to do: the body of the docket's `agents/build.md`.
 pub fn build_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, "build.md", BUILD_PROMPT)
+    render_prompt(store, slug, crate::agent::BUILD)
 }
 
 /// Why Implement wants a confirmation first.
@@ -1032,29 +1011,27 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_prompts_come_from_the_dockets_prompt_files() {
+    fn the_opening_prompts_come_from_the_dockets_agents() {
+        use crate::agent;
         let (_t, store) = setup();
-        ensure_prompts(&store, "web").unwrap();
-        let dir = store.docket_dir("web").join(PROMPTS);
-        // A docket gets the defaults to edit; their notes to the editor aren't sent.
-        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
+        agent::ensure_defaults(&store, "web").unwrap();
+        // A docket gets the default agents to edit; their notes to the editor aren't sent.
+        assert_eq!(std::fs::read_to_string(agent::path(&store, "web", "plan")).unwrap(), agent::DEFAULTS[0].1);
         let p = plan_prompt(&store, SLUG);
-        assert!(p.starts_with("The user pressed Build plan.") && !p.contains("<!--"), "{p}");
+        assert!(p.starts_with("The user pressed Build plan.") && !p.contains("<!--") && !p.contains("filesystem"), "{p}");
         assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
 
         // The user's text, sent as written (no templating: braces are just text).
-        std::fs::write(dir.join("plan.md"), "<!-- a note -->\nPlan it {like this}. {{title}}").unwrap();
+        std::fs::write(agent::path(&store, "web", "plan"), "---\nfilesystem: read\n---\n<!-- a note -->\nPlan it {like this}. {{title}}").unwrap();
         assert_eq!(plan_prompt(&store, SLUG), "Plan it {like this}. {{title}}");
 
-        // Starting again keeps the user's files; an emptied or deleted one falls back to the default.
-        ensure_prompts(&store, "web").unwrap();
-        assert!(std::fs::read_to_string(dir.join("plan.md")).unwrap().contains("Plan it"));
-        std::fs::write(dir.join("build.md"), "<!-- just a note -->\n").unwrap();
+        // An emptied body or a deleted file falls back to the default prompt, and so does a broken file.
+        std::fs::write(agent::path(&store, "web", "build"), "---\nfilesystem: write\n---\n<!-- just a note -->\n").unwrap();
         assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
-        std::fs::remove_file(dir.join("plan.md")).unwrap();
+        std::fs::write(agent::path(&store, "web", "build"), "---\nfilesystem: [\n---\nBuild.").unwrap();
+        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
+        std::fs::remove_file(agent::path(&store, "web", "plan")).unwrap();
         assert!(plan_prompt(&store, SLUG).starts_with("The user pressed Build plan."));
-        ensure_prompts(&store, "web").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("plan.md")).unwrap(), PLAN_PROMPT);
     }
 
 }
