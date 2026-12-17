@@ -658,7 +658,7 @@ export default function App() {
                     <ItemTab
                       item={item}
                       flow={flow}
-                      doc={tabs.find((t) => t.name === "doc.md") ?? null}
+                      doc={tabs.find((t) => t.name === "item.md") ?? null}
                       step={steps[item.slug] ?? "item"}
                       onStep={(st) => setSteps((all) => ({ ...all, [item.slug]: st }))}
                       states={agentStates}
@@ -667,8 +667,8 @@ export default function App() {
                     />
                   ),
                 },
-                // The item step shows doc.md; notes keep their own tabs.
-                ...tabs.filter((t) => t.name !== "doc.md").map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
+                // The item step shows item.md; notes keep their own tabs.
+                ...tabs.filter((t) => t.name !== "item.md").map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
               ]}
               defaultTab="item"
               active={nav.tab}

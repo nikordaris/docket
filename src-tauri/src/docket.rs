@@ -393,8 +393,8 @@ pub fn mirror(store: &Store, ws: &str, item: &ItemRecord) -> std::io::Result<Pat
     fs::create_dir_all(dir.join("notes"))?;
     write_atomic(&dir.join("item.json"), &serde_json::to_vec_pretty(item).expect("serializable"))?;
     let src = store.item_dir(&item.slug);
-    if let Ok(doc) = fs::read(src.join("doc.md")) {
-        write_atomic(&dir.join("doc.md"), &doc)?;
+    if let Ok(doc) = fs::read(src.join(crate::store::SOURCE_COPY)) {
+        write_atomic(&dir.join(crate::store::SOURCE_COPY), &doc)?;
     }
     if first {
         for e in fs::read_dir(src.join("notes")).into_iter().flatten().flatten() {
@@ -654,14 +654,14 @@ esac
         ready_docket(&store, "docket");
         let item = sample_item(SLUG);
         store.write_item(&item).unwrap();
-        fs::write(store.item_dir(SLUG).join("doc.md"), "# v1").unwrap();
+        fs::write(store.item_dir(SLUG).join("item.md"), "# v1").unwrap();
         fs::create_dir_all(store.item_dir(SLUG).join("notes")).unwrap();
         fs::write(store.item_dir(SLUG).join("notes/old.md"), "kept").unwrap();
 
         let a = attach(&store, "docket", &item).unwrap();
         let data = store.docket_item_dir("docket", SLUG).canonicalize().unwrap();
         assert_eq!(a.cwd, data);
-        assert_eq!(fs::read_to_string(data.join("doc.md")).unwrap(), "# v1");
+        assert_eq!(fs::read_to_string(data.join("item.md")).unwrap(), "# v1");
         assert_eq!(fs::read_to_string(data.join("notes/old.md")).unwrap(), "kept");
         let rec: ItemRecord = serde_json::from_slice(&fs::read(data.join("item.json")).unwrap()).unwrap();
         assert_eq!(rec.title, "Look at this");
@@ -676,11 +676,11 @@ esac
         assert_eq!(input["itemDir"], data.display().to_string());
 
         // Later mirrors refresh the document but leave notes alone.
-        fs::write(store.item_dir(SLUG).join("doc.md"), "# v2").unwrap();
+        fs::write(store.item_dir(SLUG).join("item.md"), "# v2").unwrap();
         fs::write(data.join("notes/mine.md"), "mine").unwrap();
         fs::write(store.item_dir(SLUG).join("notes/late.md"), "x").unwrap();
         mirror(&store, "docket", &item).unwrap();
-        assert_eq!(fs::read_to_string(data.join("doc.md")).unwrap(), "# v2");
+        assert_eq!(fs::read_to_string(data.join("item.md")).unwrap(), "# v2");
         assert_eq!(fs::read_to_string(data.join("notes/mine.md")).unwrap(), "mine");
         assert!(!data.join("notes/late.md").exists());
     }

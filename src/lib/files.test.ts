@@ -73,8 +73,8 @@ describe("file tabs", () => {
     expect(isDirty(t[0])).toBe(true);
     t = tabsReducer(t, { type: "saved", path: "/a", content: "y" });
     expect(isDirty(t[0])).toBe(false);
-    const ro = { ...tab("/doc.md"), readOnly: true };
-    expect(tabsReducer([ro], { type: "edit", path: "/doc.md", content: "z" })[0].content).toBe("a");
+    const ro = { ...tab("/item.md"), readOnly: true };
+    expect(tabsReducer([ro], { type: "edit", path: "/item.md", content: "z" })[0].content).toBe("a");
   });
 
   it("reloads a clean tab from disk and asks for a dirty one", () => {
@@ -107,7 +107,7 @@ describe("file helpers", () => {
   });
 
   it("keeps Docket's mirrored files read-only", () => {
-    expect(isReadOnly("/w/items/s/doc.md", "/w/items/s")).toBe(true);
+    expect(isReadOnly("/w/items/s/item.md", "/w/items/s")).toBe(true);
     expect(isReadOnly("/w/items/s/item.json", "/w/items/s")).toBe(true);
     expect(isReadOnly("/w/items/s/notes/a.md", "/w/items/s")).toBe(false);
     // A docket's index, from any context (the docket's tree has no data folder to guard).

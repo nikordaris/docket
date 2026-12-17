@@ -143,7 +143,7 @@ export function defaultState(): State {
   live.docket!.dirs = [`${docketDir(web)}/web-app/worktrees/${live.slug}`];
 
   const docs: Record<string, DocTab[]> = {};
-  for (const i of items) docs[i.slug] = [{ name: "doc.md", content: docFor(i) }];
+  for (const i of items) docs[i.slug] = [{ name: "item.md", content: docFor(i) }];
   docs[live.slug].push({
     name: "review.md",
     content: "# Review notes\n\n- Cart is restored from `localStorage` after re-login.\n- Missing: a test for the expired-token path.\n",
