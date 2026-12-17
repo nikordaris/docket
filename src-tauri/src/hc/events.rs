@@ -409,7 +409,7 @@ mod live {
         assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap().is_some(), "subscribed");
 
         let pane = h.create_workspace(Path::new(&dir), "docket-live-events", &[]).unwrap();
-        h.start_agent(name, &pane, &["--model".into(), "haiku".into()]).unwrap();
+        h.start_agent(name, &pane, &["--model".into(), "haiku".into()], &[]).unwrap();
 
         let start = Instant::now();
         let mut seen: Vec<String> = vec![];

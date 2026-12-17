@@ -8,6 +8,11 @@
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
 //! named `dk-<hash>` for items, `dk-docket-<name>` for dockets, and `dk-settings` for Settings.
+//!
+//! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
+//! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
+//! `docket.title` and `docket.task` ([`item_labels`]). These are set when the agent starts and
+//! again each time the item is opened, so a renamed item shows its new title on the next open.
 use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
@@ -54,7 +59,10 @@ pub trait Herdr: Send + Sync {
     /// to start it with.
     fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String>;
     /// Start Claude with `args` as the agent `name`, where `pane` (from `create_workspace`) says.
-    fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String>;
+    /// `labels` are what Herdr clients show for it (see [`item_labels`]).
+    fn start_agent(&self, name: &str, pane: &str, args: &[String], labels: &[(String, String)]) -> Result<(), String>;
+    /// Set labels on a running agent, replacing those with the same keys.
+    fn label_agent(&self, name: &str, labels: &[(String, String)]) -> Result<(), String>;
     /// Each registered agent's state: `idle`, `working`, `blocked` (on a dialog), `done` or
     /// `unknown`.
     fn agent_statuses(&self) -> Result<Vec<(String, String)>, String>;
@@ -86,6 +94,15 @@ pub fn mode_agent(slug: &str, mode: Mode) -> String {
 /// The Herdr workspace label for one of the item's sessions.
 pub fn mode_label(slug: &str, mode: Mode) -> String {
     format!("{slug}-{}", mode.as_str())
+}
+
+/// What Herdr clients (the desktop app, TUI and phone companion) show for one of the item's
+/// sessions, since the `dk-…` name says nothing: the item's slug and title, and the worker task,
+/// which today is the session (`plan` or `build`).
+pub fn item_labels(slug: &str, title: &str, mode: Mode) -> Vec<(String, String)> {
+    [("docket.item", slug), ("docket.title", title), ("docket.task", mode.as_str())]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec()
 }
 
 /// Every agent name an item can have: both sessions, and the single one from before.
@@ -204,7 +221,11 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
     hooks::write_context(store, slug, binding.as_ref(), &prepared)?;
 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
-    if !herdr.agent_alive(&name) {
+    let labels = item_labels(slug, &item.title, mode);
+    if herdr.agent_alive(&name) {
+        // The title may have changed since it started. The session works either way.
+        let _ = herdr.label_agent(&name, &labels);
+    } else {
         // The settings require the sandbox, so Claude would refuse to start without it. Say why here.
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
@@ -230,7 +251,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
             "--remote-control".into(),
             format!("{} · {}", item.title, mode.as_str()),
         ];
-        herdr.start_agent(&name, &pane, &args).map_err(OpenError::Herdr)?;
+        herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
     // revives it). Ending the session later leaves the status alone.
@@ -262,6 +283,8 @@ pub(crate) mod tests {
         /// Each started agent's workspace label, and the label of the workspace made last.
         pub(crate) labels: Mutex<std::collections::HashMap<String, String>>,
         pub(crate) last_label: Mutex<String>,
+        /// Each agent's labels, from `start_agent` and `label_agent`.
+        pub(crate) agent_labels: Mutex<std::collections::HashMap<String, Vec<(String, String)>>>,
         /// Agents' states other than `idle` (live agents default to idle).
         pub(crate) statuses: Mutex<std::collections::HashMap<String, String>>,
     }
@@ -299,10 +322,16 @@ pub(crate) mod tests {
             *self.last_label.lock().unwrap() = label.to_string();
             Ok("w1:p1".into())
         }
-        fn start_agent(&self, name: &str, pane: &str, args: &[String]) -> Result<(), String> {
+        fn start_agent(&self, name: &str, pane: &str, args: &[String], labels: &[(String, String)]) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("start {name} {pane} {}", args.join(" ")));
+            self.agent_labels.lock().unwrap().insert(name.into(), labels.to_vec());
             self.labels.lock().unwrap().insert(name.into(), self.last_label.lock().unwrap().clone());
             self.agents.lock().unwrap().push(name.into());
+            Ok(())
+        }
+        fn label_agent(&self, name: &str, labels: &[(String, String)]) -> Result<(), String> {
+            self.calls.lock().unwrap().push(format!("label {name}"));
+            self.agent_labels.lock().unwrap().insert(name.into(), labels.to_vec());
             Ok(())
         }
         fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
@@ -354,6 +383,29 @@ pub(crate) mod tests {
         let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("no {p}: {calls:?}"));
         assert!(at(&format!("close-agent {name}")) < at("start "), "{calls:?}");
         assert!(herdr.agent_alive(&name));
+    }
+
+    #[test]
+    fn the_terminal_carries_the_item_title_and_worker_task() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        let s = open_item(&store, &Tools::current(), &herdr, slug, Mode::Build).unwrap();
+        let want = |title: &str| {
+            [("docket.item", slug), ("docket.title", title), ("docket.task", "build")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .to_vec()
+        };
+        assert_eq!(herdr.agent_labels.lock().unwrap()[&s.agent], want("Look at this"));
+
+        // Reopening the running session relabels it with the item's current title.
+        store.update_item(slug, |r| r.map(|mut r| (r.title = "Renamed".into(), r).1)).unwrap();
+        open_item(&store, &Tools::current(), &herdr, slug, Mode::Build).unwrap();
+        assert_eq!(herdr.agent_labels.lock().unwrap()[&s.agent], want("Renamed"));
+        assert_eq!(herdr.calls.lock().unwrap().iter().filter(|c| c.starts_with("start ")).count(), 1);
     }
 
     #[test]
@@ -458,9 +510,9 @@ pub(crate) mod tests {
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
         assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:manual-0123456789ab:plan");
 
-        // Second open finds the live agent and starts nothing.
+        // Second open finds the live agent and starts nothing; it only refreshes the labels.
         open_item(&store, &Tools::current(), &herdr, "manual-0123456789ab", Mode::Plan).unwrap();
-        assert_eq!(herdr.calls.lock().unwrap().len(), 3);
+        assert_eq!(herdr.calls.lock().unwrap()[3..], [format!("label {}", s.agent)]);
     }
 
     /// Put the item in docket `ws`, as sync does: bound, nothing prepared.
