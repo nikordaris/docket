@@ -4,6 +4,17 @@ import { installBackend } from "../src/mocks/backend";
 import { NOW, defaultState, type State } from "../src/mocks/fixtures";
 import { allPlayed, type Transcripts } from "../src/mocks/term";
 
+// A story chunk that fails to load is usually a page cached from before a publish (Pages caches it
+// for 10 minutes): reload once to fetch the current one. The flag stops a truly missing chunk from
+// reloading forever.
+window.addEventListener("vite:preloadError", (e) => {
+  if (sessionStorage.getItem("docket.reloadedForChunk")) return;
+  sessionStorage.setItem("docket.reloadedForChunk", "1");
+  e.preventDefault();
+  location.reload();
+});
+setTimeout(() => sessionStorage.removeItem("docket.reloadedForChunk"), 10_000);
+
 // Relative times ("2h ago") are measured from a fixed moment, so screenshots don't change by the hour.
 Date.now = () => NOW;
 
