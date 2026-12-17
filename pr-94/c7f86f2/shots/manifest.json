@@ -1,0 +1,42 @@
+{
+  "changed": [
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "light",
+      "key": "screens-app--item-session--light",
+      "diffPixels": 127
+    },
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "dark",
+      "key": "screens-app--item-session--dark",
+      "diffPixels": 126
+    },
+    {
+      "id": "screens-app--item-session-watch",
+      "title": "Screens/App / Item Session Watch",
+      "theme": "light",
+      "key": "screens-app--item-session-watch--light",
+      "diffPixels": 127
+    },
+    {
+      "id": "screens-app--item-session-watch",
+      "title": "Screens/App / Item Session Watch",
+      "theme": "dark",
+      "key": "screens-app--item-session-watch--dark",
+      "diffPixels": 126
+    }
+  ],
+  "added": [],
+  "removed": [],
+  "errors": [],
+  "diffs": {
+    "screens-app--item-session--light": 127,
+    "screens-app--item-session--dark": 126,
+    "screens-app--item-session-watch--light": 127,
+    "screens-app--item-session-watch--dark": 126
+  },
+  "total": 78
+}

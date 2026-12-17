@@ -1,0 +1,90 @@
+{
+  "changed": [
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "light",
+      "key": "screens-app--setup-needed--light",
+      "diffPixels": 616
+    },
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "dark",
+      "key": "screens-app--setup-needed--dark",
+      "diffPixels": 594
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "light",
+      "key": "screens-app--settings--light",
+      "diffPixels": 11863
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "dark",
+      "key": "screens-app--settings--dark",
+      "diffPixels": 11581
+    },
+    {
+      "id": "components-pages--settings",
+      "title": "Components/Pages / Settings",
+      "theme": "light",
+      "key": "components-pages--settings--light",
+      "diffPixels": 42579
+    },
+    {
+      "id": "components-pages--settings",
+      "title": "Components/Pages / Settings",
+      "theme": "dark",
+      "key": "components-pages--settings--dark",
+      "diffPixels": 32739
+    },
+    {
+      "id": "components-pages--settings-tool-problems",
+      "title": "Components/Pages / Settings Tool Problems",
+      "theme": "light",
+      "key": "components-pages--settings-tool-problems--light",
+      "diffPixels": 36013
+    },
+    {
+      "id": "components-pages--settings-tool-problems",
+      "title": "Components/Pages / Settings Tool Problems",
+      "theme": "dark",
+      "key": "components-pages--settings-tool-problems--dark",
+      "diffPixels": 30885
+    },
+    {
+      "id": "components-pages--settings-tools-checking",
+      "title": "Components/Pages / Settings Tools Checking",
+      "theme": "light",
+      "key": "components-pages--settings-tools-checking--light",
+      "diffPixels": 43983
+    },
+    {
+      "id": "components-pages--settings-tools-checking",
+      "title": "Components/Pages / Settings Tools Checking",
+      "theme": "dark",
+      "key": "components-pages--settings-tools-checking--dark",
+      "diffPixels": 34173
+    }
+  ],
+  "added": [],
+  "removed": [],
+  "errors": [],
+  "diffs": {
+    "screens-app--setup-needed--light": 616,
+    "screens-app--setup-needed--dark": 594,
+    "screens-app--settings--light": 11863,
+    "screens-app--settings--dark": 11581,
+    "components-pages--settings--light": 42579,
+    "components-pages--settings--dark": 32739,
+    "components-pages--settings-tool-problems--light": 36013,
+    "components-pages--settings-tool-problems--dark": 30885,
+    "components-pages--settings-tools-checking--light": 43983,
+    "components-pages--settings-tools-checking--dark": 34173
+  },
+  "total": 76
+}
