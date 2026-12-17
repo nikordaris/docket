@@ -212,14 +212,18 @@ export const ItemFlowThreads: Story = {
   },
 };
 
-/** A docket's opening prompts, open from its file tree to edit. */
-export const DocketPrompts: Story = {
+/** A docket's agents, open from its file tree to edit: what each session may do, and its prompt. */
+export const DocketAgents: Story = {
   parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByText("prompts"));
+    await userEvent.click(await c.findByText("agents"));
     await userEvent.click(await c.findByText("plan.md"));
-    await c.findByText(/The user pressed Build plan/);
+    // CodeMirror renders only the lines in view and splits each line into highlight spans, so match
+    // whole lines near the top: the prompt body is out of view.
+    const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
+    await line(/^description: Researches the item and writes the plan/);
+    await line(/^filesystem: read$/);
   },
 };
 

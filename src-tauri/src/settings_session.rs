@@ -8,7 +8,6 @@
 //! Its settings keep it away from items, dockets (and their sources) and the enable records. A plugin
 //! it writes or changes doesn't run until the user reviews and enables it. When an update changes
 //! the session's instructions or settings, Docket restarts it the next time Settings opens.
-use crate::hooks;
 use crate::session::Herdr;
 use crate::store::{Store, write_atomic};
 use serde_json::json;
@@ -78,10 +77,13 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     }
     let own = rule_path(&work_dir(store).join(".claude"));
     deny.push(format!("Edit({own}/**)"));
+    // It writes plugins and has no outputs: no pushing, merging or publishing (see `agent.rs`).
+    let outputs = crate::agent::no_outputs();
+    deny.extend(outputs.deny);
     let v = json!({
         "permissions": {
             "defaultMode": "acceptEdits",
-            "ask": hooks::ASK,
+            "ask": outputs.ask,
             "deny": deny,
             "additionalDirectories": [src, ws],
         }
@@ -187,7 +189,11 @@ mod tests {
         let root = store.root.display().to_string();
         let p = &v["permissions"];
         assert_eq!(p["defaultMode"], "acceptEdits");
-        assert_eq!(p["ask"], json!(hooks::ASK));
+        assert_eq!(p["ask"], json!(["Bash(gh api:*)"]));
+        let denied: Vec<String> = serde_json::from_value(p["deny"].clone()).unwrap();
+        for r in ["Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(npm publish:*)"] {
+            assert!(denied.contains(&r.to_string()), "{r}");
+        }
         assert_eq!(
             p["additionalDirectories"],
             json!([store.source_plugins_dir(), store.workspace_plugins_dir()])
