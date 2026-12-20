@@ -27,7 +27,7 @@ def main():
             os.unlink(taken)
         except OSError:
             pass
-    where = sel.get("doc", "doc.md")
+    where = sel.get("doc", "item.md")
     if sel.get("heading"):
         where += f", under the heading \"{sel['heading']}\""
     quoted = "\n".join("> " + line for line in str(sel.get("text", "")).splitlines())

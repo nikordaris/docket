@@ -25,7 +25,7 @@ const LABEL: Record<Step, string> = { item: "Item", plan: "Plan", artifact: "Art
 export function ItemTab(props: {
   item: Item;
   flow: Flow | null;
-  /** The source's doc (`doc.md`). */
+  /** The source's doc (`item.md`). */
   doc: DocTab | null;
   step: Step;
   onStep: (s: Step) => void;

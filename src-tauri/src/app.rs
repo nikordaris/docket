@@ -509,15 +509,15 @@ pub struct DocTab {
     pub content: String,
 }
 
-/// `doc.md` first, then `notes/*.md` by name. Notes come from the item's folder in its docket
+/// `item.md` (the source's copy) first, then `notes/*.md` by name. Notes come from the item's folder in its docket
 /// once it has one.
 #[tauri::command]
 pub fn read_docs(state: State<AppState>, slug: String) -> Result<Vec<DocTab>, String> {
     check_slug(&slug)?;
     let dir = state.0.store.item_dir(&slug);
     let mut tabs = vec![DocTab {
-        name: "doc.md".into(),
-        content: std::fs::read_to_string(dir.join("doc.md")).unwrap_or_default(),
+        name: crate::store::SOURCE_COPY.into(),
+        content: std::fs::read_to_string(dir.join(crate::store::SOURCE_COPY)).unwrap_or_default(),
     }];
     let notes_dir = item_cwd(&state.0.store, &slug).join("notes");
     let mut notes: Vec<_> = std::fs::read_dir(notes_dir)
@@ -1262,7 +1262,7 @@ mod tests {
         let items = store.list_items().unwrap();
         assert_eq!(items.len(), r.added);
         let first = &items[0];
-        let doc = std::fs::read_to_string(store.item_dir(&first.slug).join("doc.md")).unwrap();
+        let doc = std::fs::read_to_string(store.item_dir(&first.slug).join("item.md")).unwrap();
         assert!(doc.starts_with("# "));
         eprintln!("synced {} items; newest: {} ({} bytes of doc)", r.added, first.title, doc.len());
         let again = crate::sync::sync(&store, "live", "gh").unwrap();

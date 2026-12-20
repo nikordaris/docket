@@ -34,7 +34,7 @@ const item: Item = {
 const flow = (o: Partial<Flow> = {}): Flow => ({ stage: "read", planLockedAt: null, plan: null, artifact: null, docs: {}, threads: [], ...o });
 
 function tab(f: Flow | null, step: "item" | "plan" | "artifact" = "item", onStep = vi.fn()) {
-  const props = { item, flow: f, doc: { name: "doc.md", content: "the PR" }, step, onStep, states: [], onChat: () => {}, onSelect: () => {} };
+  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, step, onStep, states: [], onChat: () => {}, onSelect: () => {} };
   const r = render(<ItemTab {...props} />);
   return { onStep, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }

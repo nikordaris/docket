@@ -182,7 +182,7 @@ export const isDocketIndex = (path: string) => /\/dockets\/[^/]+\/items\.json$/.
 export function isReadOnly(path: string, dataDir: string | null): boolean {
   if (isDocketIndex(path)) return true;
   if (!dataDir) return false;
-  return path === join(dataDir, "doc.md") || path === join(dataDir, "item.json");
+  return path === join(dataDir, "item.md") || path === join(dataDir, "item.json");
 }
 
 /** Why a read-only file can't be edited, and where to make the change instead. */

@@ -101,10 +101,10 @@ def main():
     if ctx.get("docket"):
         lines.append(
             f"You are in the item's folder in docket {ctx['docket']}: {data}. "
-            "Docket keeps item.json and doc.md there up to date from the source; don't edit them."
+            "Docket keeps item.json and item.md there up to date from the source; don't edit them."
         )
     lines += [
-        f"The item's document is {os.path.join(data, 'doc.md')}; read it for context.",
+        f"The source's copy of the item is {os.path.join(data, 'item.md')}; read it for context.",
         f"Put any write-ups, reviews or notes as Markdown files in {os.path.join(data, 'notes')}/ so they show up in Docket's viewer.",
     ]
     plugins = [p for p in ctx.get("plugins") or [] if p.get("dirs") or p.get("context")]
