@@ -12,6 +12,12 @@
 //! What the user is looking at reaches it through `get_focus`: the app reports the active docket
 //! and the selected item with the `set_focus` command, kept in memory on `Inner`.
 //!
+//! It never runs without its Docket tools: Claude doesn't restart an MCP server that exits, and
+//! without them it falls back to reading files and running scripts. Opening restarts a live
+//! session whose shim has gone (`mcp::connected`), and closes a fresh one whose shim doesn't start,
+//! with an error. Claude starts no MCP servers while it shows its folder-trust dialog, so a
+//! session that reports no status yet counts as still starting, not as broken.
+//!
 //! Dockets used to have a session each (`dk-docket-<name>`, labelled `docket:<name>`). Opening the
 //! orchestrator ends any that are left and removes their files.
 use crate::mcp;
@@ -66,7 +72,9 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          Read the files freely, but make every change with the `docket` MCP tools. Tools that act on a docket take \
          its name as `docket`. They check the change, don't collide with sync or item sessions, and the app shows \
          the result right away. The JSON files are read-only to you. If a tool says Docket isn't running, tell the \
-         user; don't edit the files instead.\n\n\
+         user; don't edit the files instead. If you have no `docket` tools at all, say Docket's tools aren't \
+         connected and ask the user to restart Docket; don't work around them with shell commands, scripts or by \
+         reading the files.\n\n\
          - Dockets: `list_dockets`, `create_docket`, `get_docket`.\n\
          - Items: `list_items`, `get_item`, `tag_item`, `set_item_status`. An item's status is the user's call. New \
          items arrive in `triage`; help the user triage them into `todo` or `declined`. When the source closes an \
@@ -148,14 +156,71 @@ fn close_docket_sessions(store: &Store, herdr: &dyn Herdr) -> Result<(), String>
     std::fs::remove_dir_all(&old).map_err(|e| e.to_string())
 }
 
-/// Start the orchestrator, or reuse the live one if it runs with what this build would write.
+/// Its Herdr status; `unknown` until Claude reports one (while it starts, and on the trust dialog).
+fn status(herdr: &dyn Herdr) -> String {
+    let all = herdr.agent_statuses().unwrap_or_default();
+    all.into_iter().find(|(a, _)| a == AGENT).map_or_else(|| "unknown".into(), |(_, s)| s)
+}
+
+#[cfg(not(test))]
+mod wait {
+    use std::time::Duration;
+    /// How long a fresh session may go without a status before it counts as on the trust dialog.
+    pub const STARTING: Duration = Duration::from_secs(5);
+    /// How long Claude may run, once it reports a status, before its tools count as failed.
+    pub const CONNECTING: Duration = Duration::from_secs(10);
+    pub const POLL: Duration = Duration::from_millis(200);
+}
+#[cfg(test)]
+mod wait {
+    use std::time::Duration;
+    pub const STARTING: Duration = Duration::from_millis(300);
+    pub const CONNECTING: Duration = Duration::from_millis(300);
+    pub const POLL: Duration = Duration::from_millis(20);
+}
+
+/// Wait for the session to connect its Docket tools. One still without a status after
+/// [`wait::STARTING`] is on Claude's trust dialog, which comes before MCP servers start: it's
+/// returned, and connects once the user answers. One that runs without them is closed.
+fn wait_connected(store: &Store, herdr: &dyn Herdr) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let mut up: Option<std::time::Instant> = None;
+    loop {
+        if mcp::connected(store, &mcp::Caller::Orchestrator) {
+            return Ok(());
+        }
+        if status(herdr) == "unknown" {
+            if up.is_none() && start.elapsed() > wait::STARTING {
+                return Ok(());
+            }
+        } else if up.get_or_insert_with(std::time::Instant::now).elapsed() > wait::CONNECTING {
+            herdr.close_agent(AGENT)?;
+            return Err(format!(
+                "Claude started without Docket's tools, so Docket closed the orchestrator. The MCP server in \
+                 {} didn't connect. Choose Try again to restart it.",
+                file(store, "mcp.json").display()
+            ));
+        }
+        std::thread::sleep(wait::POLL);
+    }
+}
+
+/// Start the orchestrator, or reuse the live one if it runs with what this build would write and
+/// has its Docket tools. It's never left running without them: Claude doesn't restart an MCP
+/// server that exits, and without its tools it falls back to reading files and running scripts.
 pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     herdr.ensure_server()?;
     close_docket_sessions(store, herdr)?;
     std::fs::create_dir_all(work_dir(store)).map_err(|e| e.to_string())?;
     let (prompt, v) = files(store);
     mcp::write_config(store, &file(store, "mcp.json"), &mcp::Caller::Orchestrator).map_err(|e| e.to_string())?;
-    open_fixed(herdr, &fixed(store, prompt), &v)
+    // One that reports no status yet is still starting or on the trust dialog: keep it.
+    if herdr.agent_alive(AGENT) && !mcp::connected(store, &mcp::Caller::Orchestrator) && status(herdr) != "unknown" {
+        herdr.close_agent(AGENT)?;
+    }
+    let agent = open_fixed(herdr, &fixed(store, prompt), &v)?;
+    wait_connected(store, herdr)?;
+    Ok(agent)
 }
 
 static OPEN: Mutex<()> = Mutex::new(());
@@ -206,9 +271,19 @@ mod tests {
         }
     }
 
+    /// Its shim, running: what Claude starts from the MCP config.
+    fn shim(store: &Store) -> mcp::Running {
+        mcp::mark_running(&mcp::socket_path(store), &mcp::Caller::Orchestrator).unwrap()
+    }
+
+    fn starts(h: &FakeHerdr) -> usize {
+        h.calls.lock().unwrap().iter().filter(|c| c.starts_with("start dk-orchestrator")).count()
+    }
+
     #[test]
     fn one_session_for_the_app() {
         let (_t, store, h) = setup();
+        let _shim = shim(&store);
         assert_eq!(open(&store, &h).unwrap(), AGENT);
         assert!(work_dir(&store).is_dir() && !work_dir(&store).join("CLAUDE.md").exists());
         let calls = h.calls.lock().unwrap().clone();
@@ -233,8 +308,50 @@ mod tests {
         let old = sessions_dir(&store).join("dockets");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("web.json"), "{}").unwrap();
+        let _shim = shim(&store);
         open(&store, &h).unwrap();
         assert!(h.calls.lock().unwrap().iter().any(|c| c == "close docket:web"));
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_session_up_without_its_tools_is_closed() {
+        let (_t, store, h) = setup();
+        let e = open(&store, &h).unwrap_err();
+        assert!(e.contains("without Docket's tools"), "{e}");
+        assert!(!h.agent_alive(AGENT), "never left running without them");
+    }
+
+    #[test]
+    fn a_session_on_the_trust_dialog_is_kept() {
+        let (_t, store, h) = setup();
+        // No status yet: Claude shows its trust dialog before it starts MCP servers.
+        h.statuses.lock().unwrap().insert(AGENT.into(), "unknown".into());
+        assert_eq!(open(&store, &h).unwrap(), AGENT);
+        open(&store, &h).unwrap();
+        assert_eq!(starts(&h), 1, "reattached, not restarted");
+    }
+
+    #[test]
+    fn a_session_whose_tools_went_is_started_again() {
+        let (_t, store, h) = setup();
+        let first = shim(&store);
+        open(&store, &h).unwrap();
+        // The shim exits (killed, say) while Claude keeps running.
+        drop(first);
+        h.statuses.lock().unwrap().insert(AGENT.into(), "blocked".into());
+        let h = std::sync::Arc::new(h);
+        let (h2, store2) = (h.clone(), Store::new(&store.root));
+        // The new Claude starts its shim.
+        let restarted = std::thread::spawn(move || loop {
+            if starts(&h2) == 2 {
+                return shim(&store2);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        });
+        open(&store, &*h).unwrap();
+        let _shim = restarted.join().unwrap();
+        assert!(h.calls.lock().unwrap().iter().any(|c| c == "close-agent dk-orchestrator"));
+        assert_eq!(starts(&h), 2);
     }
 }

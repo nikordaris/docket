@@ -64,9 +64,10 @@ vi.mock("./ItemTab", () => ({
 vi.mock("./Term", async () => {
   const { useEffect } = await import("react");
   return {
-    Term: ({ spec, watch }: { spec: { kind: string }; watch?: boolean }) => {
+    Term: ({ spec, watch }: { spec: { kind: string; agent?: string | null }; watch?: boolean }) => {
       const name = `term:${spec.kind}`;
-      useEffect(() => void termMounts.push(name), [name]);
+      // By agent: the Settings page mounts its own session's terminal too.
+      useEffect(() => void termMounts.push(`${name}:${spec.agent ?? ""}`), [name, spec.agent]);
       return (
         <div>
           {name}
@@ -450,7 +451,7 @@ describe("the orchestrator", () => {
     await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
     expect(chatPanel()?.textContent).toContain("term:agent");
     expect(opened.orchestrator).toBe(1);
-    expect(termMounts.filter((t) => t === "term:agent")).toHaveLength(1);
+    expect(termMounts.filter((t) => t === "term:agent:dk-orchestrator")).toHaveLength(1);
   });
 
   it("hides and shows from the footer, remembered across items and dockets", async () => {

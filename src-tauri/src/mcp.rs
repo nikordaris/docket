@@ -20,7 +20,9 @@
 //!
 //! The app listens on `~/.docket/run/mcp.sock`. Each session starts with `--mcp-config` pointing at
 //! a config Docket writes (`sessions/orchestrator.mcp.json`, `items/<slug>/mcp.json`) that runs
-//! the shim. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
+//! the shim. While a shim runs it holds a lock on a file in `run/mcp.shims/` (next to the socket),
+//! so the app can tell whether a session's tools are connected ([`connected`]): Claude doesn't
+//! restart an MCP server that exits. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
 //! `sources.json`, `docket.json` and the item doc read-only, so changes go through the tools. Notes
 //! are still edited as files.
 //!
@@ -739,6 +741,67 @@ pub fn ask_rules() -> Vec<String> {
     ["delete_source", "set_app_settings"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
 }
 
+// ---- Whether a session's tools are connected ------------------------------
+
+/// Where running shims mark themselves, next to the socket: a file per shim, `<caller>.<pid>`,
+/// which the shim holds locked while it runs. The lock goes with the process however it ends, so a
+/// file nobody holds is stale.
+fn shims_dir(socket: &Path) -> PathBuf {
+    socket.with_extension("shims")
+}
+
+/// A shim's mark; removed when the shim exits normally.
+pub(crate) struct Running {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Mark this process as `caller`'s shim, for [`connected`].
+pub(crate) fn mark_running(socket: &Path, caller: &Caller) -> io::Result<Running> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = shims_dir(socket);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let name = format!("{}.{}", caller.id(), std::process::id());
+    let path = dir.join(&name);
+    // Locked before it gets its name, so `connected` never sees it unlocked and removes it.
+    let tmp = dir.join(format!("{name}.new"));
+    let file = std::fs::File::create(&tmp)?;
+    file.lock()?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(Running { path, _file: file })
+}
+
+/// Whether `caller`'s shim is running: Claude has started that session's Docket tools. Removes
+/// stale marks on the way.
+pub fn connected(store: &Store, caller: &Caller) -> bool {
+    let prefix = format!("{}.", caller.id());
+    let Ok(entries) = std::fs::read_dir(shims_dir(&socket_path(store))) else { return false };
+    let mut found = false;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(&prefix) else { continue };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(e.path()) else { continue };
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => found = true,
+            Ok(()) => {
+                let _ = std::fs::remove_file(e.path());
+            }
+            Err(_) => {}
+        }
+    }
+    found
+}
+
 // ---- The shim (in the Claude session) -------------------------------------
 
 /// Pass one tool call to the app.
@@ -822,6 +885,7 @@ pub fn shim_main(args: &[String]) -> i32 {
         eprintln!("usage: docket mcp --socket <path> --as orchestrator|item:<slug>");
         return 2;
     };
+    let _running = mark_running(&socket, &caller).map_err(|e| eprintln!("docket mcp: can't mark this shim running: {e}"));
     let stdout = io::stdout();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -1205,6 +1269,24 @@ mod tests {
         assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
         let r = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
         assert_eq!(r.user_tags.get("reviewed").map(String::as_str), Some("yes"), "claude said: {text}");
+    }
+
+    #[test]
+    fn connected_while_the_shim_runs() {
+        let (_t, inner) = setup();
+        let store = &inner.store;
+        assert!(!connected(store, &Caller::Orchestrator), "no shim yet");
+        let running = mark_running(&socket_path(store), &Caller::Orchestrator).unwrap();
+        assert!(connected(store, &Caller::Orchestrator));
+        assert!(!connected(store, &Caller::Item("web-1".into())), "another caller's shim doesn't count");
+        drop(running);
+        assert!(!connected(store, &Caller::Orchestrator), "gone when it exits");
+
+        // A shim that was killed leaves its file, unlocked: stale, and cleared away.
+        let stale = shims_dir(&socket_path(store)).join("orchestrator.99999");
+        std::fs::write(&stale, "").unwrap();
+        assert!(!connected(store, &Caller::Orchestrator));
+        assert!(!stale.exists());
     }
 
     #[test]
