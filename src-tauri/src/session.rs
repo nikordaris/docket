@@ -37,6 +37,8 @@ pub enum OpenError {
     Herdr(String),
     #[error("{0}")]
     Sandbox(String),
+    #[error("{0}")]
+    Agent(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -230,7 +232,10 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, mode: Mode)
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        let settings = hooks::write_settings(store, tools, slug, &cwd, &dirs, mode)?;
+        // The docket's agent for this session says what it may do (see `agent.rs`).
+        let docket = binding.as_ref().map(|b| b.name.as_str());
+        let agent = crate::agent::load(store, docket, mode.as_str()).map_err(OpenError::Agent)?;
+        let settings = hooks::write_settings(store, tools, slug, &agent.permissions, &cwd, &dirs, mode)?;
         let mcp = hooks::write_mcp_config(store, slug, mode)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
         herdr.close_agent(&name).map_err(OpenError::Herdr)?;
