@@ -5,8 +5,8 @@
 //! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, sources, and plugin manifests.
 //! - [`session`], [`pty`]: opening items in Herdr, and terminals for the chat and shell panels.
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
-//! - [`flow`], [`delivery`], [`hooks`]: an item's Plan → Artifact flow, comment delivery, and each
-//!   session's Claude settings and sandbox.
+//! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
+//!   comments, comment delivery, and each session's Claude settings and sandbox.
 //! - [`docket_session`], [`settings_session`]: the docket and Settings Claude sessions.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
@@ -20,6 +20,7 @@ pub mod flow;
 pub mod hc;
 pub mod plugin;
 pub mod hooks;
+pub mod itemdoc;
 pub mod mcp;
 pub mod pty;
 pub mod session;
@@ -123,9 +124,11 @@ pub fn run() {
             app::open_item,
             app::read_flow,
             app::agent_statuses,
-            app::build_plan,
-            app::implement,
+            app::start_item,
             app::save_doc,
+            app::doc_history,
+            app::doc_version,
+            app::restore_doc,
             app::mark_seen,
             app::add_comment,
             app::reply_comment,

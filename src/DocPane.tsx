@@ -2,17 +2,16 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
-import { selectionIn, type Selection } from "./lib/selection";
-import { api, type Author, type FlowDoc, type Thread } from "./lib/api";
+import { selectionIn } from "./lib/selection";
+import { api, ITEM_DOC, type Author, type Thread } from "./lib/api";
 import { anchor } from "./lib/anchors";
 import { Threads, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
 import type { FileTab } from "./lib/files";
 
 /**
- * The plan or the Artifact: rendered Markdown. The plan has an Edit toggle until it locks (CodeMirror on
- * the source, saved through Docket so the change is yours); the Artifact is never editable. Showing it
- * marks it seen, and so does leaving it.
+ * The item doc: rendered Markdown, with an Edit toggle (CodeMirror on the source, saved through Docket
+ * as a version by you). Showing it marks it seen, and so does leaving it.
  *
  * Blocks changed since you last looked are highlighted until you leave or press Mark read (the doc is
  * recorded as seen at once; the highlights keep the view you came in with). Where you've written some of
@@ -20,27 +19,20 @@ import type { FileTab } from "./lib/files";
  */
 export function DocPane(props: {
   slug: string;
-  doc: FlowDoc;
   text: string | null;
-  editable: boolean;
   /** Shown while there's no doc yet. */
   empty: string;
-  /** Says why it can't be edited (e.g. locked). */
-  note?: string;
   /** The text when you last looked (none: you haven't, so nothing is marked new). */
   seen: string | null;
   /** Who wrote each line of `text`. */
   authors: Author[];
-  /** This doc's threads. */
+  /** The doc's threads. */
   threads: Thread[];
-  /** New comments allowed (not on the locked plan). */
-  canComment: boolean;
-  /** Your unsent messages on any doc. */
+  /** Your unsent messages. */
   queued: number;
-  /** A selection, when you can't comment: it goes to the chat instead. */
-  onSelect: (s: Selection) => void;
 }) {
-  const { slug, doc, text } = props;
+  const { slug, text } = props;
+  const doc = ITEM_DOC;
   const body = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,17 +62,14 @@ export function DocPane(props: {
   // Seen when shown, and again when you leave (whatever arrived while you read it).
   useEffect(() => {
     if (text === null) return;
-    void api.markSeen(slug, doc).catch(() => {});
-  }, [slug, doc, text]);
-  useEffect(() => () => void api.markSeen(slug, doc).catch(() => {}), [slug, doc]);
-  useEffect(() => {
-    if (!props.editable) setDraft(null);
-  }, [props.editable]);
+    void api.markSeen(slug).catch(() => {});
+  }, [slug, text]);
+  useEffect(() => () => void api.markSeen(slug).catch(() => {}), [slug]);
 
   const save = async () => {
     if (draft === null) return;
     try {
-      await api.saveDoc(slug, doc, draft);
+      await api.saveDoc(slug, draft);
       setDraft(null);
       setError(null);
     } catch (e) {
@@ -91,21 +80,19 @@ export function DocPane(props: {
   const tab: FileTab | null =
     draft === null ? null : { path: doc, label: doc, content: draft, saved: text ?? "", readOnly: false, diskChanged: null, problem: null };
 
-  const docThreads = props.threads.filter((t) => t.doc === doc);
   return (
     <div className="doc-pane with-threads">
       <div className="doc-main">
       <div className="doc-tools">
-        {props.note && <span className="muted">{props.note}</span>}
         {changed.size > 0 && draft === null && (
           <button onClick={() => setBaseline(text)} title="Clear the highlights on what changed since you last looked">
             Mark read
           </button>
         )}
         {error && <span className="error">{error}</span>}
-        {props.editable && draft === null && (
-          <button onClick={() => setDraft(text ?? "")} title="Edit the plan's Markdown">
-            Edit
+        {draft === null && (
+          <button onClick={() => setDraft(text ?? "")} title="Edit the doc's Markdown; saving makes a new version">
+            {text === null ? "Write it" : "Edit"}
           </button>
         )}
         {draft !== null && (
@@ -139,8 +126,7 @@ export function DocPane(props: {
           onMouseUp={() => {
             const s = body.current && selectionIn(body.current, doc);
             if (!s) return;
-            if (props.canComment) setCompose({ quote: s.text, heading: s.heading ?? null });
-            else props.onSelect(s);
+            setCompose({ quote: s.text, heading: s.heading ?? null });
           }}
         />
       )}
@@ -148,10 +134,8 @@ export function DocPane(props: {
       {text !== null && (
         <Threads
           slug={slug}
-          doc={doc}
-          threads={docThreads}
+          threads={props.threads}
           missing={missing}
-          canComment={props.canComment}
           queued={props.queued}
           draft={compose}
           onDraftDone={() => {

@@ -15,7 +15,7 @@ import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
-import { threadOpen, type AgentState, type Flow, type Mode, type Thread } from "../lib/api";
+import { ITEM_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -60,15 +60,25 @@ const threadOf = (s: State, slug: string, id: string): Thread => {
 let nextId = 100;
 const nowSecs = () => Math.floor(Date.now() / 1000);
 
-/** Start (or keep) one of an item's sessions; the fake session is idle at once. */
-function startSession(s: State, slug: string, mode: Mode) {
+/** Start (or keep) the item's session; the fake session is working at once. */
+function startSession(s: State, slug: string) {
   const i = item(s, slug);
-  i.session ??= `dk-${slug.slice(-12)}-${mode}`;
+  i.session ??= `dk-${slug.slice(-12)}`;
   if (i.status === "triage" || i.status === "todo") i.status = "in_progress";
-  if (!s.agents.some((a) => a.slug === slug && a.mode === mode)) s.agents.push({ slug, mode, status: "working" });
+  if (!s.agents.some((a) => a.slug === slug)) s.agents.push({ slug, status: "working" });
   void emit("agent-status", structuredClone(s.agents) as AgentState[]);
   changed("items-changed");
-  return { agent: `dk-${slug.slice(-12)}-${mode}`, cwd: i.docket?.cwd ?? itemDir(slug) };
+  return { agent: `dk-${slug.slice(-12)}`, cwd: i.docket?.cwd ?? itemDir(slug) };
+}
+
+/** Record the doc's new text as a version, as Docket does for every change. */
+function addVersion(s: State, slug: string, text: string, author: Version["author"], summary: string) {
+  const f = flowOf(s, slug);
+  if (f.doc === text) return;
+  f.doc = text;
+  f.authors = text.split("\n").map(() => author);
+  const id = (++nextId).toString(16).padStart(40, "0");
+  (s.versions[slug] ??= []).unshift({ version: { id, author, at: nowSecs(), summary }, text });
 }
 
 export const handlers = {
@@ -96,7 +106,7 @@ export const handlers = {
   clearSelection: ({ slug }, s) => {
     s.selections[slug] = null;
   },
-  openItem: ({ slug, mode }, s) => startSession(s, slug, mode ?? (flowOf(s, slug).stage === "build" ? "build" : "plan")),
+  openItem: ({ slug }, s) => startSession(s, slug),
   closeItem: ({ slug }, s) => {
     const i = item(s, slug);
     i.session = null;
@@ -106,46 +116,38 @@ export const handlers = {
     changed("items-changed");
     return [];
   },
-  sessionAlive: ({ slug, mode }, s) =>
-    mode ? s.agents.some((a) => a.slug === slug && a.mode === mode && a.status !== "unknown") : !!findItem(s, slug)?.session,
+  sessionAlive: ({ slug }, s) => s.agents.some((a) => a.slug === slug && a.status !== "unknown") || !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
-  buildPlan: ({ slug }, s) => {
-    const f = flowOf(s, slug);
-    if (f.stage === "read") f.stage = "plan";
-    return startSession(s, slug, "plan");
-  },
-  implement: ({ slug, force }, s) => {
-    const f = flowOf(s, slug);
-    if (f.stage === "build") return null;
-    const plan = f.threads.filter((t) => t.doc === "plan.md");
-    const left = { openThreads: plan.filter(threadOpen).length, unsent: plan.flatMap((t) => t.messages).filter((m) => m.state === "queued").length };
-    if ((left.openThreads || left.unsent) && !force) return left;
-    for (const t of plan) {
-      t.messages = t.messages.filter((m) => m.state !== "queued");
-      if (!t.resolved) t.readonly = true;
-    }
-    f.threads = f.threads.filter((t) => t.messages.length);
-    f.stage = "build";
-    f.planLockedAt = nowSecs();
-    startSession(s, slug, "build");
-    return null;
+  startItem: ({ slug }, s) => {
+    flowOf(s, slug).started = true;
+    return startSession(s, slug);
   },
   saveDoc: ({ slug, text }, s) => {
-    const f = flowOf(s, slug);
-    f.plan = text;
-    f.docs["plan.md"] = { seen: text, authors: f.docs["plan.md"]?.authors ?? [] };
+    addVersion(s, slug, text, "you", "Edited the doc");
+    flowOf(s, slug).seen = text;
     changed("items-changed");
   },
-  markSeen: ({ slug, doc }, s) => {
+  markSeen: ({ slug }, s) => {
     const f = flowOf(s, slug);
-    const text = (doc === "plan.md" ? f.plan : f.artifact) ?? "";
-    if (f.docs[doc as "plan.md"]?.seen === text) return;
-    f.docs[doc as "plan.md"] = { seen: text, authors: f.docs[doc as "plan.md"]?.authors ?? [] };
+    f.seen = f.doc;
+  },
+  docHistory: ({ slug }, s) => structuredClone((s.versions[slug] ?? []).map((v) => v.version)),
+  docVersion: ({ slug, id }, s) => {
+    const v = (s.versions[slug] ?? []).find((x) => x.version.id === id);
+    if (!v) throw new Error(`no version \`${id}\``);
+    return v.text;
+  },
+  restoreDoc: ({ slug, id }, s) => {
+    const v = (s.versions[slug] ?? []).find((x) => x.version.id === id);
+    if (!v) throw new Error(`no version \`${id}\``);
+    addVersion(s, slug, v.text, "you", `Restored version ${id.slice(0, 7)}`);
+    flowOf(s, slug).seen = v.text;
+    changed("items-changed");
   },
   addComment: ({ slug, comment }, s) => {
     const t: Thread = {
       id: `t${++nextId}`,
-      doc: comment.doc,
+      doc: ITEM_DOC,
       quote: comment.quote,
       heading: comment.heading ?? undefined,
       by: "you",

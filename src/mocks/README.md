@@ -5,9 +5,9 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
 
 - `fixtures.ts`: the fake Docket that `defaultState()` returns. It has two dockets, items in every
   status, sources (healthy, paused, failing), workspaces (ready, creating, failed), plugins and a
-  small file tree. Item flows (`flows`) cover each stage: Checkout is being built (locked plan,
-  Artifact, a question from Claude), "Rate-limit the public search endpoint" is being planned, the rest
-  are on the Item step. `agents` says what each Claude session is doing. It also has mutators
+  small file tree. Item docs (`flows`, with each doc's `versions`): Checkout is being built (the
+  plan and what was built so far, a question from Claude), "Rate-limit the public search endpoint" is
+  being planned, and the rest have no doc yet. `agents` says what each Claude session is doing. It also has mutators
   (`setStatus`, `addTags`, `slugOf`) for stories and transcripts.
 - `backend.ts`: `installBackend(state, { transcripts })` answers every command in `src/lib/api.ts`
   from the state, along with the fs, dialog and opener plugin commands the UI uses.
@@ -24,7 +24,7 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
     `prompt`, plus `shell` for a zsh prompt.
   - A step's `effect` changes the state as the tool call would, then emits the event.
   - Transcripts are keyed by terminal: `agent:dk-docket-<docket>`, `agent:dk-settings`,
-    `chat:<slug>` (or `chat:<slug>:plan|build` for one of an item's sessions), `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`.
+    `chat:<slug>` (the item's session), `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`.
 
 ## Writing a story
 

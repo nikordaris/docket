@@ -1,13 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Flow, Item } from "./lib/api";
+import type { AgentState, Flow, Item, Version } from "./lib/api";
+import type { View } from "./lib/flow";
 
+const versions: Version[] = [
+  { id: "b".repeat(40), author: "you", at: 200, summary: "Edited the doc" },
+  { id: "a".repeat(40), author: "claude", at: 100, summary: "Wrote the plan" },
+];
 const api = vi.hoisted(() => ({
-  buildPlan: vi.fn(async () => ({ agent: "dk-x-plan", cwd: "/d" })),
-  implement: vi.fn(async (_slug: string, _force?: boolean): Promise<{ openThreads: number; unsent: number } | null> => null),
+  startItem: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
+  docHistory: vi.fn(async (): Promise<Version[]> => []),
+  docVersion: vi.fn(async () => "# Plan\n\nThe first draft.\n"),
+  restoreDoc: vi.fn(async () => {}),
 }));
 const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -31,15 +38,17 @@ const item: Item = {
   session: null,
   docket: { name: "web", cwd: "/d", dirs: [] },
 };
-const flow = (o: Partial<Flow> = {}): Flow => ({ stage: "read", planLockedAt: null, plan: null, artifact: null, docs: {}, threads: [], ...o });
+const flow = (o: Partial<Flow> = {}): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [], ...o });
 
-function tab(f: Flow | null, step: "item" | "plan" | "artifact" = "item", onStep = vi.fn()) {
-  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, step, onStep, states: [], onChat: () => {}, onSelect: () => {} };
+function tab(f: Flow | null, view?: View, states: AgentState[] = []) {
+  const onView = vi.fn();
+  const onChanged = vi.fn();
+  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, view, onView, states, onChat: () => {}, onSelect: () => {}, onChanged };
   const r = render(<ItemTab {...props} />);
-  return { onStep, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
+  return { onView, onChanged, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }
 
-const stepButton = (name: RegExp) => screen.getByRole("button", { name });
+const viewButton = (name: RegExp) => screen.getByRole("button", { name });
 
 afterEach(() => {
   cleanup();
@@ -47,96 +56,66 @@ afterEach(() => {
 });
 
 describe("ItemTab", () => {
-  it("shows the PR first, with later steps greyed out until reached", () => {
+  it("shows the PR until there's a doc, and offers Start", () => {
     tab(flow());
     expect(screen.getByText("source doc: the PR")).toBeTruthy();
-    expect((stepButton(/^(✓ ?)?PR/) as HTMLButtonElement).disabled).toBe(false);
-    expect((stepButton(/^(✓ ?)?Plan/) as HTMLButtonElement).disabled).toBe(true);
-    expect((stepButton(/^Artifact/) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Build plan" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Implement" })).toBeNull();
+    expect(viewButton(/^PR/).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
+    expect(screen.queryByText(/Claude is/)).toBeNull();
   });
 
-  it("Build plan starts the planning session and moves to the Plan step", async () => {
-    const { onStep } = tab(flow());
-    fireEvent.click(screen.getByRole("button", { name: "Build plan" }));
-    await waitFor(() => expect(onStep).toHaveBeenCalledWith("plan"));
-    expect(api.buildPlan).toHaveBeenCalledWith("s-1");
+  it("Start starts the item's session and shows the doc", async () => {
+    const { onView } = tab(flow());
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(api.startItem).toHaveBeenCalledWith("s-1"));
+    expect(onView).toHaveBeenCalledWith("doc");
   });
 
-  it("the button follows the stage: Implement while planning, none once building", () => {
-    tab(flow({ stage: "plan", plan: "# Plan" }), "plan");
-    expect(screen.getByRole("button", { name: "Implement" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    cleanup();
-    tab(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }), "plan");
-    expect(screen.queryByRole("button", { name: "Implement" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Build plan" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.getByText(/Locked/)).toBeTruthy();
-    expect(stepButton(/^(✓ ?)?Plan/).textContent).toContain("(locked)");
+  it("once started, says what the session is doing and offers no Start", () => {
+    tab(flow({ started: true }), "doc", [{ slug: "s-1", status: "working" }]);
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.getByText("Claude is working")).toBeTruthy();
+    expect(screen.getByText("Claude is writing the plan here…")).toBeTruthy();
   });
 
-  it("Implement asks first when the plan has open threads or unsent comments", async () => {
-    api.implement.mockResolvedValueOnce({ openThreads: 2, unsent: 1 }).mockResolvedValueOnce(null);
-    const { onStep } = tab(flow({ stage: "plan", plan: "# Plan" }), "plan");
-    fireEvent.click(screen.getByRole("button", { name: "Implement" }));
-    await waitFor(() => expect(onStep).toHaveBeenCalledWith("artifact"));
-    expect(ask.ask).toHaveBeenCalledWith(expect.stringContaining("2 open threads and 1 unsent comment"), "Implement");
-    expect(api.implement).toHaveBeenLastCalledWith("s-1", true);
+  it("shows the doc once there is one, marked with what's new and what's open", () => {
+    const q = { id: "t2", doc: "doc.md", quote: "x", by: "claude" as const, kind: "question" as const, resolved: false, readonly: false, messages: [] };
+    const c = { ...q, id: "t3", by: "you" as const, kind: "comment" as const };
+    tab(flow({ started: true, doc: "# Plan\n\nNew line.\n", seen: "# Plan\n", threads: [q, c] }));
+    const doc = viewButton(/^Doc/);
+    expect(doc.getAttribute("aria-current")).toBe("page");
+    expect(doc.querySelector(".unread")).not.toBeNull();
+    expect(doc.textContent).toContain("💬1");
+    expect(doc.textContent).toContain("?1");
+    expect(screen.getByText("New line.")).toBeTruthy();
   });
 
-  it("Implement waits while the planning session is still working on the plan", () => {
-    const working = [{ slug: "s-1", mode: "plan" as const, status: "working" as const }];
-    const r = render(<ItemTab item={item} flow={flow({ stage: "plan", plan: "# Pla" })} doc={null} step="plan" onStep={() => {}} states={working} onChat={() => {}} onSelect={() => {}} />);
-    const button = screen.getByRole("button", { name: "Implement" }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.title).toBe("Claude is still working on the plan");
-    r.rerender(<ItemTab item={item} flow={flow({ stage: "plan", plan: "# Plan" })} doc={null} step="plan" onStep={() => {}} states={[{ ...working[0], status: "idle" }]} onChat={() => {}} onSelect={() => {}} />);
-    expect((screen.getByRole("button", { name: "Implement" }) as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("stays put when you don't confirm", async () => {
-    api.implement.mockResolvedValueOnce({ openThreads: 1, unsent: 0 });
-    ask.ask.mockResolvedValueOnce(false);
-    const { onStep } = tab(flow({ stage: "plan", plan: "# Plan" }), "plan");
-    fireEvent.click(screen.getByRole("button", { name: "Implement" }));
-    await waitFor(() => expect(ask.ask).toHaveBeenCalled());
-    expect(api.implement).toHaveBeenCalledTimes(1);
-    expect(onStep).not.toHaveBeenCalled();
-  });
-
-  it("never switches the step on its own when the flow changes", () => {
-    const { onStep, rerender } = tab(flow({ stage: "plan", plan: "# Plan" }), "item");
-    rerender(flow({ stage: "build", plan: "# Plan", artifact: "# Built" }));
-    expect(onStep).not.toHaveBeenCalled();
+  it("never switches the view on its own when the doc changes", () => {
+    const { onView, rerender } = tab(flow(), "item");
+    rerender(flow({ started: true, doc: "# Plan\n" }));
+    expect(onView).not.toHaveBeenCalled();
     expect(screen.getByText("source doc: the PR")).toBeTruthy();
   });
 
-  it("marks steps with unread changes and open threads and questions", () => {
-    tab(
-      flow({
-        stage: "build",
-        plan: "# Plan",
-        artifact: "# Built\nmore",
-        docs: { "artifact.md": { seen: "# Built", authors: [] } },
-        threads: [
-          { id: "t1", doc: "artifact.md", quote: "x", by: "claude", kind: "question", pick: "A", resolved: false, readonly: false, messages: [] },
-          { id: "t2", doc: "artifact.md", quote: "y", by: "you", kind: "comment", resolved: false, readonly: false, messages: [] },
-          { id: "t3", doc: "plan.md", quote: "z", by: "you", kind: "comment", resolved: false, readonly: true, messages: [] },
-        ],
-      }),
-      "item",
-    );
-    const artifact = stepButton(/^Artifact/);
-    expect(artifact.querySelector(".unread")).toBeTruthy();
-    expect(artifact.textContent).toContain("💬1");
-    expect(artifact.textContent).toContain("?1");
-    expect(stepButton(/^(✓ ?)?Plan/).textContent).not.toContain("💬"), "read-only threads aren't open";
+  it("lists the doc's versions and restores one as a new version", async () => {
+    api.docHistory.mockResolvedValue(versions);
+    const { onView, onChanged } = tab(flow({ started: true, doc: "# Plan\n\nThe second draft.\n" }), "history");
+    await screen.findByText("Wrote the plan");
+    expect(screen.getByText(/current/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Wrote the plan"));
+    await screen.findByText("The first draft.");
+    expect(api.docVersion).toHaveBeenCalledWith("s-1", "a".repeat(40));
+    fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+    await waitFor(() => expect(api.restoreDoc).toHaveBeenCalledWith("s-1", "a".repeat(40)));
+    expect(onChanged).toHaveBeenCalled();
+    expect(onView).toHaveBeenCalledWith("doc");
   });
 
-  it("a step not reached yet falls back to the item", () => {
-    tab(flow(), "artifact");
-    expect(screen.getByText("source doc: the PR")).toBeTruthy();
+  it("offers no restore for the current version", async () => {
+    api.docHistory.mockResolvedValue(versions);
+    tab(flow({ started: true, doc: "x" }), "history");
+    fireEvent.click(await screen.findByText("Edited the doc"));
+    await screen.findByText("The current version.");
+    expect(screen.queryByRole("button", { name: "Restore this version" })).toBeNull();
   });
 });

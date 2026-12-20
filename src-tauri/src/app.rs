@@ -196,10 +196,6 @@ pub fn new_state() -> AppState {
     AppState(Arc::new(Inner::new(store, Tools::login())))
 }
 
-/// `plan.md` or `artifact.md`, as the `flow` constant.
-fn flow_doc(name: &str) -> Option<&'static str> {
-    [crate::flow::PLAN, crate::flow::ARTIFACT].into_iter().find(|d| *d == name)
-}
 
 /// The sessions' last known states (see `delivery`), for a UI that just opened.
 static AGENT_STATES: Mutex<Vec<crate::delivery::AgentState>> = Mutex::new(Vec::new());
@@ -265,8 +261,9 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         let mut sources = false;
         let mut dockets = false;
         let mut setup = false;
-        // Flow docs that changed (to credit their authors) and items with delivered batches.
-        let mut docs: Vec<(String, &'static str)> = vec![];
+        // Items whose doc changed (to record a change Docket didn't make) and items with delivered
+        // batches.
+        let mut docs: Vec<String> = vec![];
         let mut delivered: Vec<String> = vec![];
         for p in &ev.paths {
             if let Ok(rel) = p.strip_prefix(&root) {
@@ -274,11 +271,12 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                 match comps.next() {
                     Some("items") => {
                         items = true;
-                        // items/<slug>/plan.md (an item in no docket) or items/<slug>/delivered/…
+                        // items/<slug>/doc.md (an item in no docket) or items/<slug>/delivered/…
                         if let (Some(slug), Some(f)) = (comps.next(), comps.next()) {
                             match f {
                                 crate::flow::DELIVERED => delivered.push(slug.to_string()),
-                                f => docs.extend(flow_doc(f).map(|d| (slug.to_string(), d))),
+                                crate::itemdoc::DOC => docs.push(slug.to_string()),
+                                _ => {}
                             }
                         }
                     }
@@ -301,9 +299,9 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                             let slug = comps.next().unwrap_or("").to_string();
                             match comps.next() {
                                 Some("notes") => items = true,
-                                Some(f) if flow_doc(f).is_some() => {
+                                Some(crate::itemdoc::DOC) => {
                                     items = true;
-                                    docs.push((slug, flow_doc(f).unwrap()));
+                                    docs.push(slug);
                                 }
                                 _ => {}
                             }
@@ -316,8 +314,9 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         }
         docs.sort();
         docs.dedup();
-        for (slug, doc) in docs {
-            let _ = crate::flow::on_doc_changed(&inner.store, &slug, doc);
+        let tools = inner.tools();
+        for slug in docs {
+            let _ = crate::itemdoc::record_external(&tools, &inner.store, &slug);
         }
         delivered.sort();
         delivered.dedup();
@@ -579,68 +578,100 @@ pub fn clear_selection(state: State<AppState>, slug: String) -> Result<(), Strin
 
 // ---- Sessions and terminals ----------------------------------------------
 
-/// Open (or attach to) one of the item's Claude sessions: `plan` or `build`. Without a mode, the
-/// one that fits the item's stage.
+/// Open (or attach to) the item's Claude session.
 #[tauri::command]
-pub async fn open_item(state: State<'_, AppState>, slug: String, mode: Option<flow::Mode>) -> Result<Session, String> {
+pub async fn open_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+// ---- The item doc and its threads (see `itemdoc` and `flow`) -------------
+
+/// The item doc, what you've seen of it, who wrote each line, and its threads.
+#[tauri::command]
+pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow::FlowView, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mode = mode.unwrap_or_else(|| session::current_mode(&s.store, &slug));
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, mode).map_err(err)
-    })
-    .await
-    .map_err(err)?
-}
-
-// ---- The item's flow: Item → Plan → Artifact (see `flow`) ----------------
-
-#[tauri::command]
-pub fn read_flow(state: State<AppState>, slug: String) -> Result<flow::FlowView, String> {
-    check_slug(&slug)?;
-    Ok(flow::view(&state.0.store, &slug))
-}
-
-/// Build plan: move to the Plan step and open the item's planning session.
-#[tauri::command]
-pub async fn build_plan(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
-    check_slug(&slug)?;
-    let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        flow::start_plan(&s.store, &slug)?;
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Plan).map_err(err)
-    })
-    .await
-    .map_err(err)?
-}
-
-/// Implement: lock the plan, move to the Artifact step and open the build session beside the
-/// planning one. `Some(unsettled)` means it wants a confirmation first (call again with `force`).
-#[tauri::command]
-pub async fn implement(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Option<flow::Unsettled>, String> {
-    check_slug(&slug)?;
-    let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(u) = flow::implement(&s.store, &slug, force.unwrap_or(false))? {
-            return Ok(Some(u));
+        let tools = s.tools();
+        // An older item's plan and Artifact become its doc the first time it's shown.
+        if let Err(e) = crate::itemdoc::ensure(&tools, &s.store, &slug) {
+            eprintln!("docket: item doc of {slug}: {e}");
         }
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug, flow::Mode::Build).map_err(err)?;
-        Ok(None)
+        let doc = crate::itemdoc::read(&s.store, &slug);
+        let authors = crate::itemdoc::authors(&tools, &s.store, &slug);
+        flow::view(&s.store, &slug, doc, authors)
+    })
+    .await
+    .map_err(err)
+}
+
+/// Start: open the item's session and, the first time, send it its opening prompt.
+#[tauri::command]
+pub async fn start_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::itemdoc::ensure(&s.tools(), &s.store, &slug)?;
+        flow::start(&s.store, &slug)?;
+        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err)
     })
     .await
     .map_err(err)?
 }
 
+/// Save your edit of the item doc as a version, and take it as seen.
 #[tauri::command]
-pub fn save_doc(state: State<AppState>, slug: String, doc: String, text: String) -> Result<(), String> {
+pub async fn save_doc(state: State<'_, AppState>, slug: String, text: String) -> Result<(), String> {
     check_slug(&slug)?;
-    flow::save_doc(&state.0.store, &slug, &doc, &text)
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::itemdoc::write(&s.tools(), &s.store, &slug, &text, flow::Author::You, "Edited the doc")?;
+        flow::mark_seen(&s.store, &slug, &text)
+    })
+    .await
+    .map_err(err)?
 }
 
+/// You've seen the item doc as it is now.
 #[tauri::command]
-pub fn mark_seen(state: State<AppState>, slug: String, doc: String) -> Result<(), String> {
+pub fn mark_seen(state: State<AppState>, slug: String) -> Result<(), String> {
     check_slug(&slug)?;
-    flow::mark_seen(&state.0.store, &slug, &doc)
+    let text = crate::itemdoc::read(&state.0.store, &slug).unwrap_or_default();
+    flow::mark_seen(&state.0.store, &slug, &text)
+}
+
+/// Every version of the item doc, newest first.
+#[tauri::command]
+pub async fn doc_history(state: State<'_, AppState>, slug: String) -> Result<Vec<crate::itemdoc::Version>, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::history(&s.tools(), &s.store, &slug)).await.map_err(err)?
+}
+
+/// The item doc's text at a version.
+#[tauri::command]
+pub async fn doc_version(state: State<'_, AppState>, slug: String, id: String) -> Result<String, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::at(&s.tools(), &s.store, &slug, &id)).await.map_err(err)?
+}
+
+/// Restore an earlier version of the item doc, as a new version.
+#[tauri::command]
+pub async fn restore_doc(state: State<'_, AppState>, slug: String, id: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::itemdoc::restore(&s.tools(), &s.store, &slug, &id)?;
+        let text = crate::itemdoc::read(&s.store, &slug).unwrap_or_default();
+        flow::mark_seen(&s.store, &slug, &text)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -686,18 +717,14 @@ pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<
         .map_err(err)?
 }
 
-/// Whether one of the item's Claude sessions is alive in Herdr (without a mode: any of them).
+/// Whether the item's Claude session is alive in Herdr.
 #[tauri::command]
-pub async fn session_alive(state: State<'_, AppState>, slug: String, mode: Option<flow::Mode>) -> Result<bool, String> {
+pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<bool, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use crate::session::Herdr;
-        let h = s.herdr();
-        match mode {
-            Some(m) => h.agent_alive(&session::mode_agent(&slug, m)),
-            None => session::item_agents(&slug).iter().any(|a| h.agent_alive(a)),
-        }
+        s.herdr().agent_alive(&session::agent_name(&slug))
     })
     .await
     .map_err(err)
@@ -708,14 +735,11 @@ fn item_cwd(store: &Store, slug: &str) -> std::path::PathBuf {
     crate::flow::doc_dir(store, slug)
 }
 
-/// Where an item's terminal opens: on the Artifact step, its worktree (the first directory its
-/// docket's workspaces prepared) once it has one; otherwise its folder.
-fn shell_cwd(store: &Store, slug: &str, step: Option<&str>) -> std::path::PathBuf {
+/// Where an item's terminal opens: its worktree (the first directory its docket's workspaces
+/// prepared) once it has one; otherwise its folder.
+fn shell_cwd(store: &Store, slug: &str) -> std::path::PathBuf {
     let worktree = || store.read_item(slug).ok().flatten()?.docket?.dirs.into_iter().find(|d| d.is_dir());
-    match step {
-        Some("artifact") => worktree().unwrap_or_else(|| item_cwd(store, slug)),
-        _ => item_cwd(store, slug),
-    }
+    worktree().unwrap_or_else(|| item_cwd(store, slug))
 }
 
 /// A folder the file explorer shows for an item.
@@ -770,19 +794,11 @@ pub fn docket_roots(app: AppHandle, state: State<AppState>, name: Option<String>
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum TermKind {
-    /// Attach to one of the item's Claude sessions (without a mode: whichever runs, build first).
-    Chat {
-        slug: String,
-        #[serde(default)]
-        mode: Option<flow::Mode>,
-    },
-    /// A plain login shell in the item's folder in its docket, or with `step: "artifact"` in its
-    /// worktree (the first directory its docket's workspaces prepared).
-    Shell {
-        slug: String,
-        #[serde(default)]
-        step: Option<String>,
-    },
+    /// Attach to the item's Claude session.
+    Chat { slug: String },
+    /// A plain login shell in the item's worktree (the first directory its docket's workspaces
+    /// prepared), or its folder before it has one.
+    Shell { slug: String },
     /// Attach to any named Herdr agent (the Settings session).
     Agent { agent: String },
     /// A plain login shell in the Docket folder: the all-dockets view, when no item is selected.
@@ -835,8 +851,8 @@ pub fn pty_spawn(
         c
     };
     let mut cmd = match &term {
-        TermKind::Chat { slug, mode } => {
-            let agent = session::chat_agent(&st.herdr(), slug, *mode);
+        TermKind::Chat { slug } => {
+            let agent = session::agent_name(slug);
             let mut c = attach(&agent);
             c.cwd(st.store.item_dir(slug));
             c
@@ -849,8 +865,8 @@ pub fn pty_spawn(
         TermKind::Home => login_shell(&st.store.root),
         TermKind::SettingsShell => login_shell(&st.store.root),
         TermKind::DocketShell { name } => login_shell(&st.store.docket_dir(name)),
-        TermKind::Shell { slug, step } => {
-            let mut c = login_shell(&shell_cwd(&st.store, slug, step.as_deref()));
+        TermKind::Shell { slug } => {
+            let mut c = login_shell(&shell_cwd(&st.store, slug));
             c.env("DOCKET_ITEM", st.store.item_dir(slug));
             c
         }
@@ -902,9 +918,9 @@ pub fn observe_start(
 ) -> Result<u32, String> {
     let st = &state.0;
     let agent = match &term {
-        TermKind::Chat { slug, mode } => {
+        TermKind::Chat { slug } => {
             check_slug(slug)?;
-            session::chat_agent(&st.herdr(), slug, *mode)
+            session::agent_name(slug)
         }
         TermKind::Agent { agent } => agent.clone(),
         _ => return Err("only Claude sessions can be watched".into()),
@@ -1290,20 +1306,19 @@ mod tests {
     }
 
     #[test]
-    fn the_artifact_steps_terminal_opens_in_the_worktree() {
+    fn the_items_terminal_opens_in_its_worktree() {
         let t = tempfile::tempdir().unwrap();
         let store = crate::store::Store::new(t.path());
         crate::docket::tests::ready_docket(&store, "docket");
         let mut item = crate::docket::tests::sample_item("manual-0123456789ab");
         store.write_item(&item).unwrap();
         let slug = item.slug.clone();
-        // No worktree yet: every step opens in the item's folder.
-        assert_eq!(super::shell_cwd(&store, &slug, Some("artifact")), store.item_dir(&slug));
+        // No worktree yet: the item's folder.
+        assert_eq!(super::shell_cwd(&store, &slug), store.item_dir(&slug));
         let a = crate::docket::attach(&store, "docket", &item).unwrap();
         item.docket = Some(crate::store::DocketBinding { name: "docket".into(), cwd: a.cwd.clone(), dirs: a.dirs() });
         store.write_item(&item).unwrap();
-        assert_eq!(super::shell_cwd(&store, &slug, None), a.cwd);
-        assert_eq!(super::shell_cwd(&store, &slug, Some("artifact")), a.dirs()[0]);
+        assert_eq!(super::shell_cwd(&store, &slug), a.dirs()[0]);
     }
 
     #[test]

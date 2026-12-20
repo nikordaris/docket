@@ -1,0 +1,381 @@
+//! The item doc: one versioned Markdown doc per item, `doc.md` in the item's data folder.
+//!
+//! The user and the item's session share it for the item's whole life: it starts as a plan and
+//! becomes the record of the work. It's free-form Markdown for people and AI to read; Docket
+//! doesn't parse it. Anything the app needs as data (status, criteria, evidence) comes through
+//! Docket's MCP tools instead.
+//!
+//! # History
+//!
+//! Every change is a version: a commit in a bare git repo in Docket's state,
+//! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only `doc.md`.
+//! Each commit's author is who made the change ([`Author`]: `You` or `Claude`), so `git blame`
+//! says who wrote each line. Reverting restores an old version's text as a new version; history
+//! is never rewritten. git runs with no user or system config, so signing or hooks the user set up
+//! never apply.
+//!
+//! # Who writes it
+//!
+//! - **You:** the app's editor ([`write`]), a restore ([`restore`]), or any other editor. The app
+//!   watches the file and records a change it didn't make as yours ([`record_external`]).
+//! - **Claude:** only through the MCP tools `write_doc` and `edit_doc`. Item sessions can't edit
+//!   the file or the history directly (`hooks.rs` locks both).
+//!
+//! Writes and the watcher take one lock, so a change is recorded under the right author even when
+//! the watcher sees the file before its commit.
+//!
+//! # Migration
+//!
+//! Items from before had `plan.md` and `artifact.md`. [`ensure`] moves them into `doc.md` once,
+//! plan then Artifact, word for word, so comment threads on either still find their text; their
+//! threads move to `doc.md` (see `flow::migrate`).
+use crate::flow::Author;
+use crate::store::{write_atomic, Store};
+use crate::tools::Tools;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The item doc's file name, in the item's data folder.
+pub const DOC: &str = "doc.md";
+/// The doc's history, in Docket's item folder.
+pub const HISTORY: &str = "history.git";
+/// What items had before the item doc.
+const OLD_DOCS: [&str; 2] = ["plan.md", "artifact.md"];
+
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One version of the doc.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    pub id: String,
+    pub author: Author,
+    /// Seconds since the epoch.
+    pub at: u64,
+    pub summary: String,
+}
+
+fn author_name(a: Author) -> &'static str {
+    match a {
+        Author::You => "You",
+        Author::Claude => "Claude",
+    }
+}
+
+fn author_of(name: &str) -> Author {
+    if name == "You" {
+        Author::You
+    } else {
+        Author::Claude
+    }
+}
+
+/// The doc's path: in the item's data folder.
+pub fn path(store: &Store, slug: &str) -> PathBuf {
+    crate::flow::doc_dir(store, slug).join(DOC)
+}
+
+pub fn history_dir(store: &Store, slug: &str) -> PathBuf {
+    store.item_dir(slug).join(HISTORY)
+}
+
+/// git on the doc's history, with the data folder as its work tree and no user or system config.
+fn git(tools: &Tools, store: &Store, slug: &str) -> Command {
+    let mut c = tools.cmd("git");
+    c.arg(format!("--git-dir={}", history_dir(store, slug).display()))
+        .arg(format!("--work-tree={}", crate::flow::doc_dir(store, slug).display()))
+        .args(["-c", "user.name=Docket", "-c", "user.email=docket@localhost", "-c", "commit.gpgsign=false"])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    c
+}
+
+fn run(mut c: Command) -> Result<String, String> {
+    let out = c.output().map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The doc's text, if it has one.
+pub fn read(store: &Store, slug: &str) -> Option<String> {
+    std::fs::read_to_string(path(store, slug)).ok()
+}
+
+/// Make the history if it's missing, and move an older item's plan and Artifact into the doc.
+/// Cheap once done; call it before using the doc.
+pub fn ensure(tools: &Tools, store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)
+}
+
+fn ensure_locked(tools: &Tools, store: &Store, slug: &str) -> Result<(), String> {
+    let h = history_dir(store, slug);
+    if !h.join("HEAD").exists() {
+        std::fs::create_dir_all(store.item_dir(slug)).map_err(|e| e.to_string())?;
+        let mut c = tools.cmd("git");
+        c.args(["init", "-q", "--bare"]).arg(&h).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        run(c)?;
+    }
+    let dir = crate::flow::doc_dir(store, slug);
+    let doc = dir.join(DOC);
+    let olds: Vec<(&str, String)> =
+        OLD_DOCS.iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok().map(|t| (*n, t))).collect();
+    if !doc.exists() && !olds.is_empty() {
+        let text = olds.iter().map(|(_, t)| t.trim_end().to_string()).collect::<Vec<_>>().join("\n\n") + "\n";
+        write_atomic(&doc, text.as_bytes()).map_err(|e| e.to_string())?;
+        let names = olds.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" and ");
+        commit(tools, store, slug, Author::Claude, &format!("Moved {names} into the item doc"))?;
+        crate::flow::migrate(store, slug, &text)?;
+        for (n, _) in &olds {
+            let _ = std::fs::remove_file(dir.join(n));
+        }
+    } else if doc.exists() && head(tools, store, slug).is_none() {
+        // A doc from before its history: its first version.
+        commit(tools, store, slug, Author::You, "Started the item doc")?;
+    }
+    Ok(())
+}
+
+/// The latest version's id, if there is one.
+fn head(tools: &Tools, store: &Store, slug: &str) -> Option<String> {
+    let mut c = git(tools, store, slug);
+    c.args(["rev-parse", "--verify", "-q", "HEAD"]);
+    run(c).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Record the doc as it is on disk as a version by `author`. No change, no version.
+fn commit(tools: &Tools, store: &Store, slug: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    let mut add = git(tools, store, slug);
+    add.args(["add", "-A", "--", DOC]);
+    run(add)?;
+    let mut changed = git(tools, store, slug);
+    changed.args(["diff", "--cached", "--quiet"]);
+    let has_head = head(tools, store, slug).is_some();
+    if has_head && changed.status().map(|s| s.success()).unwrap_or(false) {
+        return Ok(None);
+    }
+    let summary = if summary.trim().is_empty() { "Changed the doc" } else { summary.trim() };
+    let mut c = git(tools, store, slug);
+    c.args(["commit", "-q", "--allow-empty-message"])
+        .arg(format!("--author={} <{}@docket>", author_name(author), author_name(author).to_lowercase()))
+        .args(["-m", summary]);
+    run(c)?;
+    Ok(history_locked(tools, store, slug)?.into_iter().next())
+}
+
+/// Write the doc as `author` and record it as a version. Returns the version, or `None` when the
+/// text didn't change.
+pub fn write(tools: &Tools, store: &Store, slug: &str, text: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    write_atomic(&path(store, slug), text.as_bytes()).map_err(|e| e.to_string())?;
+    commit(tools, store, slug, author, summary)
+}
+
+/// Replace `old` with `new` in the doc, as Claude. `old` must appear exactly once unless `all`.
+pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all: bool, summary: &str) -> Result<Option<Version>, String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    let text = read(store, slug).unwrap_or_default();
+    if old.is_empty() {
+        return Err("`old` is empty: use write_doc to replace the whole doc".into());
+    }
+    let n = text.matches(old).count();
+    if n == 0 {
+        return Err("`old` isn't in the doc; read it again with read_doc".into());
+    }
+    if n > 1 && !all {
+        return Err(format!("`old` is in the doc {n} times; give more context, or set `all`"));
+    }
+    let next = if all { text.replace(old, new) } else { text.replacen(old, new, 1) };
+    write_atomic(&path(store, slug), next.as_bytes()).map_err(|e| e.to_string())?;
+    commit(tools, store, slug, Author::Claude, summary)
+}
+
+/// The file changed on disk: if it isn't the latest version, it was someone outside Docket's own
+/// writes, which is you (sessions can't edit it). Returns whether a version was recorded.
+pub fn record_external(tools: &Tools, store: &Store, slug: &str) -> Result<bool, String> {
+    let _g = lock();
+    if !history_dir(store, slug).join("HEAD").exists() || !path(store, slug).exists() {
+        return Ok(false);
+    }
+    Ok(commit(tools, store, slug, Author::You, "Edited the doc")?.is_some())
+}
+
+/// Every version, newest first.
+pub fn history(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>, String> {
+    let _g = lock();
+    if !history_dir(store, slug).join("HEAD").exists() {
+        return Ok(vec![]);
+    }
+    history_locked(tools, store, slug)
+}
+
+fn history_locked(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>, String> {
+    if head(tools, store, slug).is_none() {
+        return Ok(vec![]);
+    }
+    let mut c = git(tools, store, slug);
+    c.args(["log", "--format=%H%x1f%an%x1f%at%x1f%s", "--", DOC]);
+    Ok(run(c)?
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\u{1f}');
+            Some(Version {
+                id: f.next()?.to_string(),
+                author: author_of(f.next()?),
+                at: f.next()?.parse().ok()?,
+                summary: f.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+fn check_id(id: &str) -> Result<(), String> {
+    if id.len() >= 7 && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(format!("no version `{id}`"))
+    }
+}
+
+/// The doc's text at version `id`.
+pub fn at(tools: &Tools, store: &Store, slug: &str, id: &str) -> Result<String, String> {
+    check_id(id)?;
+    let _g = lock();
+    let mut c = git(tools, store, slug);
+    c.args(["show", &format!("{id}:{DOC}")]);
+    run(c).map_err(|_| format!("no version `{id}`"))
+}
+
+/// Restore version `id` as a new version by you. History stays as it was.
+pub fn restore(tools: &Tools, store: &Store, slug: &str, id: &str) -> Result<Option<Version>, String> {
+    let text = at(tools, store, slug, id)?;
+    write(tools, store, slug, &text, Author::You, &format!("Restored version {}", &id[..7]))
+}
+
+/// Who wrote each line of the latest version.
+pub fn authors(tools: &Tools, store: &Store, slug: &str) -> Vec<Author> {
+    let _g = lock();
+    if head(tools, store, slug).is_none() {
+        return vec![];
+    }
+    let mut c = git(tools, store, slug);
+    c.args(["blame", "--line-porcelain", "HEAD", "--", DOC]);
+    run(c)
+        .map(|out| out.lines().filter_map(|l| l.strip_prefix("author ")).map(author_of).collect())
+        .unwrap_or_default()
+}
+
+/// Whether `p` is an item doc's history (for the watcher, which ignores it).
+pub fn in_history(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == HISTORY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(t: &tempfile::TempDir) -> (Store, &'static str) {
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        store.write_item(&crate::docket::tests::sample_item(slug)).unwrap();
+        (store, slug)
+    }
+
+    #[test]
+    fn every_change_is_a_version_by_its_author() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        let v1 = write(&tools, &store, slug, "# Plan\n\nUse a queue.\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
+        assert_eq!((v1.author, v1.summary.as_str()), (Author::Claude, "Wrote the plan"));
+        assert!(write(&tools, &store, slug, "# Plan\n\nUse a queue.\n", Author::You, "same").unwrap().is_none(), "no change, no version");
+        edit(&tools, &store, slug, "a queue", "a stack", false, "").unwrap().unwrap();
+        assert_eq!(read(&store, slug).unwrap(), "# Plan\n\nUse a stack.\n");
+        let h = history(&tools, &store, slug).unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].summary, "Changed the doc");
+        assert_eq!(at(&tools, &store, slug, &h[1].id).unwrap(), "# Plan\n\nUse a queue.\n");
+
+        // You edit it elsewhere; the watcher records that as yours, and blame credits the line.
+        std::fs::write(path(&store, slug), "# Plan\n\nUse a stack.\nAnd test it.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert!(!record_external(&tools, &store, slug).unwrap(), "already recorded");
+        assert_eq!(authors(&tools, &store, slug), [Author::Claude, Author::Claude, Author::Claude, Author::You]);
+    }
+
+    #[test]
+    fn edits_need_a_unique_passage() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write(&tools, &store, slug, "a a b\n", Author::You, "").unwrap();
+        assert!(edit(&tools, &store, slug, "a", "c", false, "").unwrap_err().contains("2 times"));
+        assert!(edit(&tools, &store, slug, "z", "c", false, "").unwrap_err().contains("isn't in the doc"));
+        edit(&tools, &store, slug, "a", "c", true, "").unwrap();
+        assert_eq!(read(&store, slug).unwrap(), "c c b\n");
+    }
+
+    #[test]
+    fn restoring_adds_a_version_and_keeps_history() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        let first = write(&tools, &store, slug, "one\n", Author::Claude, "first").unwrap().unwrap();
+        write(&tools, &store, slug, "two\n", Author::You, "second").unwrap();
+        let back = restore(&tools, &store, slug, &first.id).unwrap().unwrap();
+        assert_eq!(read(&store, slug).unwrap(), "one\n");
+        assert_eq!(back.author, Author::You);
+        assert_eq!(back.summary, format!("Restored version {}", &first.id[..7]));
+        let h = history(&tools, &store, slug).unwrap();
+        assert_eq!(h.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>()[1..], ["second", "first"]);
+        assert!(at(&tools, &store, slug, "nothex").is_err());
+        assert!(restore(&tools, &store, slug, "0123456789abcdef").is_err());
+    }
+
+    #[test]
+    fn the_plan_and_artifact_move_into_the_doc_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        let dir = store.item_dir(slug);
+        std::fs::write(dir.join("plan.md"), "# Plan\n\nDo X.\n").unwrap();
+        std::fs::write(dir.join("artifact.md"), "# Artifact\n\nDid X.\n").unwrap();
+        ensure(&tools, &store, slug).unwrap();
+        assert_eq!(read(&store, slug).unwrap(), "# Plan\n\nDo X.\n\n# Artifact\n\nDid X.\n");
+        assert!(!dir.join("plan.md").exists() && !dir.join("artifact.md").exists());
+        let h = history(&tools, &store, slug).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].summary, "Moved plan.md and artifact.md into the item doc");
+
+        // Done once: a plan.md that shows up later is left alone.
+        std::fs::write(dir.join("plan.md"), "stray").unwrap();
+        ensure(&tools, &store, slug).unwrap();
+        assert!(dir.join("plan.md").exists());
+        assert_eq!(history(&tools, &store, slug).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_doc_from_before_its_history_becomes_the_first_version() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        std::fs::write(path(&store, slug), "mine\n").unwrap();
+        ensure(&tools, &store, slug).unwrap();
+        let h = history(&tools, &store, slug).unwrap();
+        assert_eq!((h.len(), h[0].author), (1, Author::You));
+    }
+}

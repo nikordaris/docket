@@ -19,7 +19,7 @@ import { DocPane } from "./DocPane";
 
 const thread = (o: Partial<Thread> = {}): Thread => ({
   id: "t1",
-  doc: "artifact.md",
+  doc: "doc.md",
   quote: "retries three times",
   by: "you",
   kind: "comment",
@@ -30,24 +30,18 @@ const thread = (o: Partial<Thread> = {}): Thread => ({
 });
 
 function pane(o: Partial<Parameters<typeof DocPane>[0]> = {}) {
-  const onSelect = vi.fn();
   render(
     <DocPane
       slug="s-1"
-      doc="artifact.md"
       text={"# Built\n\nThe client retries three times, then gives up."}
-      editable={false}
       empty="none"
       seen={null}
       authors={[]}
       threads={[]}
-      canComment
       queued={0}
-      onSelect={onSelect}
       {...o}
     />,
   );
-  return { onSelect };
 }
 
 function selectText(text: string) {
@@ -77,7 +71,7 @@ describe("DocPane threads", () => {
     fireEvent.change(screen.getByPlaceholderText("Comment on this passage…"), { target: { value: "Tell the user" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() =>
-      expect(api.addComment).toHaveBeenCalledWith("s-1", { doc: "artifact.md", quote: "then gives up", heading: "Built", body: "Tell the user" }),
+      expect(api.addComment).toHaveBeenCalledWith("s-1", { quote: "then gives up", heading: "Built", body: "Tell the user" }),
     );
     cleanup();
     pane({ queued: 2 });
@@ -114,24 +108,31 @@ describe("DocPane threads", () => {
     await waitFor(() => expect(api.discardComment).toHaveBeenCalledWith("s-1", "m5"));
   });
 
-  it("plan threads are read-only after the lock, and selections go to the chat", () => {
-    const { onSelect } = pane({ doc: "plan.md", canComment: false, threads: [thread({ doc: "plan.md", readonly: true })] });
+  it("a thread left on a plan that locked, in an older item, stays read-only", () => {
+    pane({ threads: [thread({ readonly: true })] });
     expect(screen.getByText(/Read-only/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
-    selectText("then gives up");
-    expect(onSelect).toHaveBeenCalled();
-    expect(screen.queryByPlaceholderText("Comment on this passage…")).toBeNull();
+  });
+
+  it("edits the doc and saves it as a version, or writes it when there's none yet", async () => {
+    pane();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    cleanup();
+    pane({ text: null, empty: "No doc yet." });
+    expect(screen.getByText("No doc yet.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Write it" })).toBeTruthy();
   });
 
   it("says what happens after Submit: sending, then waiting for Claude's reply", () => {
     const sent = (state: "submitted" | "delivered") => thread({ messages: [{ id: "m1", author: "you", body: "Why three?", at: 0, state }] });
     pane({ threads: [sent("submitted")] });
-    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the build session…");
+    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the item's session…");
     expect(screen.getByText("sending…")).toBeTruthy();
     cleanup();
     pane({ threads: [sent("delivered")] });
-    expect(screen.getByRole("status").textContent).toContain("The build session has your comment; waiting for its reply.");
+    expect(screen.getByRole("status").textContent).toContain("The item's session has your comment; waiting for its reply.");
     expect(screen.getByText("delivered · waiting for Claude")).toBeTruthy();
     cleanup();
     // Once Claude replies, nothing is pending.
@@ -142,15 +143,11 @@ describe("DocPane threads", () => {
   it("collapses a thread when it's resolved and unmarks its passage, until you open it again", () => {
     const props = {
       slug: "s-1",
-      doc: "artifact.md" as const,
       text: "# Built\n\nThe client retries three times, then gives up.",
-      editable: false,
       empty: "none",
       seen: null,
       authors: [],
-      canComment: true,
       queued: 0,
-      onSelect: () => {},
     };
     const r = render(<DocPane {...props} threads={[thread()]} />);
     fireEvent.click(screen.getByText("Why three?"));
@@ -175,7 +172,7 @@ describe("DocPane highlights", () => {
     pane({ text: now, seen: before });
     const changed = Array.from(document.querySelectorAll(".doc .changed")).map((e) => e.textContent);
     expect(changed).toEqual(["The client retries three times.", "three"]);
-    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith("s-1", "artifact.md"));
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith("s-1"));
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
     expect(document.querySelectorAll(".doc .changed")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Mark read" })).toBeNull();
@@ -188,7 +185,7 @@ describe("DocPane highlights", () => {
 
   it("shows Claude's blocks only where you've written some of the doc too", () => {
     const mixed: ("you" | "claude")[] = ["you", "you", "claude", "you", "you", "claude", "claude"];
-    pane({ doc: "plan.md", text: now, seen: now, authors: mixed });
+    pane({ text: now, seen: now, authors: mixed });
     expect(Array.from(document.querySelectorAll(".doc .by-claude")).map((e) => e.textContent)).toEqual([
       "The client retries three times.",
       "two",

@@ -1,22 +1,9 @@
-/** The item's flow (Item → Plan → Artifact) as the item tab needs it. Pure. */
-import { ARTIFACT_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type FlowDoc, type Item, type Mode, type Stage, type Step } from "./api";
+/** The item tab's views and the item's session, as the item tab needs them. Pure. */
+import { threadOpen, type AgentState, type Flow, type Item } from "./api";
 
-export const STEPS: Step[] = ["item", "plan", "artifact"];
-
-/** The steps you can open at this stage; later ones are greyed out. */
-export function reached(stage: Stage): Step[] {
-  return stage === "read" ? ["item"] : stage === "plan" ? ["item", "plan"] : STEPS;
-}
-
-/** The doc a step shows (the item step shows the source's `item.md`, which isn't a flow doc). */
-export function docOf(step: Step): FlowDoc | null {
-  return step === "plan" ? PLAN_DOC : step === "artifact" ? ARTIFACT_DOC : null;
-}
-
-/** The item session behind a step; the item step's chat is the docket's session. */
-export function modeOf(step: Step): Mode | null {
-  return step === "plan" ? "plan" : step === "artifact" ? "build" : null;
-}
+/** What the item tab shows: the item doc, the source's copy of the item, or the doc's history. */
+export type View = "doc" | "item" | "history";
+export const VIEWS: View[] = ["doc", "item", "history"];
 
 /** "Issue" or "PR", from the source's tags. */
 export function sourceKind(item: Item): string {
@@ -24,55 +11,45 @@ export function sourceKind(item: Item): string {
   return k === "pr" ? "PR" : k === "issue" ? "Issue" : "Item";
 }
 
-export function docText(flow: Flow, doc: FlowDoc): string | null {
-  return doc === PLAN_DOC ? flow.plan : flow.artifact;
-}
-
 /** The doc changed since you last looked. */
-export function unread(flow: Flow, doc: FlowDoc): boolean {
-  const text = docText(flow, doc);
-  return text !== null && text !== (flow.docs[doc]?.seen ?? "");
+export function unread(flow: Flow): boolean {
+  return flow.doc !== null && flow.doc !== (flow.seen ?? "");
 }
 
-export function openThreads(flow: Flow, doc: FlowDoc): number {
-  return flow.threads.filter((t) => t.doc === doc && threadOpen(t) && t.kind !== "question").length;
+export function openThreads(flow: Flow): number {
+  return flow.threads.filter((t) => threadOpen(t) && t.kind !== "question").length;
 }
 
-export function openQuestions(flow: Flow, doc: FlowDoc): number {
-  return flow.threads.filter((t) => t.doc === doc && threadOpen(t) && t.kind === "question").length;
+export function openQuestions(flow: Flow): number {
+  return flow.threads.filter((t) => threadOpen(t) && t.kind === "question").length;
 }
 
 /** Your messages waiting for Submit. */
-export function queued(flow: Flow, doc?: FlowDoc): number {
-  return flow.threads.filter((t) => !doc || t.doc === doc).flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
+export function queued(flow: Flow): number {
+  return flow.threads.flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 
-/** The step shown for the one chosen: a step not reached yet (or gone) falls back to the item. */
-export function shownStep(flow: Flow | null, step: Step): Step {
-  return reached(flow?.stage ?? "read").includes(step) ? step : "item";
+/** The view shown: the one chosen, else the doc once there is one, else the item. */
+export function shownView(flow: Flow | null, view: View | undefined): View {
+  return view && VIEWS.includes(view) ? view : flow?.doc ? "doc" : "item";
 }
 
-/** The state of the session behind `step` (the docket's for the item step), if Herdr knows it. */
-export function stateFor(states: AgentState[], item: Item, step: Step): AgentState["status"] | null {
-  const mode = modeOf(step);
-  const s = mode
-    ? states.find((x) => x.slug === item.slug && x.mode === mode)
-    : states.find((x) => !x.slug && x.docket === item.docket?.name);
-  return s?.status ?? null;
+/** The state of the item's session, if Herdr knows it. */
+export function stateFor(states: AgentState[], item: Item): AgentState["status"] | null {
+  return states.find((x) => x.slug === item.slug)?.status ?? null;
 }
 
-/** What the header says about the session behind a step. */
-export function statusText(step: Step, status: AgentState["status"] | null): string {
-  const doing = step === "plan" ? "planning" : step === "artifact" ? "building" : "working";
+/** What the header says about the item's session. */
+export function statusText(status: AgentState["status"] | null): string {
   switch (status) {
     case "working":
-      return `Claude is ${doing}`;
+      return "Claude is working";
     case "blocked":
       return "Claude is waiting on you in chat";
     case "idle":
     case "done":
       return "Claude is idle";
     default:
-      return step === "item" ? "" : "No session";
+      return "No session";
   }
 }

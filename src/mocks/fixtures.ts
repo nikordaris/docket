@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // The agents and worker config every docket starts with (the app's own defaults).
@@ -31,14 +31,16 @@ export interface State {
   toolSettings: ToolSettings;
   /** Tools whose check never finishes, to show a row still checking. */
   toolsPending?: string[];
-  /** Each item's flow (stage, plan, Artifact, threads); items not listed are on the Item step. */
+  /** Each item's doc and threads; items not listed have no doc yet. */
   flows: Record<string, Flow>;
+  /** Each item doc's versions, newest first, with their text. */
+  versions: Record<string, { version: Version; text: string }[]>;
   /** What each Claude session is doing. */
   agents: AgentState[];
 }
 
-/** A flow at the start: nothing planned yet. */
-export const emptyFlow = (): Flow => ({ stage: "read", planLockedAt: null, plan: null, artifact: null, docs: {}, threads: [] });
+/** An item at the start: not started, no doc. */
+export const emptyFlow = (): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [] });
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -163,37 +165,47 @@ export function defaultState(): State {
   };
   for (const i of items) for (const d of docs[i.slug]) files[`${itemDir(i.slug)}/${d.name}`] = d.content;
 
-  // Checkout is being built (plan locked, Artifact under way, a question from Claude); the rate-limit
-  // item is being planned (a draft and your comment on it).
+  // Checkout is being built (its doc has the plan and what was built so far, and a question from
+  // Claude); the rate-limit item is being planned (a draft and your comment on it).
   const planning = items[6];
+  const checkoutDoc = `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT}`;
+  const rateLimitAuthors = RATE_LIMIT_PLAN.split("\n").map((l) => (l.startsWith("- **Use middleware") ? "you" : "claude") as "you" | "claude");
   const flows: Record<string, Flow> = {
     [live.slug]: {
-      stage: "build",
-      planLockedAt: NOW / 1000 - 40 * 60,
-      plan: CHECKOUT_PLAN,
-      artifact: CHECKOUT_ARTIFACT,
-      docs: { "plan.md": { seen: CHECKOUT_PLAN, authors: [] }, "artifact.md": { seen: CHECKOUT_ARTIFACT_SEEN, authors: [] } },
+      started: true,
+      doc: checkoutDoc,
+      seen: `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT_SEEN}`,
+      authors: [],
       threads: CHECKOUT_THREADS,
     },
     [planning.slug]: {
-      stage: "plan",
-      planLockedAt: null,
-      plan: RATE_LIMIT_PLAN,
-      artifact: null,
+      started: true,
+      doc: RATE_LIMIT_PLAN,
       // Claude added the API-key line since you looked; the middleware line is yours.
-      docs: {
-        "plan.md": {
-          seen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
-          authors: RATE_LIMIT_PLAN.split("\n").map((l) => (l.startsWith("- **Use middleware") ? "you" : "claude")),
-        },
-      },
+      seen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
+      authors: rateLimitAuthors,
       threads: [RATE_LIMIT_THREAD],
     },
   };
+  const v = (id: string, author: "you" | "claude", minutes: number, summary: string, text: string) => ({
+    version: { id, author, at: Math.floor(NOW / 1000) - minutes * 60, summary },
+    text,
+  });
+  const versions: Record<string, { version: Version; text: string }[]> = {
+    [live.slug]: [
+      v("c3a1f0e9b2d4c6a8e0f1a2b3c4d5e6f708192a3b", "claude", 4, "Recorded the cart restore and the expired-token notice", checkoutDoc),
+      v("b2f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a392", "claude", 38, "Started the build notes", `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT_SEEN}`),
+      v("a1e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281", "claude", 70, "Wrote the plan", CHECKOUT_PLAN),
+    ],
+    [planning.slug]: [
+      v("f6d5c4b3a2918071f6e5d4c3b2a1908f7e6d5c4b", "claude", 3, "Added per-key limits", RATE_LIMIT_PLAN),
+      v("e5c4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a", "you", 12, "Edited the doc", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "")),
+      v("d4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a29", "claude", 25, "Wrote the plan", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "").replace(/^- \*\*Use middleware.*\n/m, "")),
+    ],
+  };
   const agents: AgentState[] = [
-    { slug: live.slug, mode: "plan", status: "idle" },
-    { slug: live.slug, mode: "build", status: "working" },
-    { slug: planning.slug, mode: "plan", status: "idle" },
+    { slug: live.slug, status: "working" },
+    { slug: planning.slug, status: "idle" },
     { docket: web, status: "idle" },
   ];
 
@@ -240,6 +252,7 @@ export function defaultState(): State {
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
     flows,
+    versions,
     agents,
   };
 }
@@ -275,7 +288,7 @@ const CHECKOUT_ARTIFACT = `${CHECKOUT_ARTIFACT_SEEN}- **Drop carts older than 7 
 
 const CHECKOUT_QUESTION: Thread = {
   id: "t1",
-  doc: "artifact.md",
+  doc: "doc.md",
   quote: "Drop carts older than 7 days.",
   heading: "Decisions",
   by: "claude",
@@ -294,7 +307,7 @@ const CHECKOUT_THREADS: Thread[] = [
   CHECKOUT_QUESTION,
   {
     id: "t2",
-    doc: "artifact.md",
+    doc: "doc.md",
     quote: "merges with any items added while signed out",
     heading: "Changed from the plan",
     by: "you",
@@ -305,7 +318,7 @@ const CHECKOUT_THREADS: Thread[] = [
   },
   {
     id: "t3",
-    doc: "artifact.md",
+    doc: "doc.md",
     quote: "Page load runs before the user id is known.",
     heading: "Decisions",
     by: "you",
@@ -319,7 +332,7 @@ const CHECKOUT_THREADS: Thread[] = [
   },
   {
     id: "t4",
-    doc: "artifact.md",
+    doc: "doc.md",
     quote: "The cart is saved on every keystroke.",
     heading: "What was built",
     by: "you",
@@ -333,7 +346,7 @@ const CHECKOUT_THREADS: Thread[] = [
   },
   {
     id: "t5",
-    doc: "plan.md",
+    doc: "doc.md",
     quote: "No server change is needed, and the cart is small.",
     heading: "Decisions",
     by: "you",
@@ -367,7 +380,7 @@ ${RATE_LIMIT_KEYS}
 
 const RATE_LIMIT_THREAD: Thread = {
   id: "t1",
-  doc: "plan.md",
+  doc: "doc.md",
   quote: "60 requests a minute, burst of 20.",
   heading: "Decisions",
   by: "you",

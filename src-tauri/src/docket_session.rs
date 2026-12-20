@@ -70,8 +70,8 @@ pub fn files(store: &Store, name: &str) -> (String, serde_json::Value) {
          `sourceState`, `source`, `id`, `updatedAt`, `session`, `dir` (the item's folder) and `tags`. Docket \
          rewrites it on every change; read it, don't edit it.\n\
          - `agents/<name>.md`: the docket's agents. Each has YAML frontmatter saying what it may do (`tools`, \
-         `filesystem`, `network`, `secrets`, `outputs`) and a prompt saying what it's for. `plan` and `build` are \
-         what Build plan and Implement start for an item. `worker.md`: which agents an item's worker may start \
+         `filesystem`, `network`, `secrets`, `outputs`) and a prompt saying what it's for. Each item's session runs \
+         `build`; `plan` researches and plans without changing code. `worker.md`: which agents an item's worker may start \
          on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app's file \
          tree; you can't, but can suggest changes.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\

@@ -1,8 +1,11 @@
 //! Agents: what a session is for and what it may do, declared per docket.
 //!
 //! An agent is `dockets/<d>/agents/<name>.md`: YAML frontmatter with its permissions, then its
-//! prompt. Docket ships `plan` and `build` (`src-tauri/defaults/agents/`), the item's planning and
-//! build sessions, and writes them into each docket for the user to edit. The user can add more.
+//! prompt. Docket ships `plan` (researches and plans, changes no code) and `build` (works on the item
+//! end to end), in `src-tauri/defaults/agents/`, and writes them into each docket for the user to
+//! edit. Each item's session runs `build` (`flow::AGENT`). The user can add more. When a default
+//! changes, the old text goes in `defaults/agents/previous/`, so dockets that never edited it get the
+//! new one.
 //! Which agents an item's worker may start, and which need the user's approval, is `worker.md`
 //! (see `worker.rs`).
 //!
@@ -47,6 +50,12 @@ pub const AGENTS: &str = "agents";
 /// The defaults, as each docket starts with them.
 pub const DEFAULTS: &[(&str, &str)] =
     &[(PLAN, include_str!("../defaults/agents/plan.md")), (BUILD, include_str!("../defaults/agents/build.md"))];
+/// Earlier versions of the defaults, word for word. A docket's agent file that still equals one
+/// was never edited, so it becomes the current default.
+const PREVIOUS: &[(&str, &str)] = &[
+    (PLAN, include_str!("../defaults/agents/previous/plan-1.md")),
+    (BUILD, include_str!("../defaults/agents/previous/build-1.md")),
+];
 /// Where dockets kept their opening prompts before agents. Moved into `agents/` on start.
 const OLD_PROMPTS: &str = "prompts";
 
@@ -245,9 +254,10 @@ pub fn load(store: &Store, docket: Option<&str>, name: &str) -> Result<Agent, St
     }
 }
 
-/// Write the default agents into `docket`'s `agents/`, leaving any that exist (they're the
-/// user's). An opening prompt left in the old `prompts/` that the user changed becomes its
-/// agent's body under the default frontmatter; then `prompts/` goes.
+/// Write the default agents into `docket`'s `agents/`, leaving any the user changed. A file that is
+/// still an earlier default, unedited, becomes the current one ([`PREVIOUS`]). An opening prompt
+/// left in the old `prompts/` that the user changed becomes its agent's body under the default
+/// frontmatter; then `prompts/` goes.
 pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
     let dir = dir(store, docket);
     std::fs::create_dir_all(&dir)?;
@@ -255,11 +265,18 @@ pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
     for (name, text) in DEFAULTS {
         let p = dir.join(format!("{name}.md"));
         let old = old_dir.join(format!("{name}.md"));
+        if std::fs::read_to_string(&p).is_ok_and(|t| PREVIOUS.iter().any(|(n, was)| n == name && *was == t)) {
+            write_atomic(&p, text.as_bytes())?;
+        }
         if !p.exists() {
             let default = builtin(name).unwrap();
+            let defaults: Vec<String> = std::iter::once(default.prompt.clone())
+                .chain(PREVIOUS.iter().filter(|(n, _)| n == name).filter_map(|(n, t)| parse(n, t).ok()).map(|a| a.prompt))
+                .map(|p| crate::flow::strip_comments(&p).trim().to_string())
+                .collect();
             let kept = std::fs::read_to_string(&old).ok().filter(|t| {
                 let t = crate::flow::strip_comments(t);
-                !t.trim().is_empty() && t.trim() != crate::flow::strip_comments(&default.prompt).trim()
+                !t.trim().is_empty() && !defaults.iter().any(|d| d == t.trim())
             });
             let out = match kept {
                 Some(body) => format!("---\n{}---\n{body}", split_frontmatter(text).0.unwrap_or_default()),
@@ -280,7 +297,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_defaults_are_todays_planning_and_build_sessions() {
+    fn the_defaults_plan_and_build_and_the_item_session_runs_build() {
         let plan = builtin(PLAN).unwrap().permissions;
         assert_eq!(plan.filesystem, Filesystem::Read);
         assert_eq!(plan.tools.allow, vec!["WebSearch"]);
@@ -289,11 +306,11 @@ mod tests {
         assert!(plan.network.contains(&"github.com".into()) && plan.network.contains(&"registry.npmjs.org".into()));
         let build = builtin(BUILD).unwrap().permissions;
         assert_eq!(build.filesystem, Filesystem::Write);
-        assert_eq!(build.tools.deny, vec!["WebSearch", "WebFetch"]);
+        assert_eq!((build.tools.allow.clone(), build.tools.ask.clone()), (vec!["WebSearch".to_string()], vec!["WebFetch".to_string()]));
         assert_eq!(build.outputs, vec![Output::Push, Output::PullRequest, Output::Comment]);
         assert_eq!(build.network, plan.network);
-        assert!(builtin(PLAN).unwrap().opening_prompt().starts_with("The user pressed Build plan."));
-        assert!(builtin(BUILD).unwrap().opening_prompt().starts_with("The user pressed Implement."));
+        assert!(builtin(PLAN).unwrap().opening_prompt().contains("Change no code."));
+        assert!(builtin(BUILD).unwrap().opening_prompt().starts_with("The user started work on this item."));
     }
 
     #[test]
@@ -369,6 +386,14 @@ mod tests {
         // An unchanged prompt becomes the default file, comments and all.
         assert_eq!(std::fs::read_to_string(path(&store, "web", BUILD)).unwrap(), DEFAULTS[1].1);
 
+        // An earlier default nobody edited becomes today's; an edited one is kept.
+        std::fs::write(path(&store, "web", BUILD), PREVIOUS[1].1).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(path(&store, "web", BUILD)).unwrap(), DEFAULTS[1].1);
+        std::fs::write(path(&store, "web", BUILD), format!("{}\nMine.", PREVIOUS[1].1)).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        assert!(std::fs::read_to_string(path(&store, "web", BUILD)).unwrap().ends_with("Mine."));
+
         // Starting again keeps the user's files.
         std::fs::write(path(&store, "web", BUILD), "---\nfilesystem: read\n---\nLook only.").unwrap();
         ensure_defaults(&store, "web").unwrap();
@@ -389,6 +414,6 @@ mod tests {
         assert!(e.contains("deploy.md"), "names the file: {e}");
         // An emptied body sends the default's prompt.
         std::fs::write(path(&store, "web", PLAN), "---\nfilesystem: read\n---\n<!-- nothing -->\n").unwrap();
-        assert!(load(&store, Some("web"), PLAN).unwrap().opening_prompt().starts_with("The user pressed Build plan."));
+        assert!(load(&store, Some("web"), PLAN).unwrap().opening_prompt().contains("Change no code."));
     }
 }

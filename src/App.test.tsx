@@ -13,9 +13,9 @@ let dockets = [{ name: "web", plugins: [] }];
 let docketsGate: Promise<void> | null = null;
 /** The dockets whose file roots were asked for. */
 const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
-/** The open item's flow (null: none yet), and which of its sessions are running. */
+/** The open item's flow (null: none yet), and whether its session is running. */
 let flow: unknown = null;
-let alive: string[] = [];
+let alive = false;
 const termMounts = vi.hoisted(() => [] as string[]);
 vi.mock("./lib/api", () => ({
   api: new Proxy(
@@ -33,7 +33,7 @@ vi.mock("./lib/api", () => ({
               : k === "readFlow"
                 ? async () => flow
                 : k === "sessionAlive"
-                  ? async (_slug: string, mode: string) => alive.includes(mode)
+                  ? async () => alive
                   : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
     },
   ),
@@ -44,12 +44,12 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./ItemTab", () => ({
-  ItemTab: ({ onStep }: { onStep: (s: string) => void }) => (
+  ItemTab: ({ onView }: { onView: (v: string) => void }) => (
     <div>
       item tab
-      {["item", "plan", "artifact"].map((s) => (
-        <button key={s} onClick={() => onStep(s)}>
-          step {s}
+      {["doc", "item", "history"].map((v) => (
+        <button key={v} onClick={() => onView(v)}>
+          view {v}
         </button>
       ))}
     </div>
@@ -58,8 +58,8 @@ vi.mock("./ItemTab", () => ({
 vi.mock("./Term", async () => {
   const { useEffect } = await import("react");
   return {
-    Term: ({ spec }: { spec: { kind: string; mode?: string } }) => {
-      const name = `term:${spec.kind}${spec.mode ? `:${spec.mode}` : ""}`;
+    Term: ({ spec }: { spec: { kind: string } }) => {
+      const name = `term:${spec.kind}`;
       useEffect(() => void termMounts.push(name), [name]);
       return <div>{name}</div>;
     },
@@ -169,7 +169,7 @@ afterEach(() => {
   dockets = [{ name: "web", plugins: [] }];
   rootsAsked.length = 0;
   flow = null;
-  alive = [];
+  alive = false;
   item.docket = null;
   termMounts.length = 0;
   docketsGate = null;
@@ -429,7 +429,6 @@ describe("tabs and history", () => {
 });
 
 describe("item chat panel", () => {
-  const building = { stage: "build", planLockedAt: 1, plan: "# P", artifact: "# A", docs: {}, threads: [] };
   const openItem = async () => {
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("item tab");
@@ -446,46 +445,27 @@ describe("item chat panel", () => {
     expect(chatPanel()).not.toBeNull();
   });
 
-  it("follows the step: docket, planning, then build session, keeping each chat running", async () => {
-    flow = building;
-    alive = ["plan", "build"];
+  it("shows the item's session whatever the view, and keeps it running", async () => {
+    flow = { started: true, doc: "# P", seen: null, authors: [], threads: [] };
+    alive = true;
     localStorage.setItem("docket.itemChat", "1");
     render(<App />);
     await openItem();
-    expect(await screen.findByText(/isn't in a docket/)).toBeTruthy();
-
-    fireEvent.click(screen.getByText("step plan"));
-    expect(await screen.findByText("Planning · Item A")).toBeTruthy();
-    expect(await screen.findByText("term:chat:plan")).toBeTruthy();
-
-    fireEvent.click(screen.getByText("step artifact"));
-    expect(await screen.findByText("Build · Item A")).toBeTruthy();
-    expect(await screen.findByText("term:chat:build")).toBeTruthy();
-    // The planning chat is hidden, not closed.
-    expect((screen.getByText("term:chat:plan").closest(".chat-pane") as HTMLElement).hidden).toBe(true);
-
-    fireEvent.click(screen.getByText("step plan"));
-    await waitFor(() => expect((screen.getByText("term:chat:plan").closest(".chat-pane") as HTMLElement).hidden).toBe(false));
-    expect(termMounts.filter((t) => t === "term:chat:plan")).toHaveLength(1);
+    expect(await screen.findByText("term:chat")).toBeTruthy();
+    fireEvent.click(screen.getByText("view history"));
+    fireEvent.click(screen.getByText("view item"));
+    expect(screen.getByText("term:chat")).toBeTruthy();
+    expect(termMounts.filter((t) => t === "term:chat")).toHaveLength(1);
   });
 
-  it("offers to start a step's session that isn't running", async () => {
-    flow = { ...building, stage: "plan", artifact: null };
+  it("offers to open the item's session when it isn't running", async () => {
+    flow = { started: false, doc: null, seen: null, authors: [], threads: [] };
+    alive = false;
     localStorage.setItem("docket.itemChat", "1");
     render(<App />);
     await openItem();
-    fireEvent.click(screen.getByText("step plan"));
-    expect(await screen.findByRole("button", { name: "Start planning session" })).toBeTruthy();
-    // The Artifact isn't reached yet: that step falls back to the item.
-    fireEvent.click(screen.getByText("step artifact"));
-    expect(await screen.findByText(/isn't in a docket/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Open session" })).toBeTruthy();
+    expect(screen.getByText(/isn't|no docket/)).toBeTruthy();
   });
 
-  it("shows the docket's session on the item step", async () => {
-    item.docket = { name: "web", cwd: "/d", dirs: [] };
-    localStorage.setItem("docket.itemChat", "1");
-    render(<App />);
-    await openItem();
-    expect(await screen.findByText("Docket · web")).toBeTruthy();
-  });
 });

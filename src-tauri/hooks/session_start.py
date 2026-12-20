@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Claude Code SessionStart hook: tell Claude which Docket item this session is for.
 
-Usage: session_start.py <Docket's item folder> [plan|build]
+Usage: session_start.py <Docket's item folder> [ignored]
 
-Reads item.json there, context.json (written by Docket when it opens the session: the item's data
-folder and what each workspace plugin prepared for it) and flow.json (the item's stage). The second
-argument says which of the item's two sessions this is.
+Reads item.json there and context.json (written by Docket when it opens the session: the item's
+data folder and what each workspace plugin prepared for it). Sessions from before one session per
+item pass a second argument (plan or build); it's ignored.
 """
 import json
 import os
@@ -20,39 +20,26 @@ def load(path):
         return {}
 
 
-PLAN_RULES = """You are this item's planning session. Docket shows the item in three steps: the item itself, the
-plan ({plan}) and the Artifact. You research and write the plan; a separate build session builds it later.
-- Change no code: the worktrees are read-only to you. Read the code, and research on the web (WebSearch;
-  WebFetch asks the user first).
-- Write the plan in {plan} as conclusions: what to build and the decisions behind it, not progress or
-  step-by-step status. The user edits it and comments on it too.
-- The build session won't have your context. Name the relevant files, and include the doc snippets and
-  links the plan depends on, so the plan stands on its own.
-- Look for work already done on this item, such as open pull requests that reference it, and start the plan
-  with an "## Existing work" section. For each one: its link, branch (and fork owner, if any), author,
-  last update, what it already does and how far along it is, and its review and CI state. Then say where
-  the build picks up: continue on a PR's branch (name it), build on top of it, or start fresh, and why.
-  The user decides by editing that section or commenting on it. If you found none, say so and where you
-  looked. Read PRs with gh (`gh pr view`, `gh pr diff`); don't fetch or check out branches here."""
+SESSION_RULES = """You are this item's session: you research, plan and build it, working with the user through
+the item doc. The item doc is {doc}. You and the user share it for the item's whole life, and Docket keeps
+every version of it.
+- Read it with the docket `read_doc` tool (or the Read tool). Change it only with the docket `edit_doc` tool
+  (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change; you can't
+  edit the file itself. The user edits it and comments on it too, so read it again before changing it.
+- Write conclusions: what to build and the decisions behind it, then what was built and why, and what changed
+  from the plan. Not progress or step-by-step status.
+- Look for work already done on this item, such as open pull requests that reference it, and start the doc
+  with an "## Existing work" section. For each one: its link, branch (and fork owner, if any), author, last
+  update, what it already does and how far along it is, and its review and CI state. Then say where the work
+  picks up: continue on a PR's branch (name it), build on top of it, or start fresh, and why. If you found
+  none, say so and where you looked. To continue a pull request, check out its branch in the worktree first
+  (`gh pr checkout <number>`) and commit there; pushing asks the user.
+- Decide by default, and record each choice and why in the doc.
+- Ask only about real product or design preferences: a thread on the doc with the docket `add_comment` tool,
+  kind="question", and `pick`: what you would choose and why. Then keep working on whatever doesn't depend
+  on the answer. A reply picks the work back up."""
 
-PLAN_LOCKED = """The user pressed Implement: the plan ({plan}) is locked, read-only to you and to them, and the
-build session is building it. Help with questions and research in chat; suggest changes to the plan in chat."""
-
-BUILD_RULES = """You are this item's build session. The plan ({plan}) is locked and read-only; implement it.
-You have no web access. A separate planning session wrote the plan; you don't share its context.
-- Keep {artifact} (the Artifact) as an account of what was actually built and why: decisions and
-  conclusions, never progress or step-by-step status. It changes only together with the code, and has a
-  "Changed from the plan" section.
-- Pick up where the plan's "Existing work" section says. To continue a pull request, check out its
-  branch in the worktree first (`gh pr checkout <number>`) and commit there; pushing asks the user. If
-  the worktree is already on that branch, carry on.
-- Decide by default, and record each choice and why in the Artifact.
-- Ask only about real product or design preferences: a thread on the Artifact with the docket
-  `add_comment` tool, kind="question", and `pick`: what you would choose and why. Then keep building
-  whatever doesn't depend on the answer; stop only when nothing else is left. A reply picks the work
-  back up."""
-
-THREAD_RULES = """The user comments on the plan and the Artifact in threads, in Docket. Their comments and replies reach you
+THREAD_RULES = """The user comments on the item doc in threads, in Docket. Their comments and replies reach you
 as hook context or a prompt, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
 even when you change nothing; change the doc or the code only if you agree, or the user asks.
 Only the user resolves a thread. A reply to your question means pick that work back up. Never edit comments.json."""
@@ -87,10 +74,8 @@ def existing_work(tags):
 
 def main():
     item = sys.argv[1]
-    mode = sys.argv[2] if len(sys.argv) > 2 else None
     rec = load(os.path.join(item, "item.json"))
     ctx = load(os.path.join(item, "context.json"))
-    flow = load(os.path.join(item, "flow.json"))
     data = ctx.get("dataDir") or item
     tags = dict(rec.get("tags") or {})
     tags.update(rec.get("userTags") or {})
@@ -130,20 +115,11 @@ def main():
     if rec.get("sourceState") == "closed":
         lines.append("This item is closed at the source. Tell the user; they decide whether it is done or declined.")
     lines.append("Docket's sources are read-only: do not post, comment, push or merge unless the user asks.")
-    docs = {"plan": os.path.join(data, "plan.md"), "artifact": os.path.join(data, "artifact.md")}
-    if mode:
-        lines.append(f"The item's plan is {docs['plan']}, and its Artifact is {docs['artifact']}.")
-    if mode == "plan":
-        found = existing_work(tags)
-        if found:
-            lines.append(found)
-        lines.append(PLAN_RULES.format(**docs))
-        if flow.get("stage") == "build":
-            lines.append(PLAN_LOCKED.format(**docs))
-    elif mode == "build":
-        lines.append(BUILD_RULES.format(**docs))
-    if mode:
-        lines.append(THREAD_RULES)
+    found = existing_work(tags)
+    if found:
+        lines.append(found)
+    lines.append(SESSION_RULES.format(doc=os.path.join(data, "doc.md")))
+    lines.append(THREAD_RULES)
     print("\n".join(lines))
 
 

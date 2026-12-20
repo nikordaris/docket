@@ -1,120 +1,58 @@
-//! An item's flow: Item → Plan → Artifact.
+//! An item's work with its Claude session: the comment threads on the item doc, what you've seen
+//! of it, and getting comments and the opening prompt to the session.
 //!
-//! You read the item, press Build plan, shape `plan.md` with Claude, then press Implement: the plan
-//! locks and Claude builds, keeping `artifact.md` as an account of what was built and why. You
-//! steer both docs with comment threads.
-//!
-//! The docs live in the item's data folder (Claude's working directory). Docket's own state lives
-//! in `items/<slug>/`, which item sessions can't edit:
-//! - `flow.json`: the stage, when the plan locked, and per doc what you last saw and who wrote
-//!   each line.
+//! The item doc itself (`doc.md`, and its history) is `itemdoc.rs`. Docket's own state lives in
+//! `items/<slug>/`, which the item's session can't edit:
+//! - `flow.json`: whether the session was started, and what of the doc you last saw.
 //! - `comments.json`: the threads. Only Docket writes it.
-//! - `outbox/<session>/*.json`: submitted comments (and opening prompts) waiting for a session.
+//! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
 //!   delivered once. Docket then marks its messages delivered.
 //!
-//! # Sessions
+//! # The session
 //!
-//! Build plan starts the item's planning session, which runs the docket's `plan` agent: by default
-//! it researches (WebSearch runs, WebFetch asks first) and writes `plan.md`, but changes no code.
-//! Implement locks the plan and starts the build session beside it, running the `build` agent, by
-//! default with no web access. Each session owns its doc whatever its agent says: the planning
-//! session can't edit the Artifact, nor the build session the plan. They are separate
-//! Herdr agents (`dk-<hash>-plan`, `dk-<hash>-build`), each with its own conversation, settings
-//! (`items/<slug>/settings.<mode>.json`) and MCP caller (`item:<slug>:<mode>`), and both last for
-//! the item's life. They share no context, so the plan names the files and includes the snippets
-//! and links it depends on.
-//!
-//! The plan starts with **Existing work**: the open PRs already working on the item, each with its
-//! branch, its state, and where the build picks up (continue on its branch, build on top of it, or
-//! start fresh). The build session checks out the branch it's told to continue before changing code.
-//!
-//! # Prompts
-//!
-//! What Build plan and Implement ask is up to the user: it's the body of the docket's `plan` and
-//! `build` agents (`agents/plan.md`, `agents/build.md`, see `agent.rs`), whose frontmatter also says
-//! what each session may do. They're sent as written (`<!-- comments -->` aside). The item's details
-//! are already in each session's context, so a prompt just says "the item's document" or "the
-//! plan". An empty body means the default.
+//! Each item has one Claude session, running the docket's [`AGENT`] agent (see `agent.rs`): it
+//! researches, plans and builds, and keeps the item doc, in one conversation for the item's life.
+//! There are no stages and nothing locks: the work goes back and forth as it needs to, and the
+//! doc's history covers that. Start opens the session and queues its opening prompt (the agent's
+//! prompt body) the first time only.
 //!
 //! # Comments
 //!
-//! Comments queue until Submit, which writes one batch per session to `outbox/<plan|build>/`. See
-//! `delivery.rs` for how batches reach a session. Claude replies with `reply_comment` and asks with
-//! `add_comment`; only the user resolves a thread.
+//! You comment on passages of the item doc. Comments queue until Submit, which writes one batch
+//! to `outbox/`; see `delivery.rs` for how batches reach the session. Claude replies with
+//! `reply_comment` and asks with `add_comment`; only you resolve a thread.
+//!
+//! # Older layouts
+//!
+//! Items had a planning and a build session, with `plan.md` and `artifact.md`, stages, and a plan
+//! that locked at Implement. `itemdoc::ensure` moves the docs into `doc.md` and calls [`migrate`],
+//! which points their threads at it and moves batches left in `outbox/plan` and `outbox/build` into
+//! `outbox/`. Threads made read-only when a plan locked stay read-only. An item that had a stage
+//! past reading counts as started.
+use crate::itemdoc::DOC;
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const PLAN: &str = "plan.md";
-pub const ARTIFACT: &str = "artifact.md";
+/// The agent every item session runs.
+pub const AGENT: &str = crate::agent::BUILD;
 pub const FLOW_FILE: &str = "flow.json";
 pub const COMMENTS_FILE: &str = "comments.json";
 pub const OUTBOX: &str = "outbox";
 pub const DELIVERED: &str = "delivered";
+/// Where each of the two old sessions had its outbox (`outbox/<name>/`).
+const OLD_OUTBOXES: [&str; 2] = ["plan", "build"];
 
 /// One lock for every item's flow and comments: changes are small and rare, and the watcher, the
-/// UI and MCP calls can all race on the same files.
+/// UI and MCP calls can all race on the same files. Never call into `itemdoc` while holding it:
+/// `itemdoc` calls [`migrate`] under its own lock.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Stage {
-    /// Reading the item. No item session yet.
-    #[default]
-    Read,
-    /// Shaping the plan with the planning session.
-    Plan,
-    /// The plan is locked; the build session builds and keeps the Artifact.
-    Build,
-}
-
-/// Which of the item's two Claude sessions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Plan,
-    Build,
-}
-
-impl Mode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mode::Plan => "plan",
-            Mode::Build => "build",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Mode> {
-        match s {
-            "plan" => Some(Mode::Plan),
-            "build" => Some(Mode::Build),
-            _ => None,
-        }
-    }
-
-    /// The doc this session writes and whose threads it answers.
-    pub fn doc(self) -> &'static str {
-        match self {
-            Mode::Plan => PLAN,
-            Mode::Build => ARTIFACT,
-        }
-    }
-
-    /// The session that answers threads on `doc`.
-    pub fn for_doc(doc: &str) -> Option<Mode> {
-        match doc {
-            PLAN => Some(Mode::Plan),
-            ARTIFACT => Some(Mode::Build),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,27 +68,25 @@ pub struct DocState {
     /// The text when you last looked; what's changed since is highlighted.
     #[serde(default)]
     pub seen: String,
-    /// Who wrote each line of `last`.
-    #[serde(default)]
-    pub authors: Vec<Author>,
-    /// The text `authors` describes.
-    #[serde(default)]
-    pub last: String,
-    /// Hash of the text Docket itself last wrote (your edits); any other change is Claude's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub own_write: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Flow {
+    /// Start has queued the session's opening prompt.
     #[serde(default)]
-    pub stage: Stage,
-    /// When Implement locked the plan (seconds since the epoch).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_locked_at: Option<u64>,
+    pub started: bool,
     #[serde(default)]
     pub docs: BTreeMap<String, DocState>,
+    /// The stage items had before (`read`, `plan` or `build`); read once, never written.
+    #[serde(default, skip_serializing)]
+    stage: Option<String>,
+}
+
+impl Flow {
+    fn started(&self) -> bool {
+        self.started || self.stage.as_deref().is_some_and(|s| s != "read")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,10 +119,16 @@ pub enum Kind {
     Question,
 }
 
+fn doc_name() -> String {
+    DOC.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
+    /// Always the item doc (older threads named the plan or the Artifact; see [`migrate`]).
+    #[serde(default = "doc_name")]
     pub doc: String,
     /// The text it's attached to, and the heading above it.
     pub quote: String,
@@ -200,7 +142,7 @@ pub struct Thread {
     pub pick: Option<String>,
     #[serde(default)]
     pub resolved: bool,
-    /// Plan threads left open at Implement: kept to read, closed to new messages.
+    /// Left open on a plan when it locked, in older items: kept to read, closed to new messages.
     #[serde(default)]
     pub readonly: bool,
     pub messages: Vec<Message>,
@@ -231,7 +173,7 @@ impl Comments {
     }
 }
 
-/// A batch for one session: an opening prompt, or submitted messages with their threads.
+/// A batch for the session: an opening prompt, or submitted messages with their threads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Batch {
@@ -245,29 +187,25 @@ pub struct Batch {
     pub message_ids: Vec<String>,
 }
 
-/// What the UI shows for an item's flow.
+/// What the UI shows for an item's doc and its threads.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowView {
-    pub stage: Stage,
-    pub plan_locked_at: Option<u64>,
-    pub plan: Option<String>,
-    pub artifact: Option<String>,
-    pub docs: BTreeMap<String, DocView>,
+    pub started: bool,
+    /// The item doc's text, if it has one.
+    pub doc: Option<String>,
+    /// What of it you last saw.
+    pub seen: Option<String>,
+    /// Who wrote each line of it.
+    pub authors: Vec<Author>,
     pub threads: Vec<Thread>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct DocView {
-    pub seen: String,
-    pub authors: Vec<Author>,
-}
-
 /// A new thread's first message.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewComment {
+    #[serde(default = "doc_name")]
     pub doc: String,
     pub quote: String,
     #[serde(default)]
@@ -279,16 +217,17 @@ pub struct NewComment {
     pub pick: Option<String>,
 }
 
+impl Default for NewComment {
+    fn default() -> Self {
+        NewComment { doc: doc_name(), quote: String::new(), heading: None, body: String::new(), kind: Kind::default(), pick: None }
+    }
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn hash(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(text.as_bytes()))
-}
-
-/// The item's data folder, where the docs live: its folder in its docket, or Docket's own.
+/// The item's data folder, where the item doc lives: its folder in its docket, or Docket's own.
 pub fn doc_dir(store: &Store, slug: &str) -> PathBuf {
     match store.read_item(slug).ok().flatten().and_then(|i| i.docket) {
         Some(b) if b.cwd.is_dir() => b.cwd,
@@ -296,8 +235,8 @@ pub fn doc_dir(store: &Store, slug: &str) -> PathBuf {
     }
 }
 
-pub fn outbox_dir(store: &Store, slug: &str, mode: Mode) -> PathBuf {
-    store.item_dir(slug).join(OUTBOX).join(mode.as_str())
+pub fn outbox_dir(store: &Store, slug: &str) -> PathBuf {
+    store.item_dir(slug).join(OUTBOX)
 }
 
 pub fn delivered_dir(store: &Store, slug: &str) -> PathBuf {
@@ -328,223 +267,85 @@ fn write_comments(store: &Store, slug: &str, c: &Comments) -> Result<(), String>
     write_json(&store.item_dir(slug).join(COMMENTS_FILE), c).map_err(|e| e.to_string())
 }
 
-fn read_doc(store: &Store, slug: &str, doc: &str) -> Option<String> {
-    std::fs::read_to_string(doc_dir(store, slug).join(doc)).ok()
-}
-
 fn check_doc(doc: &str) -> Result<(), String> {
-    match doc {
-        PLAN | ARTIFACT => Ok(()),
-        _ => Err(format!("no doc `{doc}`: it's {PLAN} or {ARTIFACT}")),
+    if doc == DOC {
+        Ok(())
+    } else {
+        Err(format!("no doc `{doc}`: threads are on {DOC}"))
     }
 }
 
-pub fn view(store: &Store, slug: &str) -> FlowView {
+/// The doc, what you've seen of it, who wrote each line, and the threads. `doc` and `authors`
+/// come from `itemdoc` (read them first: see [`LOCK`]).
+pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>) -> FlowView {
     let _g = lock();
     let f = read(store, slug);
-    let docs = f
-        .docs
-        .iter()
-        .map(|(k, d)| (k.clone(), DocView { seen: d.seen.clone(), authors: d.authors.clone() }))
-        .collect();
     FlowView {
-        stage: f.stage,
-        plan_locked_at: f.plan_locked_at,
-        plan: read_doc(store, slug, PLAN),
-        artifact: read_doc(store, slug, ARTIFACT),
-        docs,
+        started: f.started(),
+        seen: f.docs.get(DOC).map(|d| d.seen.clone()),
+        doc,
+        authors,
         threads: read_comments(store, slug).threads,
     }
 }
 
-/// Build plan: from Read to Plan, with the planning session's first prompt waiting in its outbox.
-/// Pressing it again later changes nothing.
-pub fn start_plan(store: &Store, slug: &str) -> Result<Stage, String> {
+/// Start: queue the session's opening prompt, the first time only. Returns whether it queued it.
+pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     let _g = lock();
     let mut f = read(store, slug);
-    if f.stage == Stage::Read {
-        f.stage = Stage::Plan;
-        write_flow(store, slug, &f)?;
-        enqueue_prompt(store, slug, Mode::Plan, plan_prompt(store, slug))?;
+    if f.started() {
+        return Ok(false);
     }
-    Ok(f.stage)
-}
-
-/// The opening prompt of agent `name` in the item's docket (`agents/<name>.md`, see `agent.rs`),
-/// without comments. The prompts are plain text: the item's details (title, paths, where to look for
-/// existing work) are in the session's own context (`session_start.py`), and the prompts refer to them
-/// in words. A broken agent file sends the default's prompt; opening the session reports the error.
-fn render_prompt(store: &Store, slug: &str, name: &str) -> String {
-    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
-    crate::agent::load(store, docket.as_deref(), name)
-        .or_else(|_| crate::agent::builtin(name).ok_or(()))
-        .map(|a| a.opening_prompt())
-        .unwrap_or_default()
-}
-
-/// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
-pub(crate) fn strip_comments(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find("<!--") {
-        out.push_str(&rest[..i]);
-        match rest[i..].find("-->") {
-            Some(j) => rest = &rest[i + j + 3..],
-            None => return out, // unclosed: drop the rest, as Markdown would hide it
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// What Build plan asks the planning session to do: the body of the docket's `agents/plan.md`.
-pub fn plan_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, crate::agent::PLAN)
-}
-
-/// What Implement asks the build session to do: the body of the docket's `agents/build.md`.
-pub fn build_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, crate::agent::BUILD)
-}
-
-/// Why Implement wants a confirmation first.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Unsettled {
-    pub open_threads: usize,
-    pub unsent: usize,
-}
-
-/// Implement: lock the plan and move to Build. With open plan threads or unsent comments it
-/// refuses, saying how many, unless `force`; then open threads become read-only and unsent
-/// comments are dropped. Pressing it again later changes nothing.
-pub fn implement(store: &Store, slug: &str, force: bool) -> Result<Result<(), Unsettled>, String> {
-    let _g = lock();
-    let mut f = read(store, slug);
-    match f.stage {
-        Stage::Build => return Ok(Ok(())),
-        Stage::Read => return Err("build a plan first".into()),
-        Stage::Plan => {}
-    }
-    if read_doc(store, slug, PLAN).is_none() {
-        return Err(format!("there's no {PLAN} yet"));
-    }
-    let mut c = read_comments(store, slug);
-    let plan_threads = || c.threads.iter().filter(|t| t.doc == PLAN);
-    let unsettled = Unsettled {
-        open_threads: plan_threads().filter(|t| t.open()).count(),
-        unsent: plan_threads().flat_map(|t| &t.messages).filter(|m| m.state == MsgState::Queued).count(),
-    };
-    if (unsettled.open_threads > 0 || unsettled.unsent > 0) && !force {
-        return Ok(Err(unsettled));
-    }
-    for t in c.threads.iter_mut().filter(|t| t.doc == PLAN) {
-        t.messages.retain(|m| m.state != MsgState::Queued);
-        if !t.resolved {
-            t.readonly = true;
-        }
-    }
-    c.threads.retain(|t| !t.messages.is_empty());
-    write_comments(store, slug, &c)?;
-    // Nothing left for the planning session to deliver about the plan.
-    let _ = std::fs::remove_dir_all(outbox_dir(store, slug, Mode::Plan));
-    f.stage = Stage::Build;
-    f.plan_locked_at = Some(now());
+    f.started = true;
     write_flow(store, slug, &f)?;
-    enqueue_prompt(store, slug, Mode::Build, build_prompt(store, slug))?;
-    let plan = doc_dir(store, slug).join(PLAN);
-    let _ = set_readonly(&plan);
-    Ok(Ok(()))
+    enqueue_prompt(store, slug, opening_prompt(store, slug))?;
+    Ok(true)
 }
 
-fn set_readonly(p: &Path) -> io::Result<()> {
-    let mut perm = std::fs::metadata(p)?.permissions();
-    perm.set_readonly(true);
-    std::fs::set_permissions(p, perm)
+/// What Start asks the session to do: the body of the docket's [`AGENT`] agent.
+pub fn opening_prompt(store: &Store, slug: &str) -> String {
+    render_prompt(store, slug, AGENT)
 }
 
-/// Save your edit of the plan. Only the plan, and only before it locks.
-pub fn save_doc(store: &Store, slug: &str, doc: &str, text: &str) -> Result<(), String> {
+/// You looked at the doc: nothing in it is new any more. `text` is what you saw.
+pub fn mark_seen(store: &Store, slug: &str, text: &str) -> Result<(), String> {
     let _g = lock();
     let mut f = read(store, slug);
-    if doc != PLAN {
-        return Err(format!("only {PLAN} can be edited; comment on {ARTIFACT} instead"));
+    let d = f.docs.entry(DOC.into()).or_default();
+    if d.seen == text {
+        return Ok(());
     }
-    if f.stage != Stage::Plan {
-        return Err(format!("{PLAN} is locked"));
-    }
-    let p = doc_dir(store, slug).join(PLAN);
-    write_atomic(&p, text.as_bytes()).map_err(|e| e.to_string())?;
-    let d = f.docs.entry(PLAN.into()).or_default();
-    d.own_write = Some(hash(text));
-    record(d, text);
-    // What you just wrote isn't news to you.
     d.seen = text.to_string();
     write_flow(store, slug, &f)
 }
 
-/// You looked at `doc`: nothing in it is new any more.
-pub fn mark_seen(store: &Store, slug: &str, doc: &str) -> Result<(), String> {
-    check_doc(doc)?;
+/// An older item's plan and Artifact became `doc.md` (whose text is `text`): point their threads
+/// at it, move waiting batches into the one outbox, and take what you'd seen as seen.
+pub fn migrate(store: &Store, slug: &str, text: &str) -> Result<(), String> {
     let _g = lock();
-    let mut f = read(store, slug);
-    let text = read_doc(store, slug, doc).unwrap_or_default();
-    let d = f.docs.entry(doc.into()).or_default();
-    if d.seen == text {
-        return Ok(());
+    let mut c = read_comments(store, slug);
+    if c.threads.iter().any(|t| t.doc != DOC) {
+        for t in c.threads.iter_mut() {
+            t.doc = DOC.into();
+        }
+        write_comments(store, slug, &c)?;
     }
-    d.seen = text;
+    let out = outbox_dir(store, slug);
+    for old in OLD_OUTBOXES {
+        let dir = out.join(old);
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let _ = std::fs::rename(e.path(), out.join(e.file_name()));
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+    let mut f = read(store, slug);
+    f.started = f.started();
+    f.docs.retain(|k, _| k == DOC);
+    f.docs.entry(DOC.into()).or_default().seen = text.to_string();
     write_flow(store, slug, &f)
 }
 
-/// A doc changed on disk: credit the new lines to whoever wrote them. Returns whether anything
-/// changed.
-pub fn on_doc_changed(store: &Store, slug: &str, doc: &str) -> Result<bool, String> {
-    check_doc(doc)?;
-    let _g = lock();
-    let mut f = read(store, slug);
-    let text = read_doc(store, slug, doc).unwrap_or_default();
-    let d = f.docs.entry(doc.into()).or_default();
-    if d.last == text && d.authors.len() == lines(&text) {
-        return Ok(false);
-    }
-    record(d, &text);
-    write_flow(store, slug, &f)?;
-    Ok(true)
-}
-
-fn lines(text: &str) -> usize {
-    text.lines().count()
-}
-
-/// Move `d` to `text`: unchanged lines keep their author, new ones get whoever wrote `text`.
-fn record(d: &mut DocState, text: &str) {
-    let by = if d.own_write.as_deref() == Some(hash(text).as_str()) { Author::You } else { Author::Claude };
-    d.authors = authors_after(&d.last, &d.authors, text, by);
-    d.last = text.to_string();
-}
-
-/// Per-line authors of `new`, given `old` and its authors.
-pub fn authors_after(old: &str, old_authors: &[Author], new: &str, by: Author) -> Vec<Author> {
-    use similar::{DiffOp, TextDiff};
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let diff = TextDiff::from_slices(&old_lines, &new_lines);
-    let mut out = Vec::with_capacity(new_lines.len());
-    for op in diff.ops() {
-        match *op {
-            DiffOp::Equal { old_index, len, .. } => {
-                out.extend((old_index..old_index + len).map(|i| old_authors.get(i).copied().unwrap_or(by)))
-            }
-            DiffOp::Insert { new_len, .. } | DiffOp::Replace { new_len, .. } => out.extend(std::iter::repeat_n(by, new_len)),
-            DiffOp::Delete { .. } => {}
-        }
-    }
-    out
-}
-
-/// Start a thread. Yours queue until Submit; Claude's are delivered as written. New threads go on
-/// the doc of the current stage: the plan until it locks, then the Artifact.
+/// Start a thread on the item doc. Yours queue until Submit; Claude's are delivered as written.
 pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> Result<Thread, String> {
     check_doc(&c.doc)?;
     if c.quote.trim().is_empty() || c.body.trim().is_empty() {
@@ -558,19 +359,10 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
             return Err("a question needs `pick`: what you would choose, and why".into());
         }
     }
-    let _g = lock();
-    let stage = read(store, slug).stage;
-    let ok = match c.doc.as_str() {
-        PLAN => stage == Stage::Plan,
-        _ => stage == Stage::Build,
-    };
-    if !ok {
-        return Err(match c.doc.as_str() {
-            PLAN if stage == Stage::Build => format!("{PLAN} is locked; comment on {ARTIFACT}"),
-            PLAN => "there's no plan yet".into(),
-            _ => format!("there's no {ARTIFACT} until Implement"),
-        });
+    if !doc_dir(store, slug).join(DOC).exists() {
+        return Err("there's no item doc yet".into());
     }
+    let _g = lock();
     let mut all = read_comments(store, slug);
     let thread = Thread {
         id: all.id("t"),
@@ -605,7 +397,7 @@ pub fn reply(store: &Store, slug: &str, thread: &str, body: &str, author: Author
     let id = all.id("m");
     let t = all.thread_mut(thread)?;
     if t.readonly {
-        return Err(format!("thread `{thread}` is on the locked plan"));
+        return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
     if t.resolved {
         if author == Author::Claude {
@@ -631,7 +423,7 @@ pub fn resolve(store: &Store, slug: &str, thread: &str) -> Result<Thread, String
     let mut all = read_comments(store, slug);
     let t = all.thread_mut(thread)?;
     if t.readonly {
-        return Err(format!("thread `{thread}` is on the locked plan"));
+        return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
     t.resolved = true;
     let t = t.clone();
@@ -653,57 +445,49 @@ pub fn discard(store: &Store, slug: &str, message: &str) -> Result<(), String> {
     write_comments(store, slug, &all)
 }
 
-/// Submit every queued message: one outbox batch per session that answers them. Returns how
-/// many messages went out.
+/// Submit every queued message as one batch for the session. Returns how many went out.
 pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
     let _g = lock();
     let mut all = read_comments(store, slug);
-    let mut batches: BTreeMap<&'static str, Batch> = BTreeMap::new();
-    let mut n = 0;
-    let stamp = now();
+    let mut b = Batch::default();
     for t in all.threads.iter_mut() {
         let ids: Vec<String> = t.messages.iter().filter(|m| m.state == MsgState::Queued).map(|m| m.id.clone()).collect();
         if ids.is_empty() {
             continue;
         }
-        let Some(mode) = Mode::for_doc(&t.doc) else { continue };
         for m in t.messages.iter_mut().filter(|m| m.state == MsgState::Queued) {
             m.state = MsgState::Submitted;
         }
-        n += ids.len();
-        let b = batches.entry(mode.as_str()).or_default();
         b.threads.push(t.clone());
         b.message_ids.extend(ids);
     }
+    let n = b.message_ids.len();
     if n == 0 {
         return Ok(0);
     }
-    for (mode, mut b) in batches {
-        b.id = format!("{stamp}-{}", all.id("b"));
-        let mode = Mode::parse(mode).unwrap();
-        enqueue(store, slug, mode, &b)?;
-    }
+    b.id = format!("{}-{}", now(), all.id("b"));
+    enqueue(store, slug, &b)?;
     write_comments(store, slug, &all)?;
     Ok(n)
 }
 
-/// Put a batch in a session's outbox.
-pub fn enqueue(store: &Store, slug: &str, mode: Mode, b: &Batch) -> Result<(), String> {
-    let dir = outbox_dir(store, slug, mode);
+/// Put a batch in the item's outbox.
+pub fn enqueue(store: &Store, slug: &str, b: &Batch) -> Result<(), String> {
+    let dir = outbox_dir(store, slug);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     write_json(&dir.join(format!("{}.json", b.id)), b).map_err(|e| e.to_string())
 }
 
-/// Queue an opening prompt for a session (Build plan, Implement).
-pub fn enqueue_prompt(store: &Store, slug: &str, mode: Mode, prompt: String) -> Result<(), String> {
-    let b = Batch { id: format!("{}-p{}", now(), mode.as_str()), prompt: Some(prompt), ..Default::default() };
-    enqueue(store, slug, mode, &b)
+/// Queue an opening prompt for the session.
+pub fn enqueue_prompt(store: &Store, slug: &str, prompt: String) -> Result<(), String> {
+    let b = Batch { id: format!("{}-p", now()), prompt: Some(prompt), ..Default::default() };
+    enqueue(store, slug, &b)
 }
 
-/// Claim the oldest batch in a session's outbox: move it to `delivered/` and return it. `None` if
+/// Claim the oldest batch in the item's outbox: move it to `delivered/` and return it. `None` if
 /// it's empty or someone else claimed it first. The hook scripts do the same in Python.
-pub fn claim(store: &Store, slug: &str, mode: Mode) -> Option<Batch> {
-    let dir = outbox_dir(store, slug, mode);
+pub fn claim(store: &Store, slug: &str) -> Option<Batch> {
+    let dir = outbox_dir(store, slug);
     let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
@@ -722,9 +506,9 @@ pub fn claim(store: &Store, slug: &str, mode: Mode) -> Option<Batch> {
     None
 }
 
-/// Whether a session has anything waiting.
-pub fn has_outbox(store: &Store, slug: &str, mode: Mode) -> bool {
-    std::fs::read_dir(outbox_dir(store, slug, mode))
+/// Whether the session has anything waiting.
+pub fn has_outbox(store: &Store, slug: &str) -> bool {
+    std::fs::read_dir(outbox_dir(store, slug))
         .map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
         .unwrap_or(false)
 }
@@ -770,12 +554,12 @@ pub fn render_batch(b: &Batch, dir: &Path) -> String {
     }
     if !b.threads.is_empty() {
         out.push_str(
-            "The user submitted comments on Docket's docs. Reply to each thread with the docket `reply_comment` \
-             tool (thread id below). Change the doc or the code only if you agree, or the user asks.\n",
+            "The user submitted comments on the item doc. Reply to each thread with the docket `reply_comment` \
+             tool (thread id below). Change the doc (with edit_doc or write_doc) or the code only if you agree, or the user asks.\n",
         );
     }
     for t in &b.threads {
-        out.push_str(&format!("\nThread {} on {}", t.id, dir.join(&t.doc).display()));
+        out.push_str(&format!("\nThread {} on the item doc ({})", t.id, dir.join(&t.doc).display()));
         if let Some(h) = &t.heading {
             out.push_str(&format!(", under \"{h}\""));
         }
@@ -798,6 +582,33 @@ pub fn render_batch(b: &Batch, dir: &Path) -> String {
     out
 }
 
+/// The opening prompt of agent `name` in the item's docket (`agents/<name>.md`, see `agent.rs`),
+/// without comments. The prompts are plain text: the item's details (title, paths, where to look for
+/// existing work) are in the session's own context (`session_start.py`), and the prompts refer to them
+/// in words. A broken agent file sends the default's prompt; opening the session reports the error.
+fn render_prompt(store: &Store, slug: &str, name: &str) -> String {
+    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
+    crate::agent::load(store, docket.as_deref(), name)
+        .or_else(|_| crate::agent::builtin(name).ok_or(()))
+        .map(|a| a.opening_prompt())
+        .unwrap_or_default()
+}
+
+/// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
+pub(crate) fn strip_comments(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("-->") {
+            Some(j) => rest = &rest[i + j + 3..],
+            None => return out, // unclosed: drop the rest, as Markdown would hide it
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,139 +625,54 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd, dirs: vec![] });
         store.write_item(&i).unwrap();
+        std::fs::write(doc_dir(&store, SLUG).join(DOC), "# Plan\n\n## Approach\n\nUse middleware.\n").unwrap();
         (t, store)
     }
 
-    fn write(store: &Store, doc: &str, text: &str) {
-        let p = doc_dir(store, SLUG).join(doc);
-        if let Ok(m) = std::fs::metadata(&p) {
-            let mut perm = m.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            std::fs::set_permissions(&p, perm).unwrap();
-        }
-        std::fs::write(p, text).unwrap();
-    }
-
-    fn comment(doc: &str, body: &str) -> NewComment {
-        NewComment { doc: doc.into(), quote: "Use middleware".into(), heading: Some("Approach".into()), body: body.into(), ..Default::default() }
+    fn comment(body: &str) -> NewComment {
+        NewComment { quote: "Use middleware".into(), heading: Some("Approach".into()), body: body.into(), ..Default::default() }
     }
 
     #[test]
-    fn stages_only_move_forward() {
+    fn start_queues_the_opening_prompt_once() {
         let (_t, store) = setup();
-        assert_eq!(read(&store, SLUG).stage, Stage::Read);
-        assert!(implement(&store, SLUG, true).unwrap_err().contains("plan first"));
-        assert_eq!(start_plan(&store, SLUG).unwrap(), Stage::Plan);
-        assert!(implement(&store, SLUG, true).unwrap_err().contains("no plan.md"));
-        write(&store, PLAN, "# Plan\n");
-        implement(&store, SLUG, false).unwrap().unwrap();
-        assert_eq!(read(&store, SLUG).stage, Stage::Build);
-        assert!(read(&store, SLUG).plan_locked_at.is_some());
-        // Pressing either button again changes nothing.
-        assert_eq!(start_plan(&store, SLUG).unwrap(), Stage::Build);
-        implement(&store, SLUG, false).unwrap().unwrap();
-        assert_eq!(read(&store, SLUG).stage, Stage::Build);
-    }
-
-    #[test]
-    fn implement_asks_first_about_open_threads_then_locks_the_plan() {
-        let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        write(&store, PLAN, "# Plan\n## Approach\nUse middleware\n");
-        let open = add_comment(&store, SLUG, comment(PLAN, "why?"), Author::You).unwrap();
-        submit(&store, SLUG).unwrap();
-        let draft = add_comment(&store, SLUG, comment(PLAN, "never sent"), Author::You).unwrap();
-        assert_eq!(implement(&store, SLUG, false).unwrap(), Err(Unsettled { open_threads: 2, unsent: 1 }));
-        assert_eq!(read(&store, SLUG).stage, Stage::Plan, "nothing changed");
-
-        implement(&store, SLUG, true).unwrap().unwrap();
-        let c = read_comments(&store, SLUG);
-        let t = c.threads.iter().find(|t| t.id == open.id).unwrap();
-        assert!(t.readonly && !t.open());
-        assert!(!c.threads.iter().any(|t| t.id == draft.id), "an unsent thread is dropped");
-        assert!(!has_outbox(&store, SLUG, Mode::Plan), "nothing left to deliver to the planner");
-        assert!(reply(&store, SLUG, &open.id, "more", Author::You).unwrap_err().contains("locked"));
-        assert!(save_doc(&store, SLUG, PLAN, "x").unwrap_err().contains("locked"));
-        assert!(add_comment(&store, SLUG, comment(PLAN, "x"), Author::You).unwrap_err().contains("locked"));
-        let perm = std::fs::metadata(doc_dir(&store, SLUG).join(PLAN)).unwrap().permissions();
-        assert!(perm.readonly(), "plan.md is read-only on disk too");
-    }
-
-    #[test]
-    fn only_the_plan_is_editable() {
-        let (_t, store) = setup();
-        assert!(save_doc(&store, SLUG, PLAN, "x").unwrap_err().contains("locked"), "not before Build plan");
-        start_plan(&store, SLUG).unwrap();
-        assert!(save_doc(&store, SLUG, ARTIFACT, "x").unwrap_err().contains("comment on artifact.md"));
-        save_doc(&store, SLUG, PLAN, "# Mine\n").unwrap();
-        assert_eq!(std::fs::read_to_string(doc_dir(&store, SLUG).join(PLAN)).unwrap(), "# Mine\n");
-        assert_eq!(view(&store, SLUG).plan.as_deref(), Some("# Mine\n"));
-    }
-
-    #[test]
-    fn changes_docket_did_not_write_are_claudes() {
-        let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        write(&store, PLAN, "# Plan\nA\nB\n");
-        assert!(on_doc_changed(&store, SLUG, PLAN).unwrap());
-        assert!(!on_doc_changed(&store, SLUG, PLAN).unwrap(), "no change, no write");
-        let authors = |s: &Store| read(s, SLUG).docs[PLAN].authors.clone();
-        assert_eq!(authors(&store), vec![Author::Claude; 3]);
-
-        save_doc(&store, SLUG, PLAN, "# Plan\nA\nmine\nB\n").unwrap();
-        assert_eq!(authors(&store), [Author::Claude, Author::Claude, Author::You, Author::Claude]);
-        // The watcher seeing Docket's own write changes nothing.
-        assert!(!on_doc_changed(&store, SLUG, PLAN).unwrap());
-
-        write(&store, PLAN, "# Plan\nA\nmine\nB2\n");
-        on_doc_changed(&store, SLUG, PLAN).unwrap();
-        assert_eq!(authors(&store), [Author::Claude, Author::Claude, Author::You, Author::Claude]);
-        write(&store, PLAN, "# Plan\nmine\n");
-        on_doc_changed(&store, SLUG, PLAN).unwrap();
-        assert_eq!(authors(&store), [Author::Claude, Author::You], "deleted lines take their authors with them");
+        assert!(!read(&store, SLUG).started());
+        assert!(start(&store, SLUG).unwrap());
+        assert!(!start(&store, SLUG).unwrap());
+        let p = claim(&store, SLUG).unwrap().prompt.unwrap();
+        assert!(p.contains("item doc") && !p.contains("<!--"), "{p}");
+        assert!(claim(&store, SLUG).is_none(), "once");
     }
 
     #[test]
     fn seen_follows_what_you_looked_at() {
         let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        write(&store, PLAN, "v1\n");
-        mark_seen(&store, SLUG, PLAN).unwrap();
-        write(&store, PLAN, "v2\n");
-        assert_eq!(view(&store, SLUG).docs[PLAN].seen, "v1\n");
-        mark_seen(&store, SLUG, PLAN).unwrap();
-        assert_eq!(view(&store, SLUG).docs[PLAN].seen, "v2\n");
-        assert!(mark_seen(&store, SLUG, "item.md").is_err());
+        assert_eq!(view(&store, SLUG, None, vec![]).seen, None);
+        mark_seen(&store, SLUG, "v1").unwrap();
+        assert_eq!(view(&store, SLUG, None, vec![]).seen.as_deref(), Some("v1"));
     }
 
     #[test]
-    fn threads_queue_until_submit_and_go_to_the_docs_session() {
+    fn threads_queue_until_submit_and_go_to_the_session() {
         let (_t, store) = setup();
-        assert!(add_comment(&store, SLUG, comment(PLAN, "x"), Author::You).unwrap_err().contains("no plan yet"));
-        start_plan(&store, SLUG).unwrap();
-        assert!(add_comment(&store, SLUG, comment(ARTIFACT, "x"), Author::You).unwrap_err().contains("until Implement"));
-        let t = add_comment(&store, SLUG, comment(PLAN, "use middleware instead"), Author::You).unwrap();
-        assert_eq!(t.messages[0].state, MsgState::Queued);
+        assert!(add_comment(&store, SLUG, NewComment { doc: "plan.md".into(), ..comment("x") }, Author::You).unwrap_err().contains("no doc"));
+        let t = add_comment(&store, SLUG, comment("use middleware instead"), Author::You).unwrap();
+        assert_eq!((t.doc.as_str(), t.messages[0].state), (DOC, MsgState::Queued));
         reply(&store, SLUG, &t.id, "and log it", Author::You).unwrap();
-        // Only Build plan's opening prompt is waiting; comments wait for Submit.
-        let opening = claim(&store, SLUG, Mode::Plan).unwrap();
-        assert!(opening.prompt.unwrap().contains("Build plan") && opening.threads.is_empty());
-        assert!(!has_outbox(&store, SLUG, Mode::Plan), "nothing sent before Submit");
+        assert!(!has_outbox(&store, SLUG), "nothing sent before Submit");
 
         assert_eq!(submit(&store, SLUG).unwrap(), 2);
         assert_eq!(submit(&store, SLUG).unwrap(), 0, "nothing new to submit");
-        assert!(has_outbox(&store, SLUG, Mode::Plan));
-        assert!(!has_outbox(&store, SLUG, Mode::Build));
+        assert!(has_outbox(&store, SLUG));
         let all = read_comments(&store, SLUG);
         assert!(all.threads[0].messages.iter().all(|m| m.state == MsgState::Submitted));
 
         // Claimed once, then settled as delivered.
-        let b = claim(&store, SLUG, Mode::Plan).unwrap();
+        let b = claim(&store, SLUG).unwrap();
         assert_eq!(b.message_ids.len(), 2);
-        assert!(claim(&store, SLUG, Mode::Plan).is_none());
+        assert!(claim(&store, SLUG).is_none());
         let text = render_batch(&b, &doc_dir(&store, SLUG));
-        assert!(text.contains(&format!("Thread {}", t.id)) && text.contains("reply_comment"), "{text}");
+        assert!(text.contains(&format!("Thread {} on the item doc", t.id)) && text.contains("reply_comment"), "{text}");
         assert!(text.contains("> Use middleware") && text.contains("User [new]: use middleware instead"), "{text}");
         assert!(settle_delivered(&store, SLUG).unwrap());
         let all = read_comments(&store, SLUG);
@@ -955,12 +681,16 @@ mod tests {
     }
 
     #[test]
+    fn there_is_nothing_to_comment_on_without_a_doc() {
+        let (_t, store) = setup();
+        std::fs::remove_file(doc_dir(&store, SLUG).join(DOC)).unwrap();
+        assert!(add_comment(&store, SLUG, comment("x"), Author::You).unwrap_err().contains("no item doc"));
+    }
+
+    #[test]
     fn claude_replies_and_asks_but_only_you_resolve() {
         let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        write(&store, PLAN, "# Plan\n");
-        implement(&store, SLUG, true).unwrap().unwrap();
-        let q = NewComment { kind: Kind::Question, ..comment(ARTIFACT, "Which redirect?") };
+        let q = NewComment { kind: Kind::Question, ..comment("Which redirect?") };
         assert!(add_comment(&store, SLUG, q.clone(), Author::Claude).unwrap_err().contains("pick"));
         assert!(add_comment(&store, SLUG, q.clone(), Author::You).unwrap_err().contains("only Claude"));
         let q = add_comment(&store, SLUG, NewComment { pick: Some("302, it's temporary".into()), ..q }, Author::Claude).unwrap();
@@ -976,62 +706,65 @@ mod tests {
     #[test]
     fn unsent_messages_can_be_discarded() {
         let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        let t = add_comment(&store, SLUG, comment(PLAN, "oops"), Author::You).unwrap();
+        let t = add_comment(&store, SLUG, comment("oops"), Author::You).unwrap();
         discard(&store, SLUG, &t.messages[0].id).unwrap();
         assert!(read_comments(&store, SLUG).threads.is_empty());
-        let t = add_comment(&store, SLUG, comment(PLAN, "keep"), Author::You).unwrap();
+        let t = add_comment(&store, SLUG, comment("keep"), Author::You).unwrap();
         submit(&store, SLUG).unwrap();
         assert!(discard(&store, SLUG, &t.messages[0].id).unwrap_err().contains("already submitted"));
     }
 
     #[test]
-    fn each_button_queues_its_sessions_first_prompt_once() {
-        let (_t, store) = setup();
-        start_plan(&store, SLUG).unwrap();
-        start_plan(&store, SLUG).unwrap();
-        let p = claim(&store, SLUG, Mode::Plan).unwrap().prompt.unwrap();
-        assert!(p.contains("the item's document") && p.contains("write the plan") && p.contains("Change no code"), "{p}");
-        assert!(claim(&store, SLUG, Mode::Plan).is_none(), "once");
-        write(&store, PLAN, "# Plan\n");
-        implement(&store, SLUG, false).unwrap().unwrap();
-        implement(&store, SLUG, false).unwrap().unwrap();
-        let b = claim(&store, SLUG, Mode::Build).unwrap().prompt.unwrap();
-        assert!(b.contains("locked") && b.contains("the Artifact") && b.contains("Changed from the plan"), "{b}");
-        assert!(claim(&store, SLUG, Mode::Build).is_none(), "once");
-    }
-
-    #[test]
     fn prompts_wait_in_the_outbox() {
         let (_t, store) = setup();
-        enqueue_prompt(&store, SLUG, Mode::Build, "Build it.".into()).unwrap();
-        assert!(has_outbox(&store, SLUG, Mode::Build) && !has_outbox(&store, SLUG, Mode::Plan));
-        let b = claim(&store, SLUG, Mode::Build).unwrap();
+        enqueue_prompt(&store, SLUG, "Build it.".into()).unwrap();
+        assert!(has_outbox(&store, SLUG));
+        let b = claim(&store, SLUG).unwrap();
         assert_eq!(render_batch(&b, Path::new("/d")), "Build it.\n");
     }
 
     #[test]
-    fn the_opening_prompts_come_from_the_dockets_agents() {
+    fn an_older_items_threads_outbox_and_stage_carry_over() {
+        let (_t, store) = setup();
+        let item = store.item_dir(SLUG);
+        std::fs::write(item.join(FLOW_FILE), r#"{"stage":"build","planLockedAt":5,"docs":{"plan.md":{"seen":"x","authors":["you"]}}}"#).unwrap();
+        std::fs::write(
+            item.join(COMMENTS_FILE),
+            r#"{"next":2,"threads":[{"id":"t1","doc":"plan.md","quote":"q","by":"you","readonly":true,"messages":[{"id":"m2","author":"you","body":"b","at":1,"state":"delivered"}]}]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(item.join("outbox/build")).unwrap();
+        std::fs::write(item.join("outbox/build/1-b1.json"), r#"{"id":"1-b1","prompt":"hi"}"#).unwrap();
+        migrate(&store, SLUG, "the doc").unwrap();
+        let f = read(&store, SLUG);
+        assert!(f.started && f.docs.keys().eq([DOC]));
+        assert_eq!(f.docs[DOC].seen, "the doc");
+        let c = read_comments(&store, SLUG);
+        assert_eq!((c.threads[0].doc.as_str(), c.threads[0].readonly), (DOC, true));
+        assert!(add_comment(&store, SLUG, comment("x"), Author::You).is_ok());
+        assert!(reply(&store, SLUG, "t1", "x", Author::You).unwrap_err().contains("read-only"));
+        assert_eq!(claim(&store, SLUG).unwrap().prompt.as_deref(), Some("hi"));
+        assert!(!item.join("outbox/build").exists());
+    }
+
+    #[test]
+    fn the_opening_prompt_comes_from_the_dockets_agent() {
         use crate::agent;
         let (_t, store) = setup();
         agent::ensure_defaults(&store, "web").unwrap();
-        // A docket gets the default agents to edit; their notes to the editor aren't sent.
-        assert_eq!(std::fs::read_to_string(agent::path(&store, "web", "plan")).unwrap(), agent::DEFAULTS[0].1);
-        let p = plan_prompt(&store, SLUG);
-        assert!(p.starts_with("The user pressed Build plan.") && !p.contains("<!--") && !p.contains("filesystem"), "{p}");
-        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
+        let p = opening_prompt(&store, SLUG);
+        assert!(p.starts_with("The user started work on this item.") && !p.contains("<!--") && !p.contains("filesystem"), "{p}");
 
         // The user's text, sent as written (no templating: braces are just text).
-        std::fs::write(agent::path(&store, "web", "plan"), "---\nfilesystem: read\n---\n<!-- a note -->\nPlan it {like this}. {{title}}").unwrap();
-        assert_eq!(plan_prompt(&store, SLUG), "Plan it {like this}. {{title}}");
+        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: write\n---\n<!-- a note -->\nDo it {like this}. {{title}}").unwrap();
+        assert_eq!(opening_prompt(&store, SLUG), "Do it {like this}. {{title}}");
 
-        // An emptied body or a deleted file falls back to the default prompt, and so does a broken file.
-        std::fs::write(agent::path(&store, "web", "build"), "---\nfilesystem: write\n---\n<!-- just a note -->\n").unwrap();
-        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
-        std::fs::write(agent::path(&store, "web", "build"), "---\nfilesystem: [\n---\nBuild.").unwrap();
-        assert!(build_prompt(&store, SLUG).starts_with("The user pressed Implement."));
-        std::fs::remove_file(agent::path(&store, "web", "plan")).unwrap();
-        assert!(plan_prompt(&store, SLUG).starts_with("The user pressed Build plan."));
+        // An emptied body, a broken file or a deleted one falls back to the default prompt.
+        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: write\n---\n<!-- just a note -->\n").unwrap();
+        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
+        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: [\n---\nBuild.").unwrap();
+        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
+        std::fs::remove_file(agent::path(&store, "web", AGENT)).unwrap();
+        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
     }
-
 }

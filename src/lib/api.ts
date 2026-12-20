@@ -122,16 +122,9 @@ export type Page =
   | { kind: "source"; docket: string; name: string | null }
   | { kind: "workspace"; docket: string; name: string };
 
-/** An item's step: the item itself (issue or PR), its plan, its Artifact. */
-export type Step = "item" | "plan" | "artifact";
-/** How far the item's flow has got: reading it, shaping the plan, building (the plan is locked). */
-export type Stage = "read" | "plan" | "build";
-/** One of an item's two Claude sessions. */
-export type Mode = "plan" | "build";
 export type Author = "you" | "claude";
-export const PLAN_DOC = "plan.md";
-export const ARTIFACT_DOC = "artifact.md";
-export type FlowDoc = typeof PLAN_DOC | typeof ARTIFACT_DOC;
+/** The item doc: one versioned doc per item, shared by you and the item's session. */
+export const ITEM_DOC = "doc.md";
 
 export interface Message {
   id: string;
@@ -142,10 +135,10 @@ export interface Message {
   state: "queued" | "submitted" | "delivered";
 }
 
-/** A comment thread on the plan or the Artifact, attached to a passage of it. */
+/** A comment thread on the item doc, attached to a passage of it. */
 export interface Thread {
   id: string;
-  doc: FlowDoc;
+  doc: string;
   quote: string;
   heading?: string;
   by: Author;
@@ -153,45 +146,49 @@ export interface Thread {
   kind: "comment" | "question";
   pick?: string;
   resolved: boolean;
-  /** On the plan, left open when it locked: kept to read, closed to new messages. */
+  /** Left open on a plan when it locked, in older items: kept to read, closed to new messages. */
   readonly: boolean;
   messages: Message[];
 }
 
 export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
 
+/** The item doc and its threads. */
 export interface Flow {
-  stage: Stage;
-  planLockedAt: number | null;
-  plan: string | null;
-  artifact: string | null;
-  /** Per doc: the text when you last looked, and who wrote each line. */
-  docs: Partial<Record<FlowDoc, { seen: string; authors: Author[] }>>;
+  /** Start has sent the session its opening prompt. */
+  started: boolean;
+  /** The item doc's text, once it has one. */
+  doc: string | null;
+  /** The text when you last looked. */
+  seen: string | null;
+  /** Who wrote each line of `doc`. */
+  authors: Author[];
   threads: Thread[];
 }
 
+/** One version of the item doc. Every change is one; restoring an old one adds another. */
+export interface Version {
+  id: string;
+  author: Author;
+  /** Seconds since the epoch. */
+  at: number;
+  summary: string;
+}
+
 export interface NewComment {
-  doc: FlowDoc;
   quote: string;
   heading?: string | null;
   body: string;
 }
 
-/** Why Implement wants a confirmation. */
-export interface Unsettled {
-  openThreads: number;
-  unsent: number;
-}
-
-/** What a Claude session is doing: an item's planning or build session, or a docket's. */
+/** What a Claude session is doing: an item's, or a docket's. */
 export interface AgentState {
   slug?: string;
-  mode?: Mode;
   docket?: string;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
 }
 
-export type TermSpec = { kind: "chat"; slug: string; mode?: Mode } | { kind: "shell"; slug: string; step?: "artifact" } | { kind: "agent"; agent: string }
+export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
   | { kind: "home" }
   | { kind: "settings-shell" }
   | { kind: "docket-shell"; name: string };
@@ -248,24 +245,28 @@ export const api = {
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
   readSelection: (slug: string) => invoke<Selection | null>("read_selection", { slug }),
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
-  /** Open one of the item's Claude sessions (without a mode: the one that fits its stage), in its docket,
-   * whose workspace plugins prepare it then (e.g. a worktree). */
-  openItem: (slug: string, mode?: Mode) => invoke<Session>("open_item", { slug, mode }),
+  /** Open the item's Claude session, in its docket, whose workspace plugins prepare it then (e.g. a
+   * worktree). */
+  openItem: (slug: string) => invoke<Session>("open_item", { slug }),
   /** End the item's Claude session and release its workspace plugins' folders (e.g. delete the worktree). It
    * stays in its docket. Resolves to cleanup failures, if any. */
   closeItem: (slug: string, force = false) => invoke<string[]>("close_item", { slug, force }),
-  /** Whether one of the item's Claude sessions runs (without a mode: any). */
-  sessionAlive: (slug: string, mode?: Mode) => invoke<boolean>("session_alive", { slug, mode }),
+  /** Whether the item's Claude session runs. */
+  sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
+  /** The item doc, what you've seen of it, who wrote each line, and its threads. */
   readFlow: (slug: string) => invoke<Flow>("read_flow", { slug }),
-  /** Move to the Plan step and start the planning session, which drafts the plan. */
-  buildPlan: (slug: string) => invoke<Session>("build_plan", { slug }),
-  /** Lock the plan and start the build session. Resolves to what's unsettled (and does nothing) unless
-   * nothing is or `force`. */
-  implement: (slug: string, force = false) => invoke<Unsettled | null>("implement", { slug, force }),
-  /** Save your edit of the plan (only before it locks). */
-  saveDoc: (slug: string, doc: FlowDoc, text: string) => invoke<void>("save_doc", { slug, doc, text }),
-  /** You've looked at `doc`: nothing in it is new any more. */
-  markSeen: (slug: string, doc: FlowDoc) => invoke<void>("mark_seen", { slug, doc }),
+  /** Open the item's session and, the first time, send it its opening prompt. */
+  startItem: (slug: string) => invoke<Session>("start_item", { slug }),
+  /** Save your edit of the item doc as a new version. */
+  saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
+  /** You've looked at the item doc: nothing in it is new any more. */
+  markSeen: (slug: string) => invoke<void>("mark_seen", { slug }),
+  /** Every version of the item doc, newest first. */
+  docHistory: (slug: string) => invoke<Version[]>("doc_history", { slug }),
+  /** The item doc's text at a version. */
+  docVersion: (slug: string, id: string) => invoke<string>("doc_version", { slug, id }),
+  /** Restore an earlier version of the item doc, as a new version. */
+  restoreDoc: (slug: string, id: string) => invoke<void>("restore_doc", { slug, id }),
   addComment: (slug: string, comment: NewComment) => invoke<Thread>("add_comment", { slug, comment }),
   replyComment: (slug: string, thread: string, body: string) => invoke<Thread>("reply_comment", { slug, thread, body }),
   /** Resolve a thread (accepting Claude's answer or pick is the same). Only you can. */

@@ -3,8 +3,7 @@
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
 //!
 //! What a session may do comes from its agent (`agent.rs`): tool rules, workspace access, network,
-//! secrets and outputs. Docket adds a baseline the agent can't turn off, and the flow role adds which
-//! doc the session owns (the planning session can't edit the Artifact, nor the build session the plan).
+//! secrets and outputs. Docket adds a baseline the agent can't turn off.
 //!
 //! # Sandbox
 //!
@@ -17,7 +16,9 @@
 //! - **Writes:** the item's folder. With `filesystem: write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
-//!   `worker.md`, so a session can't widen its own agent.
+//!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`) and its history
+//!   too, for its tools as well as its shell commands: Claude changes the doc only through the MCP
+//!   tools, which record each change as a version (see `itemdoc.rs`).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
 //!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
@@ -26,7 +27,6 @@ use crate::settings_session::rule_path;
 use crate::store::{Store, DocketBinding, write_atomic};
 use crate::docket::Prepared;
 use crate::tools::Tools;
-use crate::flow::Mode;
 use crate::agent::{Filesystem, Permissions};
 use serde_json::json;
 use std::io;
@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 const SELECTION_HOOK: &str = include_str!("../hooks/selection_hook.py");
 const SESSION_START: &str = include_str!("../hooks/session_start.py");
 const COMMENTS_HOOK: &str = include_str!("../hooks/comments_hook.py");
-const DOC_GUARD: &str = include_str!("../hooks/doc_guard.py");
 
 /// The download caches of the package managers whose registries the default agents reach, under
 /// the home folder. Installs write there (npm fails with EPERM on `~/.npm/_cacache` otherwise).
@@ -74,7 +73,8 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     write_atomic(&bin.join("selection_hook.py"), SELECTION_HOOK.as_bytes())?;
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
     write_atomic(&bin.join("comments_hook.py"), COMMENTS_HOOK.as_bytes())?;
-    write_atomic(&bin.join("doc_guard.py"), DOC_GUARD.as_bytes())?;
+    // Hooks of sessions from before one session per item may still name it.
+    let _ = std::fs::remove_file(bin.join("doc_guard.py"));
     Ok(bin)
 }
 
@@ -145,17 +145,15 @@ pub fn sandbox_missing(tools: &Tools) -> Option<String> {
     })
 }
 
-/// Settings for one of the item's two sessions.
+/// Settings for the item's session.
 pub struct SessionSettings<'a> {
-    /// Its flow role: which doc it owns, and which comments its hooks deliver.
-    pub mode: Mode,
     /// What its agent may do.
     pub agent: &'a Permissions,
     /// Hook scripts' folder.
     pub bin: &'a Path,
     /// Docket's item folder (`items/<slug>`), which the hooks read.
     pub item: &'a Path,
-    /// The item's data folder, Claude's working directory, where `plan.md` and `artifact.md` live.
+    /// The item's data folder, Claude's working directory, where the item doc lives.
     pub data: &'a Path,
     /// The workspace plugins' directories (e.g. a git worktree).
     pub dirs: &'a [PathBuf],
@@ -172,7 +170,7 @@ pub struct SessionSettings<'a> {
 /// Code, so no agent can unlock what Docket locks.
 pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
     let cmd = |script: &str| {
-        json!({ "type": "command", "command": format!("{} {}", hook_command(tools, &s.bin.join(script), s.item), s.mode.as_str()) })
+        json!({ "type": "command", "command": hook_command(tools, &s.bin.join(script), s.item) })
     };
     let hook = |script: &str| json!([{ "hooks": [cmd(script)] }]);
     let edit_rules = |p: &Path| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p)));
@@ -185,13 +183,15 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
     if s.agent.filesystem == Filesystem::Read {
         deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
     }
-    // The doc the other session owns.
-    let other = match s.mode {
-        Mode::Plan => crate::flow::ARTIFACT,
-        Mode::Build => crate::flow::PLAN,
-    };
-    deny.extend(edit_rules(&s.data.join(other)));
+    // The item doc changes only through the MCP tools.
+    let doc = s.data.join(crate::itemdoc::DOC);
+    deny.extend(edit_rules(&doc));
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
+    let mut sandbox = sandbox_json(s.agent, s.dirs);
+    if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
+        d.push(json!(doc));
+        d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
+    }
     json!({
         "hooks": {
             "SessionStart": hook("session_start.py"),
@@ -199,7 +199,6 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
             "PostToolUse": hook("comments_hook.py"),
             "Stop": hook("comments_hook.py"),
-            "PreToolUse": json!([{ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [cmd("doc_guard.py")] }]),
         },
         "permissions": {
             "defaultMode": "acceptEdits",
@@ -208,25 +207,25 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
             "deny": deny,
             "additionalDirectories": s.dirs,
         },
-        "sandbox": sandbox_json(s.agent, s.dirs),
+        "sandbox": sandbox,
     })
 }
 
-/// `items/<slug>/settings.<mode>.json`.
-pub fn settings_path(store: &Store, slug: &str, mode: Mode) -> PathBuf {
-    store.item_dir(slug).join(format!("settings.{}.json", mode.as_str()))
+/// `items/<slug>/settings.json`.
+pub fn settings_path(store: &Store, slug: &str) -> PathBuf {
+    store.item_dir(slug).join("settings.json")
 }
 
-/// Write the settings for one of the item's sessions, running `agent`, and return their path.
-pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Permissions, data: &Path, dirs: &[PathBuf], mode: Mode) -> io::Result<PathBuf> {
+/// Write the settings for the item's session, running `agent`, and return their path.
+pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Permissions, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
-    let path = settings_path(store, slug, mode);
+    let path = settings_path(store, slug);
     let locked = vec![
         item.join("item.json"),
         store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
-        // Its own Claude config, and the other session's.
+        // Its own Claude config, and any left from the two sessions items had before.
         item.join("settings*.json"),
         item.join("mcp*.json"),
         // The item's flow: Docket alone writes these (see `flow`).
@@ -234,24 +233,25 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Permissi
         item.join(crate::flow::COMMENTS_FILE),
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
+        item.join(crate::itemdoc::HISTORY).join("**"),
         // What sessions may do: no session widens its own agent or the worker's rules.
         store.dockets_dir().join("*").join(crate::agent::AGENTS).join("**"),
         store.dockets_dir().join("*").join(crate::worker::FILE),
     ];
-    let v = settings_json(tools, &SessionSettings { mode, agent, bin: &bin, item: &item, data, dirs, locked: &locked });
+    let v = settings_json(tools, &SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked });
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
     Ok(path)
 }
 
-/// `items/<slug>/mcp.<mode>.json`.
-pub fn mcp_path(store: &Store, slug: &str, mode: Mode) -> PathBuf {
-    store.item_dir(slug).join(format!("mcp.{}.json", mode.as_str()))
+/// `items/<slug>/mcp.json`.
+pub fn mcp_path(store: &Store, slug: &str) -> PathBuf {
+    store.item_dir(slug).join("mcp.json")
 }
 
-/// Write the `--mcp-config` for one of the item's sessions and return its path.
-pub fn write_mcp_config(store: &Store, slug: &str, mode: Mode) -> io::Result<PathBuf> {
-    let path = mcp_path(store, slug, mode);
-    crate::mcp::write_config(store, &path, &crate::mcp::Caller::ItemAs(slug.into(), mode))?;
+/// Write the `--mcp-config` for the item's session and return its path.
+pub fn write_mcp_config(store: &Store, slug: &str) -> io::Result<PathBuf> {
+    let path = mcp_path(store, slug);
+    crate::mcp::write_config(store, &path, &crate::mcp::Caller::Item(slug.into()))?;
     Ok(path)
 }
 
@@ -271,9 +271,14 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    /// The default agent of the session in `mode`.
-    fn agent_for(mode: Mode) -> Permissions {
-        crate::agent::builtin(mode.as_str()).unwrap().permissions
+    /// The default agent of the item session.
+    fn agent() -> Permissions {
+        crate::agent::builtin(crate::flow::AGENT).unwrap().permissions
+    }
+
+    /// The default planning agent, which changes no code.
+    fn planner() -> Permissions {
+        crate::agent::builtin(crate::agent::PLAN).unwrap().permissions
     }
 
     fn run_hook(cmd: &str) -> String {
@@ -307,7 +312,7 @@ mod tests {
         let store = Store::new(t.path().join("dk"));
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc", &agent_for(Mode::Plan), &store.item_dir("s-abc"), &[], Mode::Plan).unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &agent(), &store.item_dir("s-abc"), &[]).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         let cmd = hook_cmd(&v, "UserPromptSubmit", 0);
 
@@ -323,14 +328,14 @@ mod tests {
         assert_eq!(run_hook(&cmd), "");
     }
 
-    fn settings(mode: Mode) -> serde_json::Value {
-        settings_with(mode, &agent_for(mode))
+    fn settings() -> serde_json::Value {
+        settings_with(&agent())
     }
 
-    fn settings_with(mode: Mode, agent: &Permissions) -> serde_json::Value {
+    fn settings_with(agent: &Permissions) -> serde_json::Value {
         let dirs = vec![PathBuf::from("/w/code/wt")];
         let locked = vec![PathBuf::from("/i/item.json")];
-        let s = SessionSettings { mode, agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked };
+        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked };
         settings_json(&Tools::current(), &s)
     }
 
@@ -340,19 +345,19 @@ mod tests {
 
     #[test]
     fn settings_ask_before_posting() {
-        let v = settings(Mode::Build);
+        let v = settings();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         let ask = strs(&v["permissions"]["ask"]);
         assert!(ask.contains(&"Bash(gh pr comment:*)".into()));
         assert!(ask.contains(&"Bash(git push:*)".into()));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
-        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
+        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket", "WebSearch"]));
         let deny = strs(&v["permissions"]["deny"]);
         for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
-        // Each hook knows which session it runs for.
-        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" build"));
+        // Each hook is told the item's folder.
+        assert!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" '/i'"));
         // Sandboxed, with no way around it, a fixed network list and no GitHub token.
         let sb = &v["sandbox"];
         assert_eq!(sb["enabled"], true);
@@ -366,40 +371,42 @@ mod tests {
     }
 
     #[test]
-    fn the_build_session_builds_offline_and_leaves_the_plan_alone() {
-        let v = settings(Mode::Build);
+    fn the_item_session_researches_builds_and_changes_the_doc_only_through_its_tools() {
+        let v = settings();
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["WebSearch", "WebFetch", "Edit(//d/plan.md)", "Write(//d/plan.md)"] {
+        for r in ["Edit(//d/doc.md)", "Write(//d/doc.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
-        assert!(!deny.iter().any(|r| r.contains("/w/code/wt")), "the worktree is writable: {deny:?}");
-        assert!(!deny.iter().any(|r| r.contains("artifact.md")), "{deny:?}");
+        assert!(!deny.iter().any(|r| r.contains("/w/code/wt") || r.starts_with("Web")), "the worktree is writable: {deny:?}");
+        assert!(strs(&v["permissions"]["allow"]).contains(&"WebSearch".into()));
+        assert!(strs(&v["permissions"]["ask"]).contains(&"WebFetch".into()), "you see each URL");
+        // Its shell commands can't write the doc or its history either.
+        let sb_deny = strs(&v["sandbox"]["filesystem"]["denyWrite"]);
+        assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
+        assert!(v["hooks"].get("PreToolUse").is_none(), "nothing locks mid-session");
     }
 
     #[test]
-    fn the_planning_session_researches_but_changes_no_code() {
-        let v = settings(Mode::Plan);
+    fn a_read_only_agent_changes_no_code() {
+        let v = settings_with(&planner());
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["Edit(//w/code/wt/**)", "Write(//w/code/wt/**)", "Edit(//d/artifact.md)", "Write(//d/artifact.md)"] {
+        for r in ["Edit(//w/code/wt/**)", "Write(//w/code/wt/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
-        assert!(!deny.iter().any(|r| r.contains("plan.md") || r.starts_with("Web")), "{deny:?}");
-        assert!(strs(&v["permissions"]["allow"]).contains(&"WebSearch".into()));
-        assert!(strs(&v["permissions"]["ask"]).contains(&"WebFetch".into()), "you see each URL");
         // Its shell commands can't write the worktree either; it's still readable.
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt"]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/i/history.git"]));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["sandbox"]["failIfUnavailable"], true);
     }
 
     #[test]
     fn the_default_agents_merge_and_publish_nothing() {
-        let build = strs(&settings(Mode::Build)["permissions"]["deny"]);
+        let build = strs(&settings()["permissions"]["deny"]);
         for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)"] {
             assert!(build.contains(&r.to_string()), "{r}: {build:?}");
         }
-        let plan = settings(Mode::Plan);
+        let plan = settings_with(&planner());
         let deny = strs(&plan["permissions"]["deny"]);
         for r in ["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)", "Bash(gh pr merge:*)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
@@ -422,7 +429,7 @@ mod tests {
             outputs: Output::ALL.to_vec(),
             ..Default::default()
         };
-        let v = settings_with(Mode::Build, &greedy);
+        let v = settings_with(&greedy);
         let allow = strs(&v["permissions"]["allow"]);
         let deny = strs(&v["permissions"]["deny"]);
         let ask = strs(&v["permissions"]["ask"]);
@@ -432,7 +439,7 @@ mod tests {
             assert!(ask.contains(&r.to_string()), "{r}: {ask:?}");
         }
         // Docket's locks and the secret folders stay denied, and deny beats allow.
-        for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Edit(//d/plan.md)"] {
+        for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Edit(//d/doc.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         // The sandbox stays on with no way out.
@@ -442,7 +449,7 @@ mod tests {
         assert_eq!(sb["credentials"]["envVars"], json!([]), "it named both tokens");
 
         // A plain agent gets nothing it didn't ask for.
-        let v = settings_with(Mode::Build, &Permissions::default());
+        let v = settings_with(&Permissions::default());
         assert_eq!(v["sandbox"]["network"]["allowedDomains"], json!([]));
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
@@ -450,23 +457,25 @@ mod tests {
     }
 
     #[test]
-    fn each_session_has_its_own_files() {
+    fn the_session_has_its_own_files() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
         let tools = Tools::current();
         let data = store.item_dir("s-abc");
-        let p = write_settings(&store, &tools, "s-abc", &agent_for(Mode::Plan), &data, &[], Mode::Plan).unwrap();
-        let b = write_settings(&store, &tools, "s-abc", &agent_for(Mode::Build), &data, &[], Mode::Build).unwrap();
-        assert_eq!((p.file_name().unwrap(), b.file_name().unwrap()), ("settings.plan.json".as_ref(), "settings.build.json".as_ref()));
-        let m = write_mcp_config(&store, "s-abc", Mode::Build).unwrap();
+        let p = write_settings(&store, &tools, "s-abc", &agent(), &data, &[]).unwrap();
+        assert_eq!(p.file_name().unwrap(), "settings.json");
+        let m = write_mcp_config(&store, "s-abc").unwrap();
+        assert_eq!(m.file_name().unwrap(), "mcp.json");
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&m).unwrap()).unwrap();
-        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:s-abc:build");
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "item:s-abc");
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         let deny = strs(&v["permissions"]["deny"]);
         let item = store.item_dir("s-abc");
         assert!(deny.contains(&format!("Edit({})", rule_path(&item.join("settings*.json")))), "{deny:?}");
         assert!(deny.contains(&format!("Write({})", rule_path(&item.join("comments.json")))), "{deny:?}");
+        assert!(deny.contains(&format!("Write({})", rule_path(&item.join("history.git/**")))), "{deny:?}");
+        assert!(!store.bin_dir().join("doc_guard.py").exists());
         // No session can widen its own agent or the worker's rules, in any docket.
         let dockets = store.dockets_dir().join("*");
         for p in [dockets.join("agents/**"), dockets.join("worker.md")] {
@@ -488,7 +497,7 @@ mod tests {
         assert_eq!(common_git_dir(&wt), Some(common.clone()));
         assert_eq!(common_git_dir(&repo), None, "a plain clone needs nothing extra");
 
-        let sb = sandbox_json(&agent_for(Mode::Build), std::slice::from_ref(&wt));
+        let sb = sandbox_json(&agent(), std::slice::from_ref(&wt));
         let allow: Vec<PathBuf> = serde_json::from_value(sb["filesystem"]["allowWrite"].clone()).unwrap();
         assert_eq!(allow[..2], [wt, common.clone()]);
         // Package installs can write their caches (npm's EPERM on ~/.npm/_cacache), and nothing else of home.
@@ -506,7 +515,7 @@ mod tests {
         let store = Store::new(t.path());
         store.init().unwrap();
         let tools = Tools::current();
-        let settings = write_settings(&store, &tools, "s-abc", &agent_for(Mode::Plan), &store.item_dir("s-abc"), &[], Mode::Plan).unwrap();
+        let settings = write_settings(&store, &tools, "s-abc", &agent(), &store.item_dir("s-abc"), &[]).unwrap();
         std::fs::write(
             store.item_dir("s-abc").join("item.json"),
             r#"{"title":"Fix retry loop","source":"github-prs","id":"o/n#1","tags":{"repo":"o/n"},"userTags":{"jira":"X-1"},"status":"in_progress","sourceState":"closed"}"#,
@@ -516,7 +525,7 @@ mod tests {
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
         assert!(out.contains("Fix retry loop"));
         assert!(out.contains("jira=X-1"));
-        assert!(out.contains("item.md"));
+        assert!(out.contains("item.md") && out.contains("doc.md"), "{out}");
         assert!(out.contains("notes"));
         assert!(out.contains("closed at the source"), "{out}");
 
@@ -533,8 +542,8 @@ mod tests {
         assert!(out.contains("`set_item_status`") && out.contains("in_progress"), "{out}");
     }
 
-    /// An item in docket `web` with a plan, and the settings of its `mode` session.
-    fn flow_item(t: &tempfile::TempDir, mode: Mode) -> (Store, serde_json::Value) {
+    /// An item in docket `web` with an item doc, and its session's settings.
+    fn flow_item(t: &tempfile::TempDir) -> (Store, serde_json::Value) {
         let store = Store::new(t.path());
         store.init().unwrap();
         let slug = "manual-aaaaaaaaaaaa";
@@ -544,7 +553,8 @@ mod tests {
         i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![] });
         store.write_item(&i).unwrap();
         write_context(&store, slug, i.docket.as_ref(), &[]).unwrap();
-        let p = write_settings(&store, &Tools::current(), slug, &agent_for(mode), &data, &[], mode).unwrap();
+        std::fs::write(data.join(crate::itemdoc::DOC), "## Approach\n\nUse middleware.\n").unwrap();
+        let p = write_settings(&store, &Tools::current(), slug, &agent(), &data, &[]).unwrap();
         (store, serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap())
     }
 
@@ -552,10 +562,10 @@ mod tests {
     fn comments_reach_the_session_once_whichever_hook_runs() {
         use crate::flow::{self, Author, NewComment};
         let t = tempfile::tempdir().unwrap();
-        let (store, v) = flow_item(&t, Mode::Plan);
+        let (store, v) = flow_item(&t);
         let slug = "manual-aaaaaaaaaaaa";
-        flow::start_plan(&store, slug).unwrap();
-        flow::claim(&store, slug, Mode::Plan).unwrap(); // the opening prompt, already typed in
+        flow::start(&store, slug).unwrap();
+        flow::claim(&store, slug).unwrap(); // the opening prompt, already typed in
         flow::settle_delivered(&store, slug).unwrap();
         let post = hook_cmd(&v, "PostToolUse", 0);
         assert_eq!(run_hook_with(&post, r#"{"hook_event_name":"PostToolUse"}"#), "", "nothing waiting");
@@ -563,7 +573,7 @@ mod tests {
         let th = flow::add_comment(
             &store,
             slug,
-            NewComment { doc: "plan.md".into(), quote: "Use middleware".into(), heading: Some("Approach".into()), body: "why?".into(), ..Default::default() },
+            NewComment { quote: "Use middleware".into(), heading: Some("Approach".into()), body: "why?".into(), ..Default::default() },
             Author::You,
         )
         .unwrap();
@@ -586,35 +596,18 @@ mod tests {
         assert!(out["reason"].as_str().unwrap().contains("User [new]: and log it"));
         assert_eq!(run_hook_with(&stop, r#"{"hook_event_name":"Stop","stop_hook_active":true}"#), "", "and then lets it stop");
 
-        // The build session's hook doesn't take the planner's comments.
+        // With a prompt; and a session from before, whose hooks still name it `plan`, gets them too.
         flow::reply(&store, slug, &th.id, "one more", Author::You).unwrap();
         flow::submit(&store, slug).unwrap();
-        let build_post = post.replace(" plan", " build");
-        assert_eq!(run_hook_with(&build_post, r#"{"hook_event_name":"PostToolUse"}"#), "");
         let prompt = hook_cmd(&v, "UserPromptSubmit", 1);
         assert!(run_hook_with(&prompt, r#"{"hook_event_name":"UserPromptSubmit"}"#).contains("one more"));
+        flow::reply(&store, slug, &th.id, "last", Author::You).unwrap();
+        flow::submit(&store, slug).unwrap();
+        assert!(run_hook_with(&format!("{post} plan"), r#"{"hook_event_name":"PostToolUse"}"#).contains("last"));
     }
 
     #[test]
-    fn the_plan_locks_for_a_planning_session_that_is_still_running() {
-        let t = tempfile::tempdir().unwrap();
-        let (store, v) = flow_item(&t, Mode::Plan);
-        let slug = "manual-aaaaaaaaaaaa";
-        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
-        let guard = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
-        let data = crate::flow::doc_dir(&store, slug);
-        let edit = |p: &str| json!({ "hook_event_name": "PreToolUse", "cwd": data, "tool_name": "Edit", "tool_input": { "file_path": p } }).to_string();
-        crate::flow::start_plan(&store, slug).unwrap();
-        std::fs::write(data.join("plan.md"), "# Plan\n").unwrap();
-        assert_eq!(run_hook_with(&guard, &edit("plan.md")), "", "editable while planning");
-        crate::flow::implement(&store, slug, true).unwrap().unwrap();
-        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&guard, &edit(&data.join("plan.md").display().to_string()))).unwrap();
-        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert_eq!(run_hook_with(&guard, &edit("notes/a.md")), "", "other files are fine");
-    }
-
-    #[test]
-    fn session_start_gives_each_session_its_job() {
+    fn session_start_gives_the_session_its_job() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
@@ -622,59 +615,38 @@ mod tests {
         let item = store.item_dir("s-abc");
         std::fs::create_dir_all(&item).unwrap();
         std::fs::write(item.join("item.json"), r#"{"title":"Fix retry loop","status":"in_progress"}"#).unwrap();
-        let cmd = |mode| {
-            let p = write_settings(&store, &tools, "s-abc", &agent_for(mode), &item, &[], mode).unwrap();
-            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
-            v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().to_string()
-        };
-        let plan = run_hook(&cmd(Mode::Plan));
-        assert!(plan.contains("planning session") && plan.contains("Change no code"), "{plan}");
-        assert!(plan.contains(&item.join("plan.md").display().to_string()), "{plan}");
-        assert!(plan.contains("won't have your context"), "{plan}");
-        assert!(plan.contains("## Existing work") && plan.contains("don't fetch or check out branches"), "{plan}");
-        let build = run_hook(&cmd(Mode::Build));
-        assert!(build.contains("Existing work") && build.contains("gh pr checkout"), "{build}");
-        assert!(build.contains("build session") && build.contains("artifact.md"), "{build}");
-        assert!(build.contains("Changed from the plan") && build.contains("kind=\"question\""), "{build}");
-        for out in [&plan, &build] {
-            assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
-        }
-
-        // Both know where the plan and the Artifact are, so prompts can just say "the plan".
-        for out in [&plan, &build] {
-            assert!(out.contains(&format!("The item's plan is {}", item.join("plan.md").display())), "{out}");
-        }
+        let p = write_settings(&store, &tools, "s-abc", &agent(), &item, &[]).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
+        // Where the item doc is, so prompts can just say "the item doc", and how to change it.
+        assert!(out.contains(&format!("The item doc is {}", item.join("doc.md").display())), "{out}");
+        assert!(out.contains("`edit_doc`") && out.contains("`write_doc`") && out.contains("`read_doc`"), "{out}");
+        assert!(out.contains("## Existing work") && out.contains("gh pr checkout"), "{out}");
+        assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
+        assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         // No GitHub tags: nothing to say about existing PRs.
-        assert!(!plan.contains("closedByPullRequestsReferences") && !plan.contains("Existing work on"), "{plan}");
-
-        // Once the plan is locked, the planning session is told so.
-        std::fs::write(item.join("flow.json"), r#"{"stage":"build"}"#).unwrap();
-        let plan = run_hook(&cmd(Mode::Plan));
-        assert!(plan.contains("locked"), "{plan}");
+        assert!(!out.contains("closedByPullRequestsReferences") && !out.contains("Existing work on"), "{out}");
     }
 
     #[test]
-    fn the_planning_session_knows_where_to_find_existing_prs() {
+    fn the_session_knows_where_to_find_existing_prs() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
         let tools = Tools::current();
         let item = store.item_dir("s-abc");
         std::fs::create_dir_all(&item).unwrap();
-        let context = |tags: &str, mode| {
+        let context = |tags: &str| {
             std::fs::write(item.join("item.json"), format!(r#"{{"title":"T","tags":{tags}}}"#)).unwrap();
-            let p = write_settings(&store, &tools, "s-abc", &agent_for(mode), &item, &[], mode).unwrap();
+            let p = write_settings(&store, &tools, "s-abc", &agent(), &item, &[]).unwrap();
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
             run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap())
         };
-        let issue = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#, Mode::Plan);
+        let issue = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#);
         assert!(issue.contains("Existing work on issue #42 in acme/web"), "{issue}");
         assert!(issue.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{issue}");
         assert!(issue.contains("repos/acme/web/issues/42/timeline") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
-        let pr = context(r#"{"repo":"acme/web","pr":"7","kind":"pr"}"#, Mode::Plan);
+        let pr = context(r#"{"repo":"acme/web","pr":"7","kind":"pr"}"#);
         assert!(pr.contains("this item is pull request #7 in acme/web") && pr.contains("gh pr diff 7 -R acme/web"), "{pr}");
-        // The build session follows the plan instead of searching.
-        let build = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#, Mode::Build);
-        assert!(!build.contains("closedByPullRequestsReferences"), "{build}");
     }
 }
