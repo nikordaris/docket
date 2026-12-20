@@ -43,7 +43,7 @@ const flow = (o: Partial<Flow> = {}): Flow => ({ started: false, doc: null, seen
 function tab(f: Flow | null, view?: View, states: AgentState[] = []) {
   const onView = vi.fn();
   const onChanged = vi.fn();
-  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, view, onView, states, onChat: () => {}, onSelect: () => {}, onChanged };
+  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, view, onView, states, session: <div>the session</div>, onSelect: () => {}, onChanged };
   const r = render(<ItemTab {...props} />);
   return { onView, onChanged, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }
@@ -88,6 +88,19 @@ describe("ItemTab", () => {
     expect(doc.textContent).toContain("💬1");
     expect(doc.textContent).toContain("?1");
     expect(screen.getByText("New line.")).toBeTruthy();
+  });
+
+  it("shows the item's session in the Session view", () => {
+    tab(flow({ started: true, doc: "# Plan\n" }), "session");
+    expect(viewButton(/^Session/).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("the session")).toBeTruthy();
+  });
+
+  it("offers Answer while the session waits on a dialog, which opens the Session view", () => {
+    const { onView } = tab(flow({ started: true, doc: "# Plan\n" }), "doc", [{ slug: "s-1", status: "blocked" }]);
+    expect(screen.getByText("Claude is waiting on you in Session")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(onView).toHaveBeenCalledWith("session");
   });
 
   it("never switches the view on its own when the doc changes", () => {

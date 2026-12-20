@@ -302,7 +302,8 @@ export const handlers = {
     changed("dockets-changed");
   },
   openSettingsSession: () => "dk-settings",
-  openDocketSession: ({ name }) => `dk-docket-${name}`,
+  openOrchestrator: () => "dk-orchestrator",
+  setFocus: () => {},
   // Pending tools come back as found but not yet run.
   locateTools: (_a, s) =>
     s.tools.map((t) =>

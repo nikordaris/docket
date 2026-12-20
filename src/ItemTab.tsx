@@ -1,9 +1,11 @@
-// An item's tab: the item doc, the source's copy of the item, and the doc's history, with Start
-// for the item's Claude session. There are no stages and nothing locks: the doc is one versioned
-// doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). A session waiting on a
-// permission dialog shows as "Open chat" in the header.
+// An item's tab: the item doc, the source's copy of the item, the doc's history, and the item's
+// Claude session, with Start for that session. There are no stages and nothing locks: the doc is
+// one versioned doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). The session isn't
+// a chat: the user's one chat is the orchestrator in the Claude panel, and the Session view shows
+// the item's session read-only, with a toggle to type into it (to answer a permission dialog). A
+// session waiting on a dialog shows as "Answer" in the header.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AgentState, type DocTab, type Flow, type Item } from "./lib/api";
 import type { Selection } from "./lib/selection";
 import { DocView } from "./Viewer";
@@ -16,7 +18,7 @@ const WRITING_MS = 20_000;
 
 /**
  * The item's pinned tab. Start opens the item's session and sends it its opening prompt the first
- * time; after that the chat button reaches it. Only you switch the view.
+ * time; the Session view shows it. Only you switch the view.
  */
 export function ItemTab(props: {
   item: Item;
@@ -26,7 +28,8 @@ export function ItemTab(props: {
   view: View | undefined;
   onView: (v: View) => void;
   states: AgentState[];
-  onChat: () => void;
+  /** The item's session, for the Session view (App owns it, so it outlives the tab). */
+  session: ReactNode;
   onSelect: (s: Selection) => void;
   /** The doc changed here (a restore): read it again. */
   onChanged: () => void;
@@ -51,7 +54,7 @@ export function ItemTab(props: {
     }
   };
 
-  const label = (v: View) => (v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : "History");
+  const label = (v: View) => (v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
 
   return (
     <div className="item-tab">
@@ -65,9 +68,11 @@ export function ItemTab(props: {
             {statusText(status)}
           </span>
         )}
-        <button className={`item-chat ${status === "blocked" ? "primary" : ""}`} onClick={props.onChat} title="Show the item's Claude chat">
-          {status === "blocked" ? "Open chat" : "Chat"}
-        </button>
+        {status === "blocked" && shown !== "session" && (
+          <button className="item-chat primary" onClick={() => props.onView("session")} title="The item's session is waiting on a dialog">
+            Answer
+          </button>
+        )}
       </header>
       <nav className="stepper" aria-label="Item views">
         {VIEWS.map((v) => (
@@ -95,7 +100,9 @@ export function ItemTab(props: {
       </nav>
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">
-        {shown === "item" ? (
+        {shown === "session" ? (
+          <div className="item-session">{props.session}</div>
+        ) : shown === "item" ? (
           props.doc ? (
             <DocView doc={props.doc} onSelect={props.onSelect} />
           ) : (

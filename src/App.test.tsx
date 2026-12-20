@@ -17,6 +17,9 @@ const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
 let flow: unknown = null;
 let alive = false;
 const termMounts = vi.hoisted(() => [] as string[]);
+/** Each `setFocus` the app sent, and how often it opened the orchestrator. */
+const focus = vi.hoisted(() => [] as [string | null, string | null][]);
+const opened = vi.hoisted(() => ({ orchestrator: 0 }));
 vi.mock("./lib/api", () => ({
   api: new Proxy(
     {},
@@ -28,8 +31,10 @@ vi.mock("./lib/api", () => ({
             ? async () => (await docketsGate, dockets)
             : k === "docketRoots"
               ? async (name: string | null) => (rootsAsked.push(name), [])
-            : k === "openDocketSession"
-              ? async (name: string) => `dk-docket-${name}`
+            : k === "openOrchestrator"
+              ? async () => (opened.orchestrator++, "dk-orchestrator")
+            : k === "setFocus"
+              ? async (d: string | null, i: string | null) => void focus.push([d, i])
               : k === "readFlow"
                 ? async () => flow
                 : k === "sessionAlive"
@@ -44,24 +49,30 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./ItemTab", () => ({
-  ItemTab: ({ onView }: { onView: (v: string) => void }) => (
+  ItemTab: ({ onView, view, session }: { onView: (v: string) => void; view?: string; session: React.ReactNode }) => (
     <div>
       item tab
-      {["doc", "item", "history"].map((v) => (
+      {["doc", "item", "history", "session"].map((v) => (
         <button key={v} onClick={() => onView(v)}>
           view {v}
         </button>
       ))}
+      {view === "session" && session}
     </div>
   ),
 }));
 vi.mock("./Term", async () => {
   const { useEffect } = await import("react");
   return {
-    Term: ({ spec }: { spec: { kind: string } }) => {
+    Term: ({ spec, watch }: { spec: { kind: string }; watch?: boolean }) => {
       const name = `term:${spec.kind}`;
       useEffect(() => void termMounts.push(name), [name]);
-      return <div>{name}</div>;
+      return (
+        <div>
+          {name}
+          {watch ? " (watching)" : ""}
+        </div>
+      );
     },
   };
 });
@@ -172,6 +183,8 @@ afterEach(() => {
   alive = false;
   item.docket = null;
   termMounts.length = 0;
+  focus.length = 0;
+  opened.orchestrator = 0;
   docketsGate = null;
 });
 
@@ -297,12 +310,12 @@ describe("Docket panel toggle", () => {
 });
 
 describe("dockets", () => {
-  it("starts on every docket at a glance when there are none, with no Claude session", async () => {
+  it("starts on every docket at a glance when there are none, with the orchestrator in the panel", async () => {
     dockets = [];
     render(<App />);
     expect(await screen.findByText("all dockets page")).toBeTruthy();
-    expect(screen.getByText(/Pick a docket to manage it/)).toBeTruthy();
-    expect(screen.queryByText("term:agent")).toBeNull();
+    expect(await screen.findByText("term:agent")).toBeTruthy();
+    expect(opened.orchestrator).toBe(1);
     expect((screen.getByText("term:home").closest("section") as HTMLElement).hidden).toBe(false);
   });
 
@@ -336,32 +349,21 @@ describe("dockets", () => {
     expect(screen.getByText("current:ops")).toBeTruthy();
   });
 
-  it("a docket has its own page, Claude session and shell, and can be reached again from an item", async () => {
+  it("a docket has its own page and shell, and can be reached again from an item", async () => {
     render(<App />);
     fireEvent.click(await screen.findByText("Open docket web"));
     expect(await screen.findByText("docket page web")).toBeTruthy();
-    expect(screen.getByText("Claude · web")).toBeTruthy();
-    expect(await screen.findByText("term:agent")).toBeTruthy();
     expect(screen.getByText("current:web")).toBeTruthy();
     const docketShell = () => screen.getByText("term:docket-shell").closest("section") as HTMLElement;
     await waitFor(() => expect(docketShell().hidden).toBe(false));
 
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("term:shell");
-    expect(screen.queryByText("Claude · web")).toBeNull();
     expect(docketShell().hidden).toBe(true);
 
     fireEvent.click(screen.getByText("Open docket web"));
-    expect(await screen.findByText("Claude · web")).toBeTruthy();
     await waitFor(() => expect(docketShell().hidden).toBe(false));
     expect(shell().hidden).toBe(true);
-  });
-
-  it("keeps the docket's session on its source pages", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByText("Open source gh"));
-    expect(await screen.findByText("Claude · web")).toBeTruthy();
-    expect(await screen.findByText("source page")).toBeTruthy();
   });
 
   it("remembers the current docket, and falls back to the first when it's gone", async () => {
@@ -428,44 +430,75 @@ describe("tabs and history", () => {
   });
 });
 
-describe("item chat panel", () => {
+describe("the orchestrator", () => {
   const openItem = async () => {
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("item tab");
   };
   const chatPanel = () => document.querySelector("section.chat") as HTMLElement | null;
 
-  it("starts collapsed on an item, though the docket's panel stays open", async () => {
-    dockets = [];
+  it("is the one chat everywhere: dockets, items and Settings, started once", async () => {
+    item.docket = { name: "web", cwd: "/w", dirs: [] };
     render(<App />);
-    await screen.findByText(/Pick a docket to manage it/);
+    await screen.findByText("docket page web");
+    await screen.findByText("term:agent");
+    await openItem();
+    expect(chatPanel()?.textContent).toContain("term:agent");
+    fireEvent.click(screen.getByRole("button", { name: "⚙ Settings" }));
+    expect(chatPanel()?.textContent).toContain("term:agent");
+    fireEvent.click(screen.getByText("Open docket web"));
+    await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
+    expect(chatPanel()?.textContent).toContain("term:agent");
+    expect(opened.orchestrator).toBe(1);
+    expect(termMounts.filter((t) => t === "term:agent")).toHaveLength(1);
+  });
+
+  it("hides and shows from the footer, remembered across items and dockets", async () => {
+    render(<App />);
+    await screen.findByText("term:agent");
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+    expect(chatPanel()).toBeNull();
     await openItem();
     expect(chatPanel()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Claude" }));
     expect(chatPanel()).not.toBeNull();
   });
 
-  it("shows the item's session whatever the view, and keeps it running", async () => {
+  it("is told what's shown: the docket, then the item and its docket", async () => {
+    item.docket = { name: "ops", cwd: "/o", dirs: [] };
+    render(<App />);
+    await screen.findByText("docket page web");
+    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["web", null]));
+    await openItem();
+    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["ops", "a"]));
+    fireEvent.click(screen.getByText("Open docket web"));
+    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["web", null]));
+  });
+});
+
+describe("the item's session", () => {
+  const openSession = async () => {
+    fireEvent.click(await screen.findByText("Item A"));
+    fireEvent.click(await screen.findByText("view session"));
+  };
+
+  it("shows in the item tab's Session view, read-only until you choose to type", async () => {
     flow = { started: true, doc: "# P", seen: null, authors: [], threads: [] };
     alive = true;
-    localStorage.setItem("docket.itemChat", "1");
     render(<App />);
-    await openItem();
+    await openSession();
+    expect(await screen.findByText("term:chat (watching)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Type" }));
     expect(await screen.findByText("term:chat")).toBeTruthy();
-    fireEvent.click(screen.getByText("view history"));
-    fireEvent.click(screen.getByText("view item"));
-    expect(screen.getByText("term:chat")).toBeTruthy();
-    expect(termMounts.filter((t) => t === "term:chat")).toHaveLength(1);
+    expect(screen.queryByText("term:chat (watching)")).toBeNull();
   });
 
   it("offers to open the item's session when it isn't running", async () => {
     flow = { started: false, doc: null, seen: null, authors: [], threads: [] };
     alive = false;
-    localStorage.setItem("docket.itemChat", "1");
     render(<App />);
-    await openItem();
+    await openSession();
     expect(await screen.findByRole("button", { name: "Open session" })).toBeTruthy();
     expect(screen.getByText(/isn't|no docket/)).toBeTruthy();
   });
-
 });

@@ -181,10 +181,10 @@ export interface NewComment {
   body: string;
 }
 
-/** What a Claude session is doing: an item's, or a docket's. */
+/** What a Claude session is doing: an item's, or the orchestrator's. */
 export interface AgentState {
   slug?: string;
-  docket?: string;
+  orchestrator?: boolean;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
 }
 
@@ -309,8 +309,8 @@ export const api = {
   syncNow: (docket: string, name: string) => invoke<void>("sync_now", { docket, name }),
   listDockets: () => invoke<Docket[]>("list_dockets"),
   createDocket: (name: string) => invoke<void>("create_docket", { name }),
-  /** Delete a docket with its items, sources, clones and worktrees, and end its Claude session.
-   * Refused while an item in it has a session. */
+  /** Delete a docket with its items, sources, clones and worktrees. Refused while an item in it has
+   * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),
   addWorkspacePlugin: (docket: string, name: string, plugin: string, config: Record<string, string>) =>
     invoke<void>("add_workspace_plugin", { docket, name, plugin, config }),
@@ -318,8 +318,10 @@ export const api = {
   removeWorkspacePlugin: (docket: string, name: string) => invoke<void>("remove_workspace_plugin", { docket, name }),
   /** Start the Settings Claude session (plugin writing), or reuse the live one. Resolves to its agent name. */
   openSettingsSession: () => invoke<string>("open_settings_session"),
-  /** Start docket `name`'s Claude session, or reuse the live one. Resolves to its agent name. */
-  openDocketSession: (name: string) => invoke<string>("open_docket_session", { name }),
+  /** Start the orchestrator, the app's one Claude session, or reuse the live one. Resolves to its agent name. */
+  openOrchestrator: () => invoke<string>("open_orchestrator"),
+  /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */
+  setFocus: (docket: string | null, item: string | null) => invoke<void>("set_focus", { docket, item }),
   /** Each tool Docket needs, as found on disk. Instant: runs nothing. Tools whose last results are
    * still good come back complete (`checked`). */
   locateTools: () => invoke<ToolCheck[]>("locate_tools"),

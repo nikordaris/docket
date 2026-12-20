@@ -7,7 +7,8 @@
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
-//! named `dk-<hash>` for items, `dk-docket-<name>` for dockets, and `dk-settings` for Settings.
+//! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
+//! Settings.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -123,9 +124,7 @@ pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, Stri
     let mut keep: std::collections::HashSet<String> =
         store.list_items().map_err(|e| e.to_string())?.iter().flat_map(|i| item_agents(&i.slug)).collect();
     keep.insert(crate::settings_session::AGENT.to_string());
-    for d in store.list_dockets().map_err(|e| e.to_string())? {
-        keep.insert(crate::docket_session::agent(&d.name));
-    }
+    keep.insert(crate::orchestrator::AGENT.to_string());
     let mut closed = Vec::new();
     for (name, running) in herdr.list_agents()? {
         if name.starts_with("dk-") && !running && !keep.contains(&name) {

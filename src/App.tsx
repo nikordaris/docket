@@ -11,7 +11,7 @@ import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
 import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
-import { SettingsChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
+import { AgentChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
 import { SetupBanner } from "./Setup";
 import { AllDocketsPage } from "./Home";
 import { Splitter } from "./Splitter";
@@ -21,12 +21,12 @@ import { docketVisible } from "./lib/files";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
-/** A docket's own Claude session in the Claude panel. Keyed by the docket, so switching dockets starts
- * (or reattaches to) the other docket's session. */
-function DocketChat({ name }: { name: string }) {
-  const start = useCallback(() => api.openDocketSession(name), [name]);
-  const s = useAgentSession(true, start);
-  return <SettingsChat session={s.session} onRetry={s.open} onExit={s.ended} where={`docket ${name}`} />;
+/** The orchestrator, the app's one Claude session, in the Claude panel. It stays mounted whatever is
+ * shown, so moving between dockets, items and Settings never restarts it; the app tells it what's
+ * shown with `setFocus`. */
+function OrchestratorChat() {
+  const s = useAgentSession(true, api.openOrchestrator);
+  return <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} />;
 }
 
 type Chat = { state: "none" } | { state: "opening" } | { state: "live"; n: number } | { state: "ended" } | { state: "error"; msg: string };
@@ -124,14 +124,14 @@ export default function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The open item's doc and its threads. */
   const [flow, setFlow] = useState<Flow | null>(null);
-  /** What each Claude session is doing (items' and dockets'). */
+  /** What each Claude session is doing (items' and the orchestrator's). */
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
-  /** The item's session in the chat panel. */
+  /** The item's session, shown in the item tab's Session view. */
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  /** The session shown read-only (Watch) instead of typed into. */
-  const [watching, setWatching] = useState(false);
+  /** The item's session shown read-only (Watch, the default) instead of typed into. */
+  const [watching, setWatching] = useState(true);
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
   const dockets = docketList ?? [];
@@ -180,15 +180,9 @@ export default function App() {
   const openTabs = docketTabs[ctxKey] ?? [];
   const page: Page = inItem ? { kind: "item" } : tabPage(nav.tab, docketName);
   const settings = useSettingsSession(page.kind === "settings");
-  /** The docket whose Claude session the panel shows: a docket's context, except its Settings tab. */
-  const sessionDocket = !inItem && page.kind !== "settings" ? docketName : null;
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
-  // Items have their own Claude panel flag, collapsed by default: you read and steer the docs there.
-  const [pageChatOpen, togglePageChat] = useStoredFlag("docket.chat", true);
-  const [itemChatOpen, toggleItemChat] = useStoredFlag("docket.itemChat", false);
-  const chatOpen = inItem ? itemChatOpen : pageChatOpen;
-  const toggleChat = inItem ? toggleItemChat : togglePageChat;
+  const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
   const [shells, setShells] = useState<Shell[]>([]);
@@ -307,6 +301,13 @@ export default function App() {
   useEffect(loadDockets, [loadDockets]);
   useEvent("dockets-changed", loadDockets);
 
+  // Tell the orchestrator what's shown: on an item, its docket and the item; else the docket shown.
+  const focusDocket = inItem ? (item?.docket?.name ?? null) : docketName;
+  const focusItem = inItem ? slug : null;
+  useEffect(() => {
+    api.setFocus(focusDocket, focusItem).catch(() => {});
+  }, [focusDocket, focusItem]);
+
   // Attach to the item's session if it's running when switching items; never start one unasked.
   useEffect(() => {
     setChat({ state: "none" });
@@ -395,11 +396,11 @@ export default function App() {
       <div className="chat-empty">
         {c.state === "opening" && <p>Starting the item's session…</p>}
         {c.state === "error" && <p className="error">{c.msg}</p>}
-        {c.state === "ended" && <p>The chat detached or the item's session ended.</p>}
+        {c.state === "ended" && <p>The view detached or the item's session ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's session researches, plans and builds with you, and keeps the item doc. Start it from the item tab to send it its
-            first prompt, or open it here to talk to it first.
+            The item's session researches, plans and builds, and keeps the item doc. Press Start to send it its first prompt, or open it
+            here first. Talk to Claude in the panel; it can pass the item's session a message.
           </p>
         )}
         {c.state !== "opening" && (
@@ -433,35 +434,33 @@ export default function App() {
     );
   };
 
-  const itemChat = item && (
+  /** The item's session for its tab's Session view: read-only by default, with Type to answer a dialog. */
+  const itemSession = item && (
     <>
-      {chatHead(
-        item.title,
-        <>
-          {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
-          {chat.state === "live" && (
-            <button
-              className="link watch-toggle"
-              aria-pressed={watching}
-              onClick={() => setWatching((w) => !w)}
-              title={watching ? "Type into the session again" : "Watch the session read-only: no typing, no resizing it"}
-            >
-              {watching ? "Type" : "Watch"}
-            </button>
-          )}
-          {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
-            <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
-              End session
-            </button>
-          )}
-        </>,
-      )}
+      <div className="session-head">
+        {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
+        {chat.state === "live" && (
+          <button
+            className="link watch-toggle"
+            aria-pressed={watching}
+            onClick={() => setWatching((w) => !w)}
+            title={watching ? "Type into the session, to answer a dialog" : "Watch the session read-only: no typing, no resizing it"}
+          >
+            {watching ? "Type" : "Watch"}
+          </button>
+        )}
+        {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
+          <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
+            End session
+          </button>
+        )}
+      </div>
       {selection && (
         <div className="chip" title={selection.text}>
           <span>
             Highlight
             {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
-            {selection.text.length > 80 ? "…" : ""}” — goes with your next message
+            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's session
           </span>
           <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
             ×
@@ -519,7 +518,7 @@ export default function App() {
         return (
           <div className="page-area">
             {p.kind === "settings" ? (
-              <SettingsPage />
+              <SettingsPage session={settings} />
             ) : p.kind === "new-docket" ? (
               <NewDocketPage
                 onCreated={async (name) => {
@@ -619,7 +618,7 @@ export default function App() {
                       view={views[item.slug]}
                       onView={(v) => setViews((all) => ({ ...all, [item.slug]: v }))}
                       states={agentStates}
-                      onChat={() => !chatOpen && toggleChat()}
+                      session={itemSession}
                       onSelect={onSelect}
                       onChanged={loadItem}
                     />
@@ -668,33 +667,8 @@ export default function App() {
           )}
           {chatOpen && (
             <section className="chat">
-              {onSettings ? (
-                <>
-                  {chatHead("Claude · writes and edits plugins")}
-                  <SettingsChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
-                </>
-              ) : sessionDocket ? (
-                <>
-                  {chatHead(`Claude · ${sessionDocket}`)}
-                  <DocketChat key={sessionDocket} name={sessionDocket} />
-                </>
-              ) : !inItem ? (
-                <>
-                  {chatHead("Claude")}
-                  <div className="chat-empty">
-                    <p>Pick a docket to manage it with its own Claude session, or an item to work on it.</p>
-                  </div>
-                </>
-              ) : (
-                itemChat || (
-                  <>
-                    {chatHead("Claude")}
-                    <div className="chat-empty">
-                      <p>Pick an item from the queue to work on it with Claude.</p>
-                    </div>
-                  </>
-                )
-              )}
+              {chatHead("Claude")}
+              <OrchestratorChat />
             </section>
           )}
         </main>

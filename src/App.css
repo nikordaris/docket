@@ -274,7 +274,7 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .hide-chat { font-size: 16px; line-height: 1; }
 tr.reviewing td { background: var(--sel); }
 
-/* The item's pinned tab: header, the Item → Plan → Artifact stepper, and the step's doc. */
+/* The item's pinned tab: header, the views (Doc, the source's copy, History, Session), and the view. */
 .item-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .item-head { display: flex; align-items: center; gap: 12px; padding: 8px 16px 4px; }
 .item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -336,6 +336,13 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .doc li.by-claude::before { left: -34px; }
 .doc .by-claude:has(.by-claude)::before { display: none; }
 .chat-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The item tab's Session view: the item's session on a terminal background, under its controls. */
+.item-session { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--term); }
+.session-head { display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--line); min-height: 32px; }
+/* The Settings page's plugin-writing session. */
+.plugin-session-head { display: flex; gap: 12px; align-items: baseline; }
+.plugin-session-head .watch-toggle { margin-left: auto; }
+.session-box { height: 320px; display: flex; flex-direction: column; background: var(--term); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .chat-pane[hidden] { display: none; }
 /* A narrow item pane (chat and files open): the threads column gives the doc more room. */
 .step-body { container-type: inline-size; }

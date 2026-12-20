@@ -18,6 +18,8 @@ const demo = (d: DemoParams) => ({ demo: d });
 const changed = () => void emit("items-changed");
 /** Open the web-app docket, with its Claude panel. */
 const WEB = { "docket.docket": "web-app" };
+/** Where the orchestrator runs. */
+const HOME = "~/.docket/sessions/orchestrator";
 /** Slugs the fixtures give: `<docket>-<number in hex, 12 wide>`. */
 const CHECKOUT = "web-app-00000000019c";
 
@@ -26,11 +28,11 @@ async function transcriptsDone() {
   await waitFor(() => expect(allPlayed(window.__shots)).toBe(true), { timeout: 15000 });
 }
 
-/** A docket with nothing playing yet: the Claude panel has just started. */
+/** A docket with nothing playing yet: the orchestrator, the app's one chat, has just started. */
 export const DocketOverview: Story = {
   parameters: demo({
     storage: WEB,
-    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
+    transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] },
   }),
 };
 
@@ -39,24 +41,26 @@ const triage = (s: State): Transcripts => {
   const dark = slugOf(s, "Dark mode");
   const readme = slugOf(s, "README");
   return {
-    "agent:dk-docket-web-app": [
-      welcome("~/.docket/dockets/web-app"),
+    "agent:dk-orchestrator": [
+      welcome(HOME),
       you("Triage the new PRs, and close the README issue: Maria fixed it in #405."),
-      toolCall("docket - list_items", 'status: "triage"'),
+      toolCall("docket - get_focus"),
+      result('docket: "web-app", item: null'),
+      toolCall("docket - list_items", 'docket: "web-app", status: "triage"'),
       result("2 items: #409 Dark mode for the settings pages, #405 Bump vite"),
-      toolCall("docket - tag_item", `slug: "${deps}", tags: {"area": "deps"}`, (st) => {
+      toolCall("docket - tag_item", `docket: "web-app", slug: "${deps}", tags: {"area": "deps"}`, (st) => {
         addTags(st, deps, { area: "deps" });
         setStatus(st, deps, "todo");
         changed();
       }),
       result("Tagged #405 area=deps; status todo"),
-      toolCall("docket - tag_item", `slug: "${dark}", tags: {"area": "ui", "review": "me"}`, (st) => {
+      toolCall("docket - tag_item", `docket: "web-app", slug: "${dark}", tags: {"area": "ui", "review": "me"}`, (st) => {
         addTags(st, dark, { area: "ui", review: "me" });
         setStatus(st, dark, "todo");
         changed();
       }),
       result("Tagged #409 area=ui, review=me; status todo"),
-      toolCall("docket - set_item_status", `slug: "${readme}", status: "done"`, (st) => {
+      toolCall("docket - set_item_status", `docket: "web-app", slug: "${readme}", status: "done"`, (st) => {
         setStatus(st, readme, "done");
         changed();
       }),
@@ -67,17 +71,18 @@ const triage = (s: State): Transcripts => {
   };
 };
 
-/** Before: the docket's own Claude session is asked to triage. (#6) */
-export const DocketSessionBefore: Story = {
+/** Before: the orchestrator is asked to triage the docket shown. */
+export const OrchestratorTriageBefore: Story = {
   parameters: demo({
     storage: WEB,
-    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), you("Triage the new PRs, and close the README issue: Maria fixed it in #405."), prompt()] },
+    transcripts: { "agent:dk-orchestrator": [welcome(HOME), you("Triage the new PRs, and close the README issue: Maria fixed it in #405."), prompt()] },
   }),
   play: async () => transcriptsDone(),
 };
 
-/** After: it tagged the PRs and closed the issue through Docket's MCP server; the queue followed. (#6) */
-export const DocketSessionAfter: Story = {
+/** After: it asked what's shown, tagged the PRs and closed the issue through Docket's MCP server; the
+ * queue followed. */
+export const OrchestratorTriageAfter: Story = {
   parameters: demo({ storage: WEB, transcripts: triage }),
   play: async ({ canvasElement }) => {
     await transcriptsDone();
@@ -87,30 +92,32 @@ export const DocketSessionAfter: Story = {
   },
 };
 
-/** The docket session asks before removing a source (`delete_source` needs approval). (#6) */
+/** The orchestrator asks before removing a source (`delete_source` needs approval). */
 export const DeleteSourceApproval: Story = {
   parameters: demo({
     storage: WEB,
     transcripts: {
-      "agent:dk-docket-web-app": [
-        welcome("~/.docket/dockets/web-app"),
+      "agent:dk-orchestrator": [
+        welcome(HOME),
         you("We don't review design-system PRs here any more. Remove that source."),
-        toolCall("docket - list_sources"),
+        toolCall("docket - list_sources", 'docket: "web-app"'),
         result("web-app (github, every 5m)\ndesign-reviews (github, paused)"),
-        approval("docket - delete_source", 'name: "design-reviews"'),
+        approval("docket - delete_source", 'docket: "web-app", name: "design-reviews"'),
       ],
     },
   }),
   play: async () => transcriptsDone(),
 };
 
-/** An item's doc, with the Claude panel open on the item's session, which tags its own item. (#6) */
+/** The item tab's Session view: the item's session, watched read-only, tagging its own item. The
+ * orchestrator stays in the Claude panel. */
 export const ItemSession: Story = {
   parameters: demo({
-    storage: { ...WEB, "docket.files": "1", "docket.itemChat": "1", "docket.views": JSON.stringify({ [CHECKOUT]: "doc" }) },
+    storage: { ...WEB, "docket.files": "1", "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
+        "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`chat:${slug}`]: [
           welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
           you("Review this PR. Anything missing before it merges?"),
@@ -132,28 +139,56 @@ export const ItemSession: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await waitFor(() => expect(canvasElement.querySelector(".item-session .term.watch")).not.toBeNull());
     await transcriptsDone();
     await c.findByText("needs=test");
   },
 };
 
-/** The same session, watched read-only: Watch swaps typing for herdr-core's observer, which
- * never types into or resizes the session. Type switches back. (#51) */
-export const ItemSessionWatch: Story = {
+/** The same session typed into, to answer a dialog: Type swaps herdr-core's read-only observer for
+ * the terminal. Watch switches back. */
+export const ItemSessionType: Story = {
   parameters: ItemSession.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await userEvent.click(await c.findByRole("button", { name: "Watch" }));
-    await c.findByRole("button", { name: "Type" });
-    await waitFor(() => expect(canvasElement.querySelector(".term.watch")).not.toBeNull());
+    await userEvent.click(await c.findByRole("button", { name: "Type" }));
+    await c.findByRole("button", { name: "Watch" });
+    await waitFor(() => expect(canvasElement.querySelector(".item-session .term:not(.watch)")).not.toBeNull());
     await transcriptsDone();
   },
 };
 
-/** An item not started yet, with the Claude panel open: Start in the tab, or open the session to talk first. */
+/** On an item, the orchestrator knows which one "this" is, and passes the item's session a message. */
+export const OrchestratorOnItem: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "doc" }) },
+    transcripts: (s) => {
+      const slug = slugOf(s, "Checkout");
+      return {
+        "agent:dk-orchestrator": [
+          welcome(HOME),
+          you("Where is this one at? Ask it to add a test for the expired-token path."),
+          toolCall("docket - get_focus"),
+          result(`docket: "web-app", item: "${slug}" (Checkout: keep the cart when the session expires, in progress)`),
+          toolCall("docket - message_item", `docket: "web-app", slug: "${slug}", text: "Add a test for the expired-token path."`),
+          result(`sent: "${slug}"`),
+          say("It's in progress: the fix is in and the item doc has the plan. I asked its session to add the expired-token test; follow it in the Session view."),
+          prompt(),
+        ],
+      };
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await transcriptsDone();
+  },
+};
+
+/** An item not started yet, on its Session view: Start in the tab, or open the session first. */
 export const ItemNoSession: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.itemChat": "1" } }),
+  parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ "web-app-000000000199": "session" }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
@@ -221,7 +256,7 @@ export const ItemFlowThreads: Story = {
 
 /** A docket's agents, open from its file tree to edit: what each session may do, and its prompt. */
 export const DocketAgents: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] } }),
+  parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("agents"));
@@ -241,7 +276,7 @@ export const SetupNeeded: Story = {
     state: (s) => {
       Object.assign(s.tools.find((t) => t.name === "hc")!, { path: null, version: null, problem: "Not found on PATH" });
     },
-    transcripts: { "agent:dk-docket-web-app": [welcome("~/.docket/dockets/web-app"), prompt()] },
+    transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] },
   }),
   play: async ({ canvasElement }) => {
     await within(canvasElement).findByRole("alert");
@@ -249,11 +284,20 @@ export const SetupNeeded: Story = {
   },
 };
 
-/** Settings, with the plugin-writing Claude session. */
+/** Settings: you ask the orchestrator for a plugin, it passes the request to the plugin-writing
+ * session, and the Settings page shows that session read-only. */
 export const Settings: Story = {
   parameters: demo({
     storage: WEB,
     transcripts: {
+      "agent:dk-orchestrator": [
+        welcome(HOME),
+        you("Write a source plugin for Linear issues assigned to me."),
+        toolCall("docket - ask_settings_session", 'text: "Write a source plugin for Linear issues assigned to me."'),
+        result('sent: "dk-settings"'),
+        say("The Settings session is writing it; follow along on the Settings page, then review and enable it there."),
+        prompt(),
+      ],
       "agent:dk-settings": [
         welcome("~/.docket"),
         you("Write a source plugin for Linear issues assigned to me."),
@@ -292,7 +336,7 @@ export const WorkspaceError: Story = {
   }),
 };
 
-/** No dockets yet: the first-run state. */
+/** No dockets yet: the first-run state. The orchestrator is already there to make the first one. */
 export const Empty: Story = {
   parameters: demo({
     state: (s) => {
@@ -300,5 +344,19 @@ export const Empty: Story = {
       s.dockets = [];
       s.sources = [];
     },
+    transcripts: {
+      "agent:dk-orchestrator": [
+        welcome(HOME),
+        you("Make a docket for the web app."),
+        toolCall("docket - create_docket", 'name: "web-app"', (st) => {
+          st.dockets.push({ name: "web-app", plugins: [] });
+          void emit("dockets-changed");
+        }),
+        result('Made docket "web-app"'),
+        say("Docket `web-app` is ready. Want me to add a source, such as the repo's GitHub PRs?"),
+        prompt(),
+      ],
+    },
   }),
+  play: async () => transcriptsDone(),
 };

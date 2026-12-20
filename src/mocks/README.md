@@ -23,7 +23,7 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   - Helpers that look like Claude Code: `welcome`, `you`, `say`, `toolCall`, `result`, `approval`,
     `prompt`, plus `shell` for a zsh prompt.
   - A step's `effect` changes the state as the tool call would, then emits the event.
-  - Transcripts are keyed by terminal: `agent:dk-docket-<docket>`, `agent:dk-settings`,
+  - Transcripts are keyed by terminal: `agent:dk-orchestrator`, `agent:dk-settings`,
     `chat:<slug>` (the item's session), `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`.
 
 ## Writing a story
@@ -36,7 +36,7 @@ export const MyChange: Story = {
     demo: {
       state: (s) => setStatus(s, slugOf(s, "Dark mode"), "todo"),            // change the fixtures
       storage: { "docket.docket": "web-app", "docket.files": "1" },          // localStorage: layout, docket
-      transcripts: (s) => ({ "agent:dk-docket-web-app": [welcome(), you("…"), prompt()] }),
+      transcripts: (s) => ({ "agent:dk-orchestrator": [welcome(), you("…"), prompt()] }),
     },
   },
   play: async ({ canvasElement }) => { /* click to the screen you want */ },

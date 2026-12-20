@@ -48,11 +48,13 @@ the hc session (default: hc's `default` session). `npm run tauri dev` runs witho
 - A **docket** is a queue of work items, and the folder they're worked in (`~/.docket/dockets/<name>/`).
 - **Sources** fill a docket: a source plugin plus settings, such as the GitHub plugin with `repo=owner/name` and
   "issues assigned to me". **Workspace plugins** give an item a place to work, such as a git worktree.
-- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs. Settings has a Claude
-  session that writes plugins.
+- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs. Settings shows the
+  Claude session that writes plugins.
 - Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
   Opening an item starts its Claude sessions in Herdr, which run in Claude Code's sandbox.
-- Each docket has its own Claude session for managing it. Sessions change Docket through its MCP tools, not by
+- The **orchestrator** is the app's one chat, in the Claude panel everywhere. It sees every docket, knows what's
+  shown, and hands item work to the item's session and plugin writing to the Settings session
+  ([`orchestrator.rs`](src-tauri/src/orchestrator.rs)). Sessions change Docket through its MCP tools, not by
   editing its files.
 
 ## Code map
@@ -86,9 +88,10 @@ Some topics:
    workspaces is fine for items that aren't code: each item still gets its own folder of local files.
 3. On the docket's page, Add source: a name, `owner/name`, and what becomes a work
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
-   docket within a minute. The docket's Claude session, in the panel on its page, can do steps 2 and 3 for you.
+   docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item → Start Claude session. It opens in its docket; PR items get a worktree on the PR branch, and
-   Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the chat panel.
+   Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the item's
+   Session view (Type).
 
 ## License
 

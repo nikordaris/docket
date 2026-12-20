@@ -1,0 +1,240 @@
+//! The orchestrator: the app's one Claude session, and the user's only chat. It sees every docket
+//! and the app's settings, and drives the app through Docket's MCP tools. It does no item work
+//! itself: an item's work belongs to the item's session, and plugin writing to the Settings session
+//! (`settings_session.rs`); it passes messages to them with MCP tools.
+//!
+//! It runs in `sessions/orchestrator/`, with the dockets folder added so it can read every docket.
+//! Its instructions go in `sessions/orchestrator.md`, passed with `--append-system-prompt-file`; its
+//! Claude settings in `sessions/orchestrator.json`, outside its folder, so it can't loosen its own
+//! rules. Its MCP config, `sessions/orchestrator.mcp.json`, makes it caller `orchestrator` (see
+//! `mcp.rs`).
+//!
+//! What the user is looking at reaches it through `get_focus`: the app reports the active docket
+//! and the selected item with the `set_focus` command, kept in memory on `Inner`.
+//!
+//! Dockets used to have a session each (`dk-docket-<name>`, labelled `docket:<name>`). Opening the
+//! orchestrator ends any that are left and removes their files.
+use crate::mcp;
+use crate::session::Herdr;
+use crate::settings_session::{Fixed, open_fixed, rule_path, sessions_dir};
+use crate::store::Store;
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Its Herdr agent. Item agents are `dk-<hex>`, so this can't clash.
+pub const AGENT: &str = "dk-orchestrator";
+const LABEL: &str = "orchestrator";
+
+fn work_dir(store: &Store) -> PathBuf {
+    sessions_dir(store).join("orchestrator")
+}
+fn file(store: &Store, ext: &str) -> PathBuf {
+    sessions_dir(store).join(format!("orchestrator.{ext}"))
+}
+
+/// The orchestrator's instructions and Claude settings. Pure.
+pub fn files(store: &Store) -> (String, serde_json::Value) {
+    let root = &store.root;
+    let dockets = store.dockets_dir();
+    let prompt = format!(
+        "# Docket orchestrator\n\n\
+         You run inside Docket, a work queue app, and are the user's one chat in it. You see every docket and the \
+         app's settings, and you drive the app for the user. You don't do an item's work yourself.\n\n\
+         ## What the user is looking at\n\n\
+         Call `get_focus` when the user says \"this\", \"here\" or \"this one\": it returns the docket shown and the \
+         item selected, if any. Don't rely on an earlier answer; the user moves around.\n\n\
+         ## Dockets\n\n\
+         Each docket is a folder in `{dockets}/<name>/`:\n\n\
+         - `docket.json`: the docket. Fields: `name`, `plugins` (its workspace plugin instances, each with `name`, \
+         `plugin`, `config`, `status`, `error`).\n\
+         - `sources.json`: what fills the docket, `{{\"sources\": [...]}}`, each with `name`, `plugin` (a folder in \
+         `{root}/source-plugins/`), `config`, `paused`.\n\
+         - `items/<slug>/`: each item's folder: `item.json` (a copy of the item: `slug`, `source`, `id`, `title`, \
+         `updatedAt`, `tags` from the source, `userTags` (the user's; they win over `tags`), `payload`, `status` \
+         (Docket's own: `triage`, `todo`, `in_progress`, `done`, or `declined`, an archive the user can revive \
+         from), `sourceState` (`open` or `closed`: what the source says, which never changes `status`), \
+         `session`, `docket`), `item.md` (the source's copy of the item) and `notes/*.md`.\n\
+         - `items.json`: an index of the docket, newest first. Docket rewrites it on every change; read it, don't \
+         edit it.\n\
+         - `agents/<name>.md`: the docket's agents, with YAML frontmatter saying what each may do and a prompt \
+         saying what it's for. Each item's session runs `build`. `worker.md`: which agents an item's worker may \
+         start on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app; \
+         you can't, but can suggest changes.\n\
+         - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
+         ## Changing things\n\n\
+         Read the files freely, but make every change with the `docket` MCP tools. Tools that act on a docket take \
+         its name as `docket`. They check the change, don't collide with sync or item sessions, and the app shows \
+         the result right away. The JSON files are read-only to you. If a tool says Docket isn't running, tell the \
+         user; don't edit the files instead.\n\n\
+         - Dockets: `list_dockets`, `create_docket`, `get_docket`.\n\
+         - Items: `list_items`, `get_item`, `tag_item`, `set_item_status`. An item's status is the user's call. New \
+         items arrive in `triage`; help the user triage them into `todo` or `declined`. When the source closes an \
+         item (`sourceState: closed`), point it out and let the user decide.\n\
+         - Sources: `list_sources`, `create_source`, `update_source`, `set_source_paused`, `delete_source`. A source \
+         only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys.\n\
+         - Workspace plugins: `add_workspace_plugin` runs the plugin's setup in the background; check `get_docket` \
+         for `ready` or `error`.\n\
+         - App settings: `get_app_settings`, `set_app_settings` (the programs Docket runs and extra PATH folders).\n\n\
+         ## Work you hand on\n\n\
+         - An item's work (research, plans, code, its item doc) belongs to the item's own Claude session. The user \
+         starts it from the item in Docket. Pass a message to it with `message_item` only when the user asks you to.\n\
+         - Writing or changing a plugin belongs to the Settings session: pass the request with \
+         `ask_settings_session`, then tell the user they can follow it on Docket's Settings page. Docket only runs \
+         a plugin after the user reviews and enables it there.\n\n\
+         Plugin code, enabling plugins and Claude settings are not yours to change.\n",
+        dockets = dockets.display(),
+        root = root.display(),
+    );
+    let mut deny = Vec::new();
+    let edit = |deny: &mut Vec<String>, p: String| deny.push(format!("Edit({p})"));
+    // `.internal/` holds hook scripts, session settings (its own too) and plugin enable records;
+    // `run/` the MCP socket.
+    for rel in ["source-plugins", "workspace-plugins", crate::store::INTERNAL, "run", "legacy", ".claude"] {
+        edit(&mut deny, format!("{}/**", rule_path(&root.join(rel))));
+    }
+    edit(&mut deny, rule_path(&root.join("CLAUDE.md")));
+    // Items and dockets change through the MCP tools, or belong to sync and item sessions.
+    edit(&mut deny, format!("{}/**", rule_path(&root.join("items"))));
+    edit(&mut deny, format!("{}/**", rule_path(&dockets)));
+    // Like every session, it's held to declared outputs: it has none, so it can't push, merge or
+    // publish (see `agent.rs`).
+    let outputs = crate::agent::no_outputs();
+    deny.extend(outputs.deny);
+    let mut ask = outputs.ask;
+    ask.extend(mcp::ask_rules());
+    let v = json!({
+        "permissions": {
+            "defaultMode": "acceptEdits",
+            "allow": mcp::allow_rules(),
+            "ask": ask,
+            "deny": deny,
+            "additionalDirectories": [dockets],
+        }
+    });
+    (prompt, v)
+}
+
+fn fixed(store: &Store, prompt: String) -> Fixed {
+    Fixed {
+        agent: AGENT.into(),
+        label: LABEL.into(),
+        cwd: work_dir(store),
+        claude_md: Some((file(store, "md"), prompt)),
+        settings: file(store, "json"),
+        hash: file(store, "hash"),
+        // Local only, like Settings: it can change what Docket syncs and runs.
+        // --mcp-config takes several values, so a flag must follow it.
+        args: vec![
+            "--mcp-config".into(),
+            file(store, "mcp.json").display().to_string(),
+            "--settings".into(),
+            file(store, "json").display().to_string(),
+            "--append-system-prompt-file".into(),
+            file(store, "md").display().to_string(),
+        ],
+    }
+}
+
+/// End the per-docket sessions from before the orchestrator, and remove their files.
+fn close_docket_sessions(store: &Store, herdr: &dyn Herdr) -> Result<(), String> {
+    let old = sessions_dir(store).join("dockets");
+    if !old.exists() {
+        return Ok(());
+    }
+    for d in store.list_dockets().map_err(|e| e.to_string())? {
+        herdr.close_workspaces_labeled(&format!("docket:{}", d.name))?;
+    }
+    std::fs::remove_dir_all(&old).map_err(|e| e.to_string())
+}
+
+/// Start the orchestrator, or reuse the live one if it runs with what this build would write.
+pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
+    herdr.ensure_server()?;
+    close_docket_sessions(store, herdr)?;
+    std::fs::create_dir_all(work_dir(store)).map_err(|e| e.to_string())?;
+    let (prompt, v) = files(store);
+    mcp::write_config(store, &file(store, "mcp.json"), &mcp::Caller::Orchestrator).map_err(|e| e.to_string())?;
+    open_fixed(herdr, &fixed(store, prompt), &v)
+}
+
+static OPEN: Mutex<()> = Mutex::new(());
+
+/// [`open`], one at a time.
+pub fn open_locked(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
+    let _g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    open(store, herdr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::tests::FakeHerdr;
+
+    fn setup() -> (tempfile::TempDir, Store, FakeHerdr) {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        (t, store, FakeHerdr::default())
+    }
+
+    #[test]
+    fn rules_keep_it_off_plugins_items_and_dockets() {
+        let (_t, store, _) = setup();
+        let (prompt, v) = files(&store);
+        let root = store.root.display().to_string();
+        let deny: Vec<String> = serde_json::from_value(v["permissions"]["deny"].clone()).unwrap();
+        for want in [
+            format!("Edit(/{root}/source-plugins/**)"),
+            format!("Edit(/{root}/workspace-plugins/**)"),
+            format!("Edit(/{root}/.internal/**)"),
+            format!("Edit(/{root}/items/**)"),
+            format!("Edit(/{root}/dockets/**)"),
+        ] {
+            assert!(deny.contains(&want), "missing {want}");
+        }
+        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
+        assert_eq!(v["permissions"]["additionalDirectories"], json!([store.dockets_dir()]));
+        let ask = v["permissions"]["ask"].as_array().unwrap();
+        assert!(ask.contains(&json!("mcp__docket__delete_source")) && ask.contains(&json!("mcp__docket__set_app_settings")));
+        for r in ["Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(npm publish:*)"] {
+            assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
+        }
+        assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read every docket: {deny:?}");
+        for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`"] {
+            assert!(prompt.contains(want), "missing {want}: {prompt}");
+        }
+    }
+
+    #[test]
+    fn one_session_for_the_app() {
+        let (_t, store, h) = setup();
+        assert_eq!(open(&store, &h).unwrap(), AGENT);
+        assert!(work_dir(&store).is_dir() && !work_dir(&store).join("CLAUDE.md").exists());
+        let calls = h.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|c| c.starts_with(&format!("create orchestrator {}", work_dir(&store).display()))), "{calls:?}");
+        let start = calls.iter().find(|c| c.starts_with("start dk-orchestrator")).unwrap();
+        assert!(start.contains(&format!("--append-system-prompt-file {}", file(&store, "md").display())));
+        assert!(start.contains(&format!("--mcp-config {} --settings", file(&store, "mcp.json").display())), "{start}");
+        assert!(!start.contains("--remote-control"));
+        let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(file(&store, "mcp.json")).unwrap()).unwrap();
+        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "orchestrator");
+
+        // Unchanged, it reattaches.
+        let n = h.calls.lock().unwrap().len();
+        open(&store, &h).unwrap();
+        assert_eq!(h.calls.lock().unwrap().len(), n);
+    }
+
+    #[test]
+    fn opening_ends_the_old_docket_sessions() {
+        let (_t, store, h) = setup();
+        crate::docket::create(&store, "web").unwrap();
+        let old = sessions_dir(&store).join("dockets");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("web.json"), "{}").unwrap();
+        open(&store, &h).unwrap();
+        assert!(h.calls.lock().unwrap().iter().any(|c| c == "close docket:web"));
+        assert!(!old.exists());
+    }
+}

@@ -1,5 +1,10 @@
 //! The Settings Claude session: writes and edits source and workspace plugins.
 //!
+//! The user asks for plugins through the orchestrator, which passes the request on with the
+//! `ask_settings_session` MCP tool (`mcp.rs`), starting this session if needed. It runs in the
+//! background; the Settings page shows it read-only, with a toggle to type into it (to answer a
+//! permission dialog, say).
+//!
 //! It runs in `sessions/settings/` (only a `CLAUDE.md` there), with the two plugin folders as its
 //! working directories. Its Claude settings live outside that folder, in `sessions/settings.json`, so
 //! the session can't loosen its own rules. The deny rules are a backstop: what keeps an unreviewed
@@ -7,7 +12,7 @@
 //!
 //! Its settings keep it away from items, dockets (and their sources) and the enable records. A plugin
 //! it writes or changes doesn't run until the user reviews and enables it. When an update changes
-//! the session's instructions or settings, Docket restarts it the next time Settings opens.
+//! the session's instructions or settings, Docket restarts it the next time it's opened.
 use crate::session::Herdr;
 use crate::store::{Store, write_atomic};
 use serde_json::json;
@@ -107,7 +112,7 @@ fn hash_of(md: &str, v: &serde_json::Value, args: &[String]) -> String {
 }
 
 /// A long-lived Claude session Docket owns (not tied to an item): where it runs and where its
-/// files go. Shared by the Settings and Docket sessions.
+/// files go. Shared by the Settings session and the orchestrator.
 pub struct Fixed {
     pub agent: String,
     pub label: String,

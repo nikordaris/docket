@@ -25,9 +25,9 @@ pub struct AgentState {
     /// An item's session: its item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
-    /// A docket's session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub docket: Option<String>,
+    /// The orchestrator's session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub orchestrator: bool,
     /// `idle`, `working`, `blocked`, `done` or `unknown`.
     pub status: String,
 }
@@ -36,18 +36,16 @@ pub struct AgentState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
     Item(String),
-    Docket(String),
+    Orchestrator,
 }
 
-/// Agent names of every item's session and every docket's session.
+/// Agent names of every item's session and the orchestrator's.
 pub fn owners(store: &Store) -> HashMap<String, Owner> {
     let mut out = HashMap::new();
     for i in store.list_items().unwrap_or_default() {
         out.insert(session::agent_name(&i.slug), Owner::Item(i.slug.clone()));
     }
-    for d in store.list_dockets().unwrap_or_default() {
-        out.insert(crate::docket_session::agent(&d.name), Owner::Docket(d.name.clone()));
-    }
+    out.insert(crate::orchestrator::AGENT.to_string(), Owner::Orchestrator);
     out
 }
 
@@ -58,12 +56,12 @@ pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, String)]) ->
         .filter_map(|(name, status)| {
             let status = status.clone();
             Some(match owners.get(name)? {
-                Owner::Item(slug) => AgentState { slug: Some(slug.clone()), docket: None, status },
-                Owner::Docket(d) => AgentState { slug: None, docket: Some(d.clone()), status },
+                Owner::Item(slug) => AgentState { slug: Some(slug.clone()), orchestrator: false, status },
+                Owner::Orchestrator => AgentState { slug: None, orchestrator: true, status },
             })
         })
         .collect();
-    out.sort_by(|a, b| (&a.slug, &a.docket).cmp(&(&b.slug, &b.docket)));
+    out.sort_by(|a, b| (&a.slug, a.orchestrator).cmp(&(&b.slug, b.orchestrator)));
     out
 }
 
@@ -178,7 +176,7 @@ mod tests {
         herdr.agents.lock().unwrap().push(item_agent());
         let mut p = Poller::default();
         let first = p.tick(&store, &herdr).unwrap();
-        assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), docket: None, status: "idle".into() }]);
+        assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), orchestrator: false, status: "idle".into() }]);
         let calls = herdr.calls.lock().unwrap().clone();
         assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user started work", item_agent()))), "{calls:?}");
         assert!(!flow::has_outbox(&store, SLUG));
@@ -263,12 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn docket_sessions_are_reported_too() {
+    fn the_orchestrator_is_reported_too() {
         let (_t, store, herdr) = setup();
-        crate::docket::create(&store, "web").unwrap();
-        let agent = crate::docket_session::agent("web");
-        herdr.agents.lock().unwrap().push(agent);
+        herdr.agents.lock().unwrap().push(crate::orchestrator::AGENT.into());
         let states = Poller::default().tick(&store, &herdr).unwrap();
-        assert_eq!(states, vec![AgentState { slug: None, docket: Some("web".into()), status: "idle".into() }]);
+        assert_eq!(states, vec![AgentState { slug: None, orchestrator: true, status: "idle".into() }]);
+        assert_eq!(serde_json::to_value(&states[0]).unwrap(), serde_json::json!({ "orchestrator": true, "status": "idle" }));
     }
 }
