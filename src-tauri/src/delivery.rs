@@ -1,4 +1,4 @@
-//! Getting submitted comments (and opening prompts) to an item's sessions, and telling the UI
+//! Getting submitted comments (and the opening prompt) to an item's session, and telling the UI
 //! what each session is doing.
 //!
 //! A session that's working picks its outbox up itself, through its hooks (`comments_hook.py`):
@@ -11,10 +11,8 @@
 //! 1.5 s: on the pushed statuses while the subscription is up (so a comment submitted to an idle
 //! session still goes out), and by reading hc's terminals while it's down. Claude Code reports its own state to hc (OSC 7501,
 //! once hc answers its startup probe); a session that hasn't reported is `unknown` and isn't typed
-//! into. Build plan and Implement send their opening prompts the
-//! same way. `doc_guard.py` (PreToolUse) keeps the locked plan read-only for a planning session that
-//! was already running when Implement was pressed.
-use crate::flow::{self, Mode};
+//! into. Start sends the session's opening prompt the same way.
+use crate::flow;
 use crate::session::{self, Herdr};
 use crate::store::Store;
 use serde::Serialize;
@@ -24,11 +22,9 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentState {
-    /// An item session: its item and which one.
+    /// An item's session: its item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
     /// A docket's session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docket: Option<String>,
@@ -39,17 +35,15 @@ pub struct AgentState {
 /// Who each Docket agent name belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
-    Item(String, Mode),
+    Item(String),
     Docket(String),
 }
 
-/// Agent names of every item's two sessions and every docket's session.
+/// Agent names of every item's session and every docket's session.
 pub fn owners(store: &Store) -> HashMap<String, Owner> {
     let mut out = HashMap::new();
     for i in store.list_items().unwrap_or_default() {
-        for m in [Mode::Plan, Mode::Build] {
-            out.insert(session::mode_agent(&i.slug, m), Owner::Item(i.slug.clone(), m));
-        }
+        out.insert(session::agent_name(&i.slug), Owner::Item(i.slug.clone()));
     }
     for d in store.list_dockets().unwrap_or_default() {
         out.insert(crate::docket_session::agent(&d.name), Owner::Docket(d.name.clone()));
@@ -64,12 +58,12 @@ pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, String)]) ->
         .filter_map(|(name, status)| {
             let status = status.clone();
             Some(match owners.get(name)? {
-                Owner::Item(slug, m) => AgentState { slug: Some(slug.clone()), mode: Some(*m), docket: None, status },
-                Owner::Docket(d) => AgentState { slug: None, mode: None, docket: Some(d.clone()), status },
+                Owner::Item(slug) => AgentState { slug: Some(slug.clone()), docket: None, status },
+                Owner::Docket(d) => AgentState { slug: None, docket: Some(d.clone()), status },
             })
         })
         .collect();
-    out.sort_by(|a, b| (&a.slug, a.mode.map(Mode::as_str), &a.docket).cmp(&(&b.slug, b.mode.map(Mode::as_str), &b.docket)));
+    out.sort_by(|a, b| (&a.slug, &a.docket).cmp(&(&b.slug, &b.docket)));
     out
 }
 
@@ -83,13 +77,13 @@ fn waiting(status: &str) -> bool {
 pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, Owner>, statuses: &[(String, String)]) -> Vec<String> {
     let mut prompted = vec![];
     for (name, status) in statuses {
-        let Some(Owner::Item(slug, mode)) = owners.get(name) else { continue };
-        if !waiting(status) || !flow::has_outbox(store, slug, *mode) {
+        let Some(Owner::Item(slug)) = owners.get(name) else { continue };
+        if !waiting(status) || !flow::has_outbox(store, slug) {
             continue;
         }
         let dir = flow::doc_dir(store, slug);
         let mut batches = vec![];
-        while let Some(b) = flow::claim(store, slug, *mode) {
+        while let Some(b) = flow::claim(store, slug) {
             batches.push(b);
         }
         if batches.is_empty() {
@@ -102,7 +96,7 @@ pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, O
                 // Put them back for the next tick (or the session's own hooks).
                 for b in &batches {
                     let _ = std::fs::remove_file(flow::delivered_dir(store, slug).join(format!("{}.json", b.id)));
-                    let _ = flow::enqueue(store, slug, *mode, b);
+                    let _ = flow::enqueue(store, slug, b);
                 }
             }
         }
@@ -173,28 +167,29 @@ mod tests {
         (t, store, FakeHerdr::default())
     }
 
-    fn plan_agent() -> String {
-        session::mode_agent(SLUG, Mode::Plan)
+    fn item_agent() -> String {
+        session::agent_name(SLUG)
     }
 
     #[test]
     fn idle_sessions_get_their_outbox_typed_in() {
         let (_t, store, herdr) = setup();
-        flow::start_plan(&store, SLUG).unwrap();
-        herdr.agents.lock().unwrap().push(plan_agent());
+        flow::start(&store, SLUG).unwrap();
+        herdr.agents.lock().unwrap().push(item_agent());
         let mut p = Poller::default();
         let first = p.tick(&store, &herdr).unwrap();
-        assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), mode: Some(Mode::Plan), docket: None, status: "idle".into() }]);
+        assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), docket: None, status: "idle".into() }]);
         let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user pressed Build plan", plan_agent()))), "{calls:?}");
-        assert!(!flow::has_outbox(&store, SLUG, Mode::Plan));
+        assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user started work", item_agent()))), "{calls:?}");
+        assert!(!flow::has_outbox(&store, SLUG));
         assert!(p.tick(&store, &herdr).is_none(), "nothing new to report or send");
 
-        // A submitted comment goes out on the next tick, to the planning session only.
+        // A submitted comment goes out on the next tick.
+        std::fs::write(flow::doc_dir(&store, SLUG).join(crate::itemdoc::DOC), "x\n").unwrap();
         let t = flow::add_comment(
             &store,
             SLUG,
-            NewComment { doc: "plan.md".into(), quote: "x".into(), body: "why middleware?".into(), ..Default::default() },
+            NewComment { quote: "x".into(), body: "why middleware?".into(), ..Default::default() },
             Author::You,
         )
         .unwrap();
@@ -207,13 +202,13 @@ mod tests {
     #[test]
     fn blocked_and_working_sessions_are_left_alone() {
         let (_t, store, herdr) = setup();
-        flow::start_plan(&store, SLUG).unwrap();
-        herdr.agents.lock().unwrap().push(plan_agent());
+        flow::start(&store, SLUG).unwrap();
+        herdr.agents.lock().unwrap().push(item_agent());
         for status in ["blocked", "working"] {
-            herdr.statuses.lock().unwrap().insert(plan_agent(), status.into());
+            herdr.statuses.lock().unwrap().insert(item_agent(), status.into());
             let states = Poller::default().tick(&store, &herdr).unwrap();
             assert_eq!(states[0].status, status);
-            assert!(flow::has_outbox(&store, SLUG, Mode::Plan), "held while {status}");
+            assert!(flow::has_outbox(&store, SLUG), "held while {status}");
         }
         assert!(!herdr.calls.lock().unwrap().iter().any(|c| c.starts_with("prompt")));
     }
@@ -221,47 +216,47 @@ mod tests {
     #[test]
     fn a_refused_prompt_goes_back_in_the_outbox() {
         let (_t, store, herdr) = setup();
-        flow::start_plan(&store, SLUG).unwrap();
+        flow::start(&store, SLUG).unwrap();
         // Herdr said idle, but by the time Docket typed, a dialog was up.
         let owners = owners(&store);
-        herdr.statuses.lock().unwrap().insert(plan_agent(), "blocked".into());
-        let prompted = deliver_tick(&store, &herdr, &owners, &[(plan_agent(), "idle".into())]);
+        herdr.statuses.lock().unwrap().insert(item_agent(), "blocked".into());
+        let prompted = deliver_tick(&store, &herdr, &owners, &[(item_agent(), "idle".into())]);
         assert!(prompted.is_empty());
-        assert!(flow::has_outbox(&store, SLUG, Mode::Plan));
-        assert!(flow::claim(&store, SLUG, Mode::Plan).unwrap().prompt.is_some(), "the batch survived");
+        assert!(flow::has_outbox(&store, SLUG));
+        assert!(flow::claim(&store, SLUG).unwrap().prompt.is_some(), "the batch survived");
     }
 
     #[test]
     fn a_batch_a_hook_claimed_first_is_not_sent_again() {
         let (_t, store, herdr) = setup();
-        flow::start_plan(&store, SLUG).unwrap();
+        flow::start(&store, SLUG).unwrap();
         let owners = owners(&store);
-        flow::claim(&store, SLUG, Mode::Plan).unwrap(); // the session's hook got it
-        assert!(deliver_tick(&store, &herdr, &owners, &[(plan_agent(), "idle".into())]).is_empty());
+        flow::claim(&store, SLUG).unwrap(); // the session's hook got it
+        assert!(deliver_tick(&store, &herdr, &owners, &[(item_agent(), "idle".into())]).is_empty());
     }
 
     #[test]
     fn pushed_statuses_deliver_at_once_and_stand_in_for_reads() {
         let (_t, store, herdr) = setup();
-        flow::start_plan(&store, SLUG).unwrap();
+        flow::start(&store, SLUG).unwrap();
         let mut p = Poller::default();
-        let working = p.push(&store, &herdr, Some(vec![(plan_agent(), "working".into())])).unwrap();
+        let working = p.push(&store, &herdr, Some(vec![(item_agent(), "working".into())])).unwrap();
         assert_eq!(working[0].status, "working");
-        assert!(flow::has_outbox(&store, SLUG, Mode::Plan), "held while working");
+        assert!(flow::has_outbox(&store, SLUG), "held while working");
         // hc lists no agents, so a tick that read it would report a change.
         assert!(p.tick(&store, &herdr).is_none(), "ticks use the pushed statuses");
 
-        let idle = p.push(&store, &herdr, Some(vec![(plan_agent(), "idle".into())])).unwrap();
+        let idle = p.push(&store, &herdr, Some(vec![(item_agent(), "idle".into())])).unwrap();
         assert_eq!(idle[0].status, "idle");
-        assert!(!flow::has_outbox(&store, SLUG, Mode::Plan), "typed in as soon as it went idle");
+        assert!(!flow::has_outbox(&store, SLUG), "typed in as soon as it went idle");
     }
 
     #[test]
     fn ticks_read_hc_again_while_the_subscription_is_down() {
         let (_t, store, herdr) = setup();
-        herdr.agents.lock().unwrap().push(plan_agent());
+        herdr.agents.lock().unwrap().push(item_agent());
         let mut p = Poller::default();
-        p.push(&store, &herdr, Some(vec![(plan_agent(), "working".into())]));
+        p.push(&store, &herdr, Some(vec![(item_agent(), "working".into())]));
         assert!(p.push(&store, &herdr, None).is_none());
         let read = p.tick(&store, &herdr).unwrap();
         assert_eq!(read[0].status, "idle", "what hc says now");
@@ -274,6 +269,6 @@ mod tests {
         let agent = crate::docket_session::agent("web");
         herdr.agents.lock().unwrap().push(agent);
         let states = Poller::default().tick(&store, &herdr).unwrap();
-        assert_eq!(states, vec![AgentState { slug: None, mode: None, docket: Some("web".into()), status: "idle".into() }]);
+        assert_eq!(states, vec![AgentState { slug: None, docket: Some("web".into()), status: "idle".into() }]);
     }
 }

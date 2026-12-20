@@ -21,16 +21,18 @@
 //! The app listens on `~/.docket/run/mcp.sock`. Each session starts with `--mcp-config` pointing at
 //! a config Docket writes (`sessions/dockets/<name>.mcp.json`, `items/<slug>/mcp.json`) that runs
 //! the shim. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
-//! `sources.json` and `docket.json` read-only, so changes go through the tools. Prose (notes,
-//! `plan.md`, `artifact.md`) is still edited as files.
+//! `sources.json`, `docket.json` and the item doc read-only, so changes go through the tools. Notes
+//! are still edited as files.
 //!
 //! # Tools by caller
 //!
 //! - `docket:<name>`: that docket's items, sources and workspace plugins, and nothing of other
 //!   dockets.
-//! - `item:<slug>` and `item:<slug>:<plan|build>`: `get_item`, `tag_item` and `set_item_status` for
-//!   its own item, plus `reply_comment` and `add_comment` on its own doc's threads. It can't resolve
-//!   threads; the user does.
+//! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
+//!   `edit_doc` and `write_doc` for its item doc, each change a version by Claude (see `itemdoc.rs`);
+//!   and `reply_comment` and `add_comment` on the doc's threads. It can't resolve threads; the user
+//!   does. Sessions from before one session per item call as `item:<slug>:<plan|build>`, which
+//!   is the same caller.
 //!
 //! `delete_source` asks first. If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
@@ -76,9 +78,6 @@ pub enum Caller {
     Docket(String),
     /// An item's session: that item only.
     Item(String),
-    /// One of an item's two sessions (planning or build): that item only, and its threads only
-    /// on its own doc.
-    ItemAs(String, crate::flow::Mode),
 }
 
 impl Caller {
@@ -86,10 +85,9 @@ impl Caller {
         match s.split_once(':') {
             Some(("docket", name)) if crate::docket::valid_name(name) => Ok(Caller::Docket(name.into())),
             Some(("item", rest)) => match rest.rsplit_once(':') {
-                Some((slug, mode)) => {
-                    let mode = crate::flow::Mode::parse(mode).ok_or_else(|| format!("unknown caller `{s}`"))?;
-                    check_slug(slug).map(|_| Caller::ItemAs(slug.into(), mode))
-                }
+                // One of the two sessions items had before.
+                Some((slug, "plan" | "build")) => check_slug(slug).map(|_| Caller::Item(slug.into())),
+                Some(_) => Err(format!("unknown caller `{s}`")),
                 None => check_slug(rest).map(|_| Caller::Item(rest.into())),
             },
             _ => Err(format!("unknown caller `{s}`")),
@@ -100,7 +98,6 @@ impl Caller {
         match self {
             Caller::Docket(n) => format!("docket:{n}"),
             Caller::Item(s) => format!("item:{s}"),
-            Caller::ItemAs(s, m) => format!("item:{s}:{}", m.as_str()),
         }
     }
 
@@ -111,10 +108,11 @@ impl Caller {
                  files: the tools check each change, take the same locks as the app and sync, and the app shows the \
                  result right away. They only reach this docket. Read the files freely."
             }
-            Caller::Item(_) | Caller::ItemAs(..) => {
+            Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Edit notes, plan.md and artifact.md as files; item.md is the source's copy. Answer the user's comment threads on plan.md \
-                 and artifact.md with reply_comment, and ask with add_comment; comments.json is Docket's."
+                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. Edit notes as \
+                 files; item.md is the source's copy. Answer the user's comment threads on the item doc with \
+                 reply_comment, and ask with add_comment; comments.json is Docket's."
             }
         }
     }
@@ -152,7 +150,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         set another status to revive it). It never changes anything at the source.",
     });
     match caller {
-        Caller::Item(_) | Caller::ItemAs(..) => vec![
+        Caller::Item(_) => vec![
             tool(
                 "get_item",
                 "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
@@ -165,27 +163,54 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             ),
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
             tool(
+                "read_doc",
+                "The item doc as it is now: its text, and the id of its latest version. You and the user share it.",
+                obj(json!({}), &[]),
+            ),
+            tool(
+                "edit_doc",
+                "Replace a passage of the item doc. `old` must be the exact text, found once unless `all` is set; read the \
+                 doc again first, since the user edits it too. The change is recorded as a version by you, with `summary`.",
+                obj(
+                    json!({
+                        "old": { "type": "string", "description": "The exact text to replace." },
+                        "new": { "type": "string", "description": "What replaces it." },
+                        "all": { "type": "boolean", "description": "Replace every occurrence." },
+                        "summary": { "type": "string", "description": "What changed, in a few words." },
+                    }),
+                    &["old", "new", "summary"],
+                ),
+            ),
+            tool(
+                "write_doc",
+                "Replace the whole item doc with `text`. Prefer edit_doc for a change to part of it. The change is recorded \
+                 as a version by you, with `summary`.",
+                obj(
+                    json!({ "text": { "type": "string" }, "summary": { "type": "string", "description": "What changed, in a few words." } }),
+                    &["text", "summary"],
+                ),
+            ),
+            tool(
                 "reply_comment",
-                "Reply in one of the user's comment threads on plan.md or artifact.md (the thread id comes with their \
-                 comments). Always reply, even when you change nothing; change the doc or the code only if you agree \
-                 or the user asks. You can't resolve threads; the user does.",
+                "Reply in one of the user's comment threads on the item doc (the thread id comes with their comments). \
+                 Always reply, even when you change nothing; change the doc or the code only if you agree or the user \
+                 asks. You can't resolve threads; the user does.",
                 obj(json!({ "thread": { "type": "string" }, "body": { "type": "string" } }), &["thread", "body"]),
             ),
             tool(
                 "add_comment",
-                "Start a thread on plan.md (while planning) or artifact.md (once building), attached to a passage of it. \
-                 Use kind `question` only for a real product or design preference, with `pick`: what you would choose \
-                 and why. Then keep working on whatever doesn't depend on the answer.",
+                "Start a thread on the item doc, attached to a passage of it. Use kind `question` only for a real product \
+                 or design preference, with `pick`: what you would choose and why. Then keep working on whatever doesn't \
+                 depend on the answer.",
                 obj(
                     json!({
-                        "doc": { "type": "string", "enum": [crate::flow::PLAN, crate::flow::ARTIFACT] },
                         "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
                         "heading": { "type": "string", "description": "The heading above the passage." },
                         "body": { "type": "string" },
                         "kind": { "type": "string", "enum": ["comment", "question"] },
                         "pick": { "type": "string" },
                     }),
-                    &["doc", "quote", "body"],
+                    &["quote", "body"],
                 ),
             ),
         ],
@@ -397,7 +422,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
     let args = if args.is_null() { &json!({}) } else { args };
     // An item session's tools act on its own item; a docket session names one of its own items.
     let slug = || match caller {
-        Caller::Item(s) | Caller::ItemAs(s, _) => Ok(s.clone()),
+        Caller::Item(s) => Ok(s.clone()),
         Caller::Docket(d) => {
             let s = str_arg(args, "slug")?;
             check_slug(&s)?;
@@ -410,7 +435,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
     // Item sessions have no docket tools, so this is only reached by a docket session.
     let docket = || match caller {
         Caller::Docket(d) => Ok(d.clone()),
-        Caller::Item(_) | Caller::ItemAs(..) => Err("no docket for this session".to_string()),
+        Caller::Item(_) => Err("no docket for this session".to_string()),
     };
     match name {
         "get_item" => get_item(inner, &slug()?),
@@ -448,23 +473,44 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let d = docket()?;
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
+        "read_doc" => {
+            let slug = slug()?;
+            let tools = inner.tools();
+            crate::itemdoc::ensure(&tools, &inner.store, &slug)?;
+            let version = crate::itemdoc::history(&tools, &inner.store, &slug)?.into_iter().next().map(|v| v.id);
+            Ok(json!({ "text": crate::itemdoc::read(&inner.store, &slug).unwrap_or_default(), "version": version }))
+        }
+        "edit_doc" => {
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let v = crate::itemdoc::edit(
+                &inner.tools(),
+                &inner.store,
+                &slug()?,
+                &str_arg(args, "old")?,
+                &str_arg(args, "new")?,
+                all,
+                &str_arg(args, "summary").unwrap_or_default(),
+            )?;
+            Ok(json!({ "version": v }))
+        }
+        "write_doc" => {
+            let text = str_arg(args, "text")?;
+            let v = crate::itemdoc::write(
+                &inner.tools(),
+                &inner.store,
+                &slug()?,
+                &text,
+                crate::flow::Author::Claude,
+                &str_arg(args, "summary").unwrap_or_default(),
+            )?;
+            Ok(json!({ "version": v }))
+        }
         "reply_comment" => {
             let (slug, thread) = (slug()?, str_arg(args, "thread")?);
-            if let Caller::ItemAs(_, m) = caller {
-                let doc = crate::flow::read_comments(&inner.store, &slug).threads.into_iter().find(|t| t.id == thread).map(|t| t.doc);
-                if doc.as_deref().is_some_and(|d| d != m.doc()) {
-                    return Err(format!("thread `{thread}` is on {}; the other session answers it", doc.unwrap()));
-                }
-            }
             to_value(crate::flow::reply(&inner.store, &slug, &thread, &str_arg(args, "body")?, crate::flow::Author::Claude)?)
         }
         "add_comment" => {
             let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-            if let Caller::ItemAs(_, m) = caller {
-                if c.doc != m.doc() {
-                    return Err(format!("this session comments on {}, not {}", m.doc(), c.doc));
-                }
-            }
             to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
         "add_workspace_plugin" => {
@@ -724,9 +770,8 @@ mod tests {
         let c = Caller::parse("item:github-prs-0123456789ab").unwrap();
         assert_eq!(c, Caller::Item("github-prs-0123456789ab".into()));
         assert_eq!(Caller::parse(&c.id()).unwrap(), c);
-        let c = Caller::parse("item:github-prs-0123456789ab:build").unwrap();
-        assert_eq!(c, Caller::ItemAs("github-prs-0123456789ab".into(), crate::flow::Mode::Build));
-        assert_eq!(Caller::parse(&c.id()).unwrap(), c);
+        // A session from before one session per item is the item's caller.
+        assert_eq!(Caller::parse("item:github-prs-0123456789ab:build").unwrap(), Caller::Item("github-prs-0123456789ab".into()));
         for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:", "docket:../x", "docket:Web"] {
             assert!(Caller::parse(bad).is_err(), "{bad}");
         }
@@ -735,7 +780,7 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "reply_comment", "add_comment"]);
+        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"]);
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
@@ -771,19 +816,19 @@ mod tests {
         let (_t, inner) = setup();
         let (a, b) = ("manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb");
         for s in [a, b] {
-            crate::flow::start_plan(&inner.store, s).unwrap();
+            std::fs::write(crate::flow::doc_dir(&inner.store, s).join(crate::itemdoc::DOC), "x\n").unwrap();
         }
         let theirs = crate::flow::add_comment(
             &inner.store,
             b,
-            crate::flow::NewComment { doc: "plan.md".into(), quote: "x".into(), body: "why?".into(), ..Default::default() },
+            crate::flow::NewComment { quote: "x".into(), body: "why?".into(), ..Default::default() },
             crate::flow::Author::You,
         )
         .unwrap();
         let me = Caller::Item(a.into());
         let e = call(&inner, &me, "reply_comment", &json!({ "thread": theirs.id, "body": "hi" })).unwrap_err();
         assert!(e.contains("no thread"), "{e}");
-        let t = call(&inner, &me, "add_comment", &json!({ "doc": "plan.md", "quote": "x", "body": "Is X right?" })).unwrap();
+        let t = call(&inner, &me, "add_comment", &json!({ "quote": "x", "body": "Is X right?" })).unwrap();
         assert_eq!((t["by"].as_str(), t["messages"][0]["state"].as_str()), (Some("claude"), Some("delivered")));
         let r = call(&inner, &me, "reply_comment", &json!({ "thread": t["id"], "body": "more" })).unwrap();
         assert_eq!(r["messages"].as_array().unwrap().len(), 2);
@@ -792,25 +837,23 @@ mod tests {
     }
 
     #[test]
-    fn each_session_answers_threads_on_its_own_doc() {
-        use crate::flow::{self, Author, Mode, NewComment};
+    fn the_session_changes_its_item_doc_as_versions_by_claude() {
         let (_t, inner) = setup();
-        let slug = "manual-aaaaaaaaaaaa";
-        flow::start_plan(&inner.store, slug).unwrap();
-        let on_plan = flow::add_comment(
-            &inner.store,
-            slug,
-            NewComment { doc: "plan.md".into(), quote: "x".into(), body: "why?".into(), ..Default::default() },
-            Author::You,
-        )
-        .unwrap();
-        let (plan, build) = (Caller::ItemAs(slug.into(), Mode::Plan), Caller::ItemAs(slug.into(), Mode::Build));
-        let e = call(&inner, &build, "reply_comment", &json!({ "thread": on_plan.id, "body": "hi" })).unwrap_err();
-        assert!(e.contains("other session"), "{e}");
-        call(&inner, &plan, "reply_comment", &json!({ "thread": on_plan.id, "body": "because" })).unwrap();
-        let e = call(&inner, &plan, "add_comment", &json!({ "doc": "artifact.md", "quote": "x", "body": "?" })).unwrap_err();
-        assert!(e.contains("comments on plan.md"), "{e}");
-        assert_eq!(names(&plan), names(&Caller::Item(slug.into())));
+        let (a, b) = ("manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb");
+        let me = Caller::Item(a.into());
+        let r = call(&inner, &me, "read_doc", &json!({})).unwrap();
+        assert_eq!((r["text"].as_str(), r["version"].is_null()), (Some(""), true));
+        let w = call(&inner, &me, "write_doc", &json!({ "text": "# Plan\n\nUse a queue.\n", "summary": "Wrote the plan" })).unwrap();
+        assert_eq!(w["version"]["author"], "claude");
+        let e = call(&inner, &me, "edit_doc", &json!({ "old": "a stack", "new": "x", "summary": "" })).unwrap_err();
+        assert!(e.contains("isn't in the doc"), "{e}");
+        call(&inner, &me, "edit_doc", &json!({ "old": "a queue", "new": "a stack", "summary": "Stack, not queue" })).unwrap();
+        let r = call(&inner, &me, "read_doc", &json!({ "slug": b })).unwrap();
+        assert_eq!(r["text"], "# Plan\n\nUse a stack.\n", "its own item, whatever the slug says");
+        let h = crate::itemdoc::history(&inner.tools(), &inner.store, a).unwrap();
+        assert_eq!(h.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>(), ["Stack, not queue", "Wrote the plan"]);
+        assert_eq!(r["version"], h[0].id.as_str());
+        assert!(crate::itemdoc::read(&inner.store, b).is_none(), "not the other item");
     }
 
     #[test]
@@ -911,7 +954,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));

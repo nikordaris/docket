@@ -18,22 +18,12 @@ describe("shellFor", () => {
     expect(shellFor({ kind: "home" }, null, null).spec).toEqual({ kind: "home" });
   });
 
-  it("gives an item a new shell when it moves into a docket folder", () => {
-    const bound = item({ name: "web", cwd: "/w/a", dirs: [] });
-    expect(shellFor({ kind: "item" }, item(), null, "plan").key).not.toBe(shellFor({ kind: "item" }, bound, null, "plan").key);
-  });
-
-  it("follows the item's step: docket folder, item folder, then its worktree", () => {
-    const bound = item({ name: "web", cwd: "/w/a", dirs: ["/w/code/worktrees/a"] });
-    const at = (step: "item" | "plan" | "artifact", it = bound) => shellFor({ kind: "item" }, it, null, step);
-    expect(at("item").spec).toEqual({ kind: "docket-shell", name: "web" });
-    expect(at("plan").spec).toEqual({ kind: "shell", slug: "a" });
-    expect(at("artifact").spec).toEqual({ kind: "shell", slug: "a", step: "artifact" });
-    expect(new Set([at("item").key, at("plan").key, at("artifact").key]).size).toBe(3);
-    // An item in no docket has only its own folder.
-    expect(at("item", item()).spec).toEqual({ kind: "shell", slug: "a" });
-    // A new worktree is a new shell.
-    expect(at("artifact").key).not.toBe(at("artifact", item({ name: "web", cwd: "/w/a", dirs: [] })).key);
+  it("opens an item's shell in its worktree, or its folder until it has one", () => {
+    const folder = shellFor({ kind: "item" }, item({ name: "web", cwd: "/w/a", dirs: [] }));
+    const worktree = shellFor({ kind: "item" }, item({ name: "web", cwd: "/w/a", dirs: ["/w/code/worktrees/a"] }));
+    expect(worktree.spec).toEqual({ kind: "shell", slug: "a" });
+    // A different folder is a new shell: into a docket, then into a worktree.
+    expect(new Set([shellFor({ kind: "item" }, item()).key, folder.key, worktree.key]).size).toBe(3);
   });
 });
 
@@ -49,7 +39,7 @@ describe("remember", () => {
   });
 
   it("drops an item's shell for its old folder", () => {
-    const list = [s("item:a:plan:"), s("item:a:artifact:/w/t"), s("item:ab:plan:"), s("home")];
-    expect(remember(list, s("item:a:plan:/w/a")).map((x) => x.key)).toEqual(["item:a:plan:/w/a", "item:a:artifact:/w/t", "item:ab:plan:", "home"]);
+    const list = [s("item:a:"), s("item:ab:"), s("home")];
+    expect(remember(list, s("item:a:/w/a")).map((x) => x.key)).toEqual(["item:a:/w/a", "item:ab:", "home"]);
   });
 });

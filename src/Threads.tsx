@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, threadOpen, type FlowDoc, type Thread } from "./lib/api";
+import { api, threadOpen, type Thread } from "./lib/api";
 
 /** Where a new comment goes: the passage you selected. */
 export interface Draft {
@@ -8,17 +8,15 @@ export interface Draft {
 }
 
 /**
- * A doc's comment threads, beside it. Your comments and replies queue until Submit (one way to send);
+ * The item doc's comment threads, beside it. Your comments and replies queue until Submit (one way to send);
  * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same.
  */
 export function Threads(props: {
   slug: string;
-  doc: FlowDoc;
   threads: Thread[];
   /** Threads whose quoted text is no longer in the doc. */
   missing: Set<string>;
-  canComment: boolean;
-  /** Your unsent messages, on any doc (Submit sends them all). */
+  /** Your unsent messages (Submit sends them all). */
   queued: number;
   draft: Draft | null;
   onDraftDone: () => void;
@@ -43,7 +41,7 @@ export function Threads(props: {
   const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
   const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
   const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
-  const session = props.doc === "plan.md" ? "planning session" : "build session";
+  const session = "item's session";
 
   return (
     <aside className="threads" aria-label="Comments">
@@ -74,13 +72,13 @@ export function Threads(props: {
           placeholder="Comment on this passage…"
           onCancel={props.onDraftDone}
           onSend={async (body) => {
-            const ok = await run(() => api.addComment(slug, { doc: props.doc, quote: props.draft!.quote, heading: props.draft!.heading, body }));
+            const ok = await run(() => api.addComment(slug, { quote: props.draft!.quote, heading: props.draft!.heading, body }));
             if (ok) props.onDraftDone();
           }}
         />
       )}
       {!threads.length && !props.draft && (
-        <p className="muted threads-empty">{props.canComment ? "Select text in the doc to comment on it." : "No comments."}</p>
+        <p className="muted threads-empty">Select text in the doc to comment on it.</p>
       )}
       {[...open, ...done].map((t) => (
         <ThreadCard
@@ -176,7 +174,7 @@ function ThreadCard(props: {
         </div>
       ))}
       {t.readonly ? (
-        <p className="muted small">Read-only: the plan is locked.</p>
+        <p className="muted small">Read-only: this thread was on the plan when it locked.</p>
       ) : replying ? (
         <Composer
           placeholder={t.resolved ? "Reply to reopen…" : "Reply…"}

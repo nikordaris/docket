@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Claude Code hook: hand this session the comments the user submitted in Docket, once.
 
-Usage: comments_hook.py <Docket's item folder> <plan|build>, with the hook's JSON input on stdin.
+Usage: comments_hook.py <Docket's item folder> [ignored], with the hook's JSON input on stdin.
+(Sessions from before one session per item pass plan or build as well; it's ignored.)
 
 Docket writes each submitted batch (comments, replies, or an opening prompt) to
-outbox/<session>/<id>.json in the item folder. This claims every waiting batch by renaming it into
+outbox/<id>.json in the item folder. This claims every waiting batch by renaming it into
 delivered/ before reading it, so a batch reaches Claude exactly once even when this hook and Docket
 (which types batches into an idle session) race. Docket then marks the messages delivered.
 
@@ -25,9 +26,9 @@ def load(path):
         return {}
 
 
-def claim(item, mode):
-    """Every batch waiting for this session, oldest first; each moved to delivered/ as it's taken."""
-    outbox = os.path.join(item, "outbox", mode)
+def claim(item):
+    """Every batch waiting for the session, oldest first; each moved to delivered/ as it's taken."""
+    outbox = os.path.join(item, "outbox")
     done = os.path.join(item, "delivered")
     try:
         names = sorted(n for n in os.listdir(outbox) if n.endswith(".json"))
@@ -56,11 +57,11 @@ def render(b, data):
     new = set(b.get("messageIds") or [])
     if threads:
         out += (
-            "The user submitted comments on Docket's docs. Reply to each thread with the docket `reply_comment` "
-            "tool (thread id below). Change the doc or the code only if you agree, or the user asks.\n"
+            "The user submitted comments on the item doc. Reply to each thread with the docket `reply_comment` "
+            "tool (thread id below). Change the doc (with edit_doc or write_doc) or the code only if you agree, or the user asks.\n"
         )
     for t in threads:
-        out += f"\nThread {t.get('id')} on {os.path.join(data, t.get('doc', ''))}"
+        out += f"\nThread {t.get('id')} on the item doc ({os.path.join(data, t.get('doc', ''))})"
         if t.get("heading"):
             out += f", under \"{t['heading']}\""
         out += ":\n"
@@ -76,12 +77,12 @@ def render(b, data):
 
 
 def main():
-    item, mode = sys.argv[1], sys.argv[2]
+    item = sys.argv[1]
     try:
         event = json.load(sys.stdin)
     except ValueError:
         event = {}
-    batches = claim(item, mode)
+    batches = claim(item)
     if not batches:
         return
     data = load(os.path.join(item, "context.json")).get("dataDir") or item
