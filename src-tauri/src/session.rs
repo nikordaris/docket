@@ -579,7 +579,7 @@ pub(crate) mod tests {
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
         assert!(calls[2].ends_with(" --agent worker"), "runs as the item's worker: {}", calls[2]);
-        assert!(calls[2].contains("\"disallowedTools\":[\"Bash\",\"Edit\",\"Write\",\"NotebookEdit\"]"), "no terminal: {}", calls[2]);
+        assert!(calls[2].contains("\"disallowedTools\":[\"Bash\",\"Edit\",\"Write\",\"NotebookEdit\",\"Grep\",\"Glob\",\"Agent\",\"Task\"]"), "no terminal: {}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");

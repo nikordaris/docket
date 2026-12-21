@@ -774,6 +774,7 @@ mod tests {
         assert!(out.contains(&format!("The item doc is {}", item.join("doc.md").display())), "{out}");
         assert!(out.contains("`edit_doc`") && out.contains("`write_doc`") && out.contains("`read_doc`"), "{out}");
         assert!(out.contains("## Existing work") && out.contains("no terminal") && out.contains("`start_agent`"), "{out}");
+        assert!(out.contains("don't search code") && !out.contains("Grep"), "code research is an agent's: {out}");
         assert!(out.contains("You have started no worker tasks yet."), "{out}");
         assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
         assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");

@@ -23,8 +23,10 @@
 //! The item's own Claude session is its worker ([`agent`]): Docket's instructions ([`PROMPT`]) and
 //! `worker.md`'s body, run like any agent but defined here, not in `agents/`. It has no terminal and
 //! changes no files: `Bash`, `Edit`, `Write` and `NotebookEdit` are off, so its workspace is
-//! read-only too (see `hooks.rs`). It reads, searches the web, keeps the item doc and runs agents,
-//! all through Docket's MCP tools. It is stateless: it can be closed and started again from the item
+//! read-only too (see `hooks.rs`). It doesn't search code either (`Grep`, `Glob`): it reads the
+//! item, its doc and notes, searches the web, and runs agents for the rest, all through Docket's
+//! MCP tools; Claude's own subagents (`Agent`) are off too, so every agent it runs is one
+//! `worker.md` allows. It is stateless: it can be closed and started again from the item
 //! doc and `tasks.json`, which its session-start context lists (`session_start.py`); the tasks'
 //! sessions keep running meanwhile.
 //!
@@ -55,8 +57,12 @@ pub const NAME: &str = "worker";
 /// in its session-start context.
 pub const PROMPT: &str = "You are a Docket item's worker. You plan the item's work and run agents to do it, through the \
 docket MCP tools; the user talks the item over with you here. You have no terminal and change no files yourself.";
-/// Tools the worker never has: a terminal, or editing files.
-pub const NO_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit"];
+/// Tools the worker never has: a terminal, editing files, searching code, or Claude's own subagents.
+/// Code research is an agent's: a worker with `Grep` or `Glob` searches wherever it guesses the
+/// code is, and outside its own folders that stops it on a permission dialog. Its agents start
+/// through `start_agent`, which checks `worker.md`; Claude's `Agent` (once `Task`) tool would skip
+/// that and give them back these tools.
+pub const NO_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit", "Grep", "Glob", "Agent", "Task"];
 pub const DEFAULT: &str = include_str!("../defaults/worker.md");
 
 /// Whether the worker may start an agent.
@@ -225,6 +231,10 @@ mod tests {
         assert_eq!((w.name.as_str(), w.instructions()), (NAME, PROMPT.to_string()));
         assert!(!w.writes_workspace());
         assert!(w.disallowed_tools.contains(&"Bash".into()) && w.rules().deny.contains(&"Bash".into()));
+        // It doesn't search code: outside its own folders that stops on a dialog, and it's an agent's job.
+        for t in ["Grep", "Glob", "Agent"] {
+            assert!(w.disallowed_tools.contains(&t.into()) && w.rules().deny.contains(&t.into()), "{t}");
+        }
         assert!(w.cli_args().ends_with(&["--agent".into(), NAME.into()]));
 
         std::fs::create_dir_all(store.docket_dir("web")).unwrap();
