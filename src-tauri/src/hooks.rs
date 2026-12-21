@@ -14,6 +14,8 @@
 //! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden unless the agent's
 //!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
 //!   `~/.aws` are always blocked.
+//! - **Reads:** a worker task's agent reads any file with its Read tool too ([`READ_ANYWHERE`]), as
+//!   its shell commands can; the worker reads only its own folders.
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
@@ -71,6 +73,9 @@ pub const PACKAGE_CACHES: &[&str] = &[
 pub fn package_caches(home: &Path) -> Vec<PathBuf> {
     PACKAGE_CACHES.iter().map(|c| home.join(c)).collect()
 }
+
+/// Lets a worker task's Read (and Grep, Glob) reach any absolute path: `//` is the filesystem root.
+pub const READ_ANYWHERE: &str = "Read(//**)";
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
@@ -242,6 +247,13 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     let mut allow = crate::mcp::allow_rules();
     if s.agent.writes_workspace() {
         allow.extend(std::iter::once(s.data).chain(s.dirs.iter().map(PathBuf::as_path)).flat_map(|d| edit_rules(&d.join("**"))));
+    }
+    // An agent reads files anywhere without a dialog, as its shell commands already can in the
+    // sandbox: research often means a repo or doc outside its folders (a docket with no workspace
+    // plugin has no worktree at all). Secrets stay denied, and deny wins. The worker doesn't get
+    // this: research is its agents' job.
+    if s.task.is_some() {
+        allow.push(READ_ANYWHERE.to_string());
     }
     let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
     if !s.agent.writes_workspace() {
@@ -442,10 +454,24 @@ mod tests {
     }
 
     fn settings_with(agent: &Agent) -> serde_json::Value {
+        settings_as(agent, None)
+    }
+
+    fn settings_as(agent: &Agent, task: Option<&str>) -> serde_json::Value {
         let dirs = vec![PathBuf::from("/w/code/wt")];
         let locked = vec![PathBuf::from("/i/item.json")];
-        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked, task: None, slug: "s-abc", root: Path::new("/r") };
+        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked, task, slug: "s-abc", root: Path::new("/r") };
         settings_json(&Tools::current(), &s)
+    }
+
+    #[test]
+    fn a_task_agent_reads_anywhere_but_secrets() {
+        let task = settings_as(&agent(), Some("t1"));
+        assert!(strs(&task["permissions"]["allow"]).contains(&READ_ANYWHERE.to_string()));
+        let deny = strs(&task["permissions"]["deny"]);
+        assert!(SECRET_READS.iter().all(|r| deny.contains(&r.to_string())), "deny wins over the allow");
+        let worker = settings_as(&agent(), None);
+        assert!(!strs(&worker["permissions"]["allow"]).contains(&READ_ANYWHERE.to_string()), "research is the agents' job");
     }
 
     fn strs(v: &serde_json::Value) -> Vec<String> {
