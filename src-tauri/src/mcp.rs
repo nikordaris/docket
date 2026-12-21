@@ -36,8 +36,12 @@
 //! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
 //!   `edit_doc` and `write_doc` for its item doc, each change a version by Claude (see `itemdoc.rs`);
 //!   and `reply_comment` and `add_comment` on the doc's threads. It can't resolve threads; the user
-//!   does. Sessions from before one session per item call as `item:<slug>:<plan|build>`, which
-//!   is the same caller.
+//!   does. As the item's worker: `list_agents` (the docket's agents and their start policy),
+//!   `start_agent` (a worker task, checked against `worker.md`; see `session::start_task`),
+//!   `list_tasks`, `message_agent` and `stop_agent`. Sessions from before one session per item
+//!   call as `item:<slug>:<plan|build>`, which is the same caller.
+//! - `task:<slug>:<id>`: a worker task's session (`tasks.rs`): `get_item` and `read_doc` for its
+//!   item, and `report_task` for its own task only.
 //!
 //! `delete_source` and `set_app_settings` ask first. If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
@@ -81,8 +85,10 @@ pub fn socket_path(store: &Store) -> PathBuf {
 pub enum Caller {
     /// The app-wide session: every docket and the app.
     Orchestrator,
-    /// An item's session: that item only.
+    /// An item's session, its worker: that item only, and the agents it starts.
     Item(String),
+    /// A worker task's session (item, task id): reads its item and reports on its task.
+    Task(String, String),
 }
 
 impl Caller {
@@ -91,6 +97,10 @@ impl Caller {
             return Ok(Caller::Orchestrator);
         }
         match s.split_once(':') {
+            Some(("task", rest)) => match rest.rsplit_once(':') {
+                Some((slug, id)) if crate::tasks::valid_id(id) => check_slug(slug).map(|_| Caller::Task(slug.into(), id.into())),
+                _ => Err(format!("unknown caller `{s}`")),
+            },
             Some(("item", rest)) => match rest.rsplit_once(':') {
                 // One of the two sessions items had before.
                 Some((slug, "plan" | "build")) => check_slug(slug).map(|_| Caller::Item(slug.into())),
@@ -105,6 +115,7 @@ impl Caller {
         match self {
             Caller::Orchestrator => "orchestrator".into(),
             Caller::Item(s) => format!("item:{s}"),
+            Caller::Task(s, id) => format!("task:{s}:{id}"),
         }
     }
 
@@ -120,7 +131,14 @@ impl Caller {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
                  Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. Edit notes as \
                  files; item.md is the source's copy. Answer the user's comment threads on the item doc with \
-                 reply_comment, and ask with add_comment; comments.json is Docket's."
+                 reply_comment, and ask with add_comment; comments.json is Docket's. Start agents for the item's work with \
+                 start_agent (list_agents says which the docket has), and follow them with list_tasks, message_agent and \
+                 stop_agent."
+            }
+            Caller::Task(..) => {
+                "You run one worker task of a Docket item. Read the item with get_item and its item doc with read_doc. \
+                 Report on your task with report_task: a short summary when something changes, and state done when \
+                 you finish."
             }
         }
     }
@@ -219,6 +237,63 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         "pick": { "type": "string" },
                     }),
                     &["quote", "body"],
+                ),
+            ),
+            tool(
+                "list_agents",
+                "The agents this item's docket has: each one's name, what it's for, and whether you may start it on your \
+                 own (`auto`), only once the user approves (`approve`, they're asked when you call start_agent), or not \
+                 at all (`not-allowed`).",
+                obj(json!({}), &[]),
+            ),
+            tool(
+                "start_agent",
+                "Start a worker task: a session of one of the docket's agents, in the item's workspace, with your \
+                 instructions and the item's criteria it is responsible for. Returns the task, with its id.",
+                obj(
+                    json!({
+                        "agent": { "type": "string", "description": "The agent's name, from list_agents." },
+                        "instructions": { "type": "string", "description": "What this task is to do. The agent sees only this and the item." },
+                        "criteria": { "type": "array", "items": { "type": "string" }, "description": "The item's criteria this task answers for." },
+                    }),
+                    &["agent", "instructions"],
+                ),
+            ),
+            tool(
+                "list_tasks",
+                "The worker tasks of this item: each one's id, agent, instructions, criteria, state (running, done, \
+                 stopped), the agent's latest summary, and its session's status now (working, idle, blocked on a dialog, \
+                 or not running).",
+                obj(json!({}), &[]),
+            ),
+            tool(
+                "message_agent",
+                "Send a message to a worker task's session, typed in as if from the user.",
+                obj(json!({ "task": { "type": "string", "description": "The task id, such as t1." }, "text": { "type": "string" } }), &["task", "text"]),
+            ),
+            tool(
+                "stop_agent",
+                "End a worker task's session. Its record stays, as stopped unless it said it was done.",
+                obj(json!({ "task": { "type": "string", "description": "The task id, such as t1." } }), &["task"]),
+            ),
+        ],
+        Caller::Task(..) => vec![
+            tool(
+                "get_item",
+                "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
+                obj(json!({}), &[]),
+            ),
+            tool("read_doc", "The item doc as it is now: its text, and the id of its latest version.", obj(json!({}), &[])),
+            tool(
+                "report_task",
+                "Report on your worker task for the item's worker: a short summary of where you are, or with state `done`, \
+                 what you did and the evidence for each criterion.",
+                obj(
+                    json!({
+                        "summary": { "type": "string" },
+                        "state": { "type": "string", "enum": ["running", "done"], "description": "running (the default) or done." },
+                    }),
+                    &["summary"],
                 ),
             ),
         ],
@@ -485,6 +560,67 @@ pub fn message_item(herdr: &dyn crate::session::Herdr, slug: &str, text: &str) -
     herdr.prompt(&agent, text).map_err(|e| refused(&e, "the item's worker is waiting on a dialog; ask the user to answer it: selecting the item shows its worker in the Claude panel"))
 }
 
+/// The docket's agents for item `slug`'s worker, each with its start policy.
+pub fn list_agents(store: &Store, slug: &str) -> Result<Value, String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let docket = item.docket.map(|b| b.name);
+    let worker = crate::worker::load(store, docket.as_deref())?;
+    let names = match &docket {
+        Some(d) => crate::agent::names(store, d),
+        None => crate::agent::DEFAULTS.iter().map(|(n, ..)| n.to_string()).collect(),
+    };
+    let agents: Vec<Value> = names
+        .iter()
+        .map(|n| match crate::agent::load(store, docket.as_deref(), n) {
+            Ok(a) => json!({ "name": n, "description": a.description, "start": worker.start(n) }),
+            Err(e) => json!({ "name": n, "error": e, "start": worker.start(n) }),
+        })
+        .collect();
+    Ok(json!({ "agents": agents }))
+}
+
+/// Item `slug`'s worker tasks, each with its session's Herdr status now.
+pub fn list_tasks(store: &Store, herdr: &dyn crate::session::Herdr, slug: &str) -> Result<Value, String> {
+    let statuses: std::collections::HashMap<String, String> = herdr.agent_statuses().unwrap_or_default().into_iter().collect();
+    let tasks: Vec<Value> = crate::tasks::read(store, slug)
+        .tasks
+        .into_iter()
+        .map(|t| {
+            let status = statuses.get(&crate::session::task_agent(slug, &t.id)).cloned().unwrap_or_else(|| "not running".into());
+            let mut v = serde_json::to_value(&t).unwrap_or_default();
+            v["session"] = json!(status);
+            v
+        })
+        .collect();
+    Ok(json!({ "tasks": tasks }))
+}
+
+/// Type `text` into worker task `id`'s session.
+pub fn message_agent(store: &Store, herdr: &dyn crate::session::Herdr, slug: &str, id: &str, text: &str) -> Result<(), String> {
+    if !crate::tasks::read(store, slug).tasks.iter().any(|t| t.id == id) {
+        return Err(format!("no task `{id}`"));
+    }
+    let agent = crate::session::task_agent(slug, id);
+    herdr.ensure_server()?;
+    if !herdr.agent_alive(&agent) {
+        return Err(format!("task `{id}` has no running session; start a new task for more work"));
+    }
+    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the task's session is waiting on a dialog; ask the user to answer it: they can open it from the item's sessions"))
+}
+
+/// Worker task `id` reports: its summary, and `done` when it finished.
+pub fn report_task(store: &Store, slug: &str, id: &str, summary: &str, state: Option<&str>) -> Result<Value, String> {
+    use crate::tasks::State;
+    let state = match state.map(State::parse).transpose()? {
+        Some(State::Stopped) => return Err("a task can't stop itself; report done, or the worker stops it".into()),
+        s => s.unwrap_or(State::Running),
+    };
+    to_value(crate::tasks::update(store, slug, id, |t| {
+        t.summary = summary.to_string();
+        t.state = state;
+    })?)
+}
+
 /// Type `text` into the Settings session, starting it if it isn't running.
 pub fn ask_settings_session(store: &Store, herdr: &dyn crate::session::Herdr, text: &str) -> Result<String, String> {
     let agent = crate::settings_session::open_locked(store, herdr)?;
@@ -517,11 +653,11 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             }
             Ok(d)
         }
-        Caller::Item(_) => Err("no docket for this session".to_string()),
+        Caller::Item(_) | Caller::Task(..) => Err("no docket for this session".to_string()),
     };
     // An item session's tools act on its own item; the orchestrator names an item of the docket.
     let slug = || match caller {
-        Caller::Item(s) => Ok(s.clone()),
+        Caller::Item(s) | Caller::Task(s, _) => Ok(s.clone()),
         Caller::Orchestrator => {
             let d = docket()?;
             let s = str_arg(args, "slug")?;
@@ -541,6 +677,25 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let slug = slug()?;
             message_item(&inner.herdr(), &slug, &str_arg(args, "text")?)?;
             Ok(json!({ "sent": slug }))
+        }
+        "list_agents" => list_agents(&inner.store, &slug()?),
+        "start_agent" => {
+            let criteria = list_arg(args, "criteria")?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let t = crate::session::start_task(&inner.store, &inner.tools(), &inner.herdr(), &slug()?, &str_arg(args, "agent")?, &str_arg(args, "instructions")?, criteria, now)
+                .map_err(|e| e.to_string())?;
+            to_value(t)
+        }
+        "list_tasks" => list_tasks(&inner.store, &inner.herdr(), &slug()?),
+        "message_agent" => {
+            let (slug, id) = (slug()?, str_arg(args, "task")?);
+            message_agent(&inner.store, &inner.herdr(), &slug, &id, &str_arg(args, "text")?)?;
+            Ok(json!({ "sent": id }))
+        }
+        "stop_agent" => to_value(crate::session::stop_task(&inner.store, &inner.herdr(), &slug()?, &str_arg(args, "task")?)?),
+        "report_task" => {
+            let Caller::Task(slug, id) = caller else { return Err("only a worker task reports".into()) };
+            report_task(&inner.store, slug, id, &str_arg(args, "summary")?, opt_str(args, "state").as_deref())
         }
         "ask_settings_session" => {
             let agent = ask_settings_session(&inner.store, &inner.herdr(), &str_arg(args, "text")?)?;
@@ -949,8 +1104,11 @@ mod tests {
         assert_eq!(Caller::parse(&c.id()).unwrap(), c);
         // A session from before one session per item is the item's caller.
         assert_eq!(Caller::parse("item:github-prs-0123456789ab:build").unwrap(), Caller::Item("github-prs-0123456789ab".into()));
+        let c = Caller::parse("task:manual-aaaaaaaaaaaa:t3").unwrap();
+        assert_eq!(c, Caller::Task("manual-aaaaaaaaaaaa".into(), "t3".into()));
+        assert_eq!(Caller::parse(&c.id()).unwrap(), c);
         // Dockets no longer have sessions of their own.
-        for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:web", "orchestrator:x"] {
+        for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:web", "orchestrator:x", "task:x", "task:x:../t1", "task:../x:t1", "task:x:t"] {
             assert!(Caller::parse(bad).is_err(), "{bad}");
         }
     }
@@ -958,7 +1116,10 @@ mod tests {
     #[test]
     fn item_sessions_only_get_their_own_item() {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
-        assert_eq!(item, ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"]);
+        assert_eq!(
+            item,
+            ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment", "list_agents", "start_agent", "list_tasks", "message_agent", "stop_agent"]
+        );
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
@@ -1210,7 +1371,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));
@@ -1296,4 +1457,51 @@ mod tests {
         assert_eq!(s["command"], "/A/docket");
         assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "orchestrator"]));
     }
+
+    #[test]
+    fn a_task_reads_its_item_and_reports_on_its_own_task() {
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        crate::tasks::add(&inner.store, slug, "plan", "Plan.", vec![], 1).unwrap();
+        crate::tasks::add(&inner.store, slug, "build", "Build.", vec![], 2).unwrap();
+        let me = Caller::Task(slug.into(), "t2".into());
+        assert_eq!(names(&me), ["get_item", "read_doc", "report_task"]);
+        assert_eq!(call(&inner, &me, "get_item", &json!({})).unwrap()["slug"], slug);
+        assert!(call(&inner, &me, "start_agent", &json!({ "agent": "plan", "instructions": "x" })).unwrap_err().contains("no tool"));
+        let r = call(&inner, &me, "report_task", &json!({ "summary": "Built; tests pass.", "state": "done", "task": "t1" })).unwrap();
+        assert_eq!((r["id"].as_str(), r["state"].as_str()), (Some("t2"), Some("done")), "its own task, whatever it names");
+        let t = crate::tasks::read(&inner.store, slug).tasks;
+        assert_eq!((t[0].summary.as_str(), t[1].summary.as_str()), ("", "Built; tests pass."));
+        assert!(call(&inner, &me, "report_task", &json!({ "summary": "x", "state": "stopped" })).is_err());
+        // The worker can't report for a task.
+        let worker = Caller::Item(slug.into());
+        assert!(call(&inner, &worker, "report_task", &json!({ "summary": "x" })).is_err());
+    }
+
+    #[test]
+    fn the_worker_sees_its_agents_and_tasks() {
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        std::fs::write(crate::worker::path(&inner.store, "web"), "---\nagents:\n  plan: auto\n  build: approve\n---\n").unwrap();
+        let a = list_agents(&inner.store, slug).unwrap();
+        assert_eq!(a["agents"][0]["name"], "build");
+        assert_eq!((a["agents"][0]["start"].as_str(), a["agents"][1]["start"].as_str()), (Some("approve"), Some("auto")));
+        assert!(a["agents"][1]["description"].as_str().unwrap().contains("Changes no code"));
+
+        let h = crate::session::tests::FakeHerdr::default();
+        crate::tasks::add(&inner.store, slug, "plan", "Plan.", vec![], 1).unwrap();
+        crate::tasks::add(&inner.store, slug, "build", "Build.", vec![], 2).unwrap();
+        h.agents.lock().unwrap().push(crate::session::task_agent(slug, "t1"));
+        h.statuses.lock().unwrap().insert(crate::session::task_agent(slug, "t1"), "working".into());
+        let t = list_tasks(&inner.store, &h, slug).unwrap();
+        assert_eq!((t["tasks"][0]["session"].as_str(), t["tasks"][1]["session"].as_str()), (Some("working"), Some("not running")));
+
+        message_agent(&inner.store, &h, slug, "t1", "Check the tests too.").unwrap();
+        assert!(h.calls.lock().unwrap().iter().any(|c| c.ends_with("-t1: Check the tests too.")));
+        assert!(message_agent(&inner.store, &h, slug, "t2", "hi").unwrap_err().contains("no running session"));
+        assert!(message_agent(&inner.store, &h, slug, "t7", "hi").unwrap_err().contains("no task"));
+        h.statuses.lock().unwrap().insert(crate::session::task_agent(slug, "t1"), "blocked".into());
+        assert!(message_agent(&inner.store, &h, slug, "t1", "hi").unwrap_err().contains("waiting on a dialog"));
+    }
+
 }

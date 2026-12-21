@@ -7,5 +7,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("mcp") {
         std::process::exit(docket_lib::mcp::shim_main(&args[2..]));
     }
+    // `docket hook ...`: a Claude Code hook in item sessions' settings (see `worker.rs`).
+    if args.get(1).map(String::as_str) == Some("hook") {
+        std::process::exit(docket_lib::worker::hook_main(&args[2..]));
+    }
     docket_lib::run()
 }
