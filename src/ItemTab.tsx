@@ -96,7 +96,7 @@ export function ItemTab(props: {
         ))}
         <span className="step-action">
           {flow && !flow.started && (
-            <button className="primary" onClick={start} disabled={busy} title="Start the item's Claude session: it researches and writes the plan in the doc">
+            <button className="primary" onClick={start} disabled={busy} title="Start the item's worker: it plans the work in the doc and runs agents to do it. After End session, Start begins again">
               {busy ? "Starting…" : "Start"}
             </button>
           )}

@@ -380,6 +380,8 @@ export default function App() {
       setChat({ state: "error", msg: String(e) });
     }
     loadItems();
+    // Ending the worker brings Start back (the flow's `started` is cleared).
+    loadItem();
   };
 
   const onSelect = (s: Selection) => {
@@ -399,7 +401,7 @@ export default function App() {
         {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's worker researches, plans and builds, and keeps the item doc. Press Start to send it its first prompt, or open it
+            The item's worker plans the work and runs agents to do it, and keeps the item doc. Press Start to send it its first prompt, or open it
             here and talk to it. Docket, above, goes back to the orchestrator.
           </p>
         )}

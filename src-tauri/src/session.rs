@@ -284,6 +284,8 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     for t in tasks.iter().filter(|t| t.state == crate::tasks::State::Running) {
         let _ = crate::tasks::update(store, slug, &t.id, |t| t.state = crate::tasks::State::Stopped);
     }
+    // Back to the start: Start shows again and sends the next worker its opening prompt.
+    crate::flow::end(store, slug).map_err(OpenError::Agent)?;
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
         None => vec![],
@@ -791,7 +793,9 @@ pub(crate) mod tests {
         assert_eq!(stop_task(&store, &herdr, slug, "t1").unwrap().state, crate::tasks::State::Done, "done stays done");
         assert!(stop_task(&store, &herdr, slug, "t9").is_err());
 
+        crate::flow::start(&store, slug).unwrap();
         close_item(&store, &herdr, slug, false).unwrap();
+        assert!(crate::flow::start(&store, slug).unwrap(), "ending brought Start back");
         assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
         assert!(herdr.calls.lock().unwrap().iter().any(|c| c == &format!("close {slug}-t2")));
         assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Stopped);

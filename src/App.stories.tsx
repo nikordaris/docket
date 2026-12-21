@@ -239,6 +239,19 @@ export const ItemNoSession: Story = {
   },
 };
 
+/** Ending a started item's worker goes back to the start: Start shows again, to send a new worker
+ * its opening prompt. */
+export const ItemEndSession: Story = {
+  parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await waitFor(() => expect(c.queryByRole("button", { name: "Start" })).toBeNull());
+    await userEvent.click(await c.findByRole("button", { name: "End session" }));
+    await c.findByRole("button", { name: "Start" });
+  },
+};
+
 /** The item tab before any work: the PR, with Start, and the Doc and History views. */
 export const ItemNotStarted: Story = {
   parameters: demo({ storage: WEB }),

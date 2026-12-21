@@ -114,6 +114,8 @@ export const handlers = {
     s.agents = s.agents.filter((a) => a.slug !== slug);
     void emit("agent-status", structuredClone(s.agents));
     if (i.docket) i.docket.dirs = [];
+    // As `flow::end`: Start shows again.
+    flowOf(s, slug).started = false;
     changed("items-changed");
     return [];
   },
@@ -381,7 +383,15 @@ const plugin: Record<string, (a: Args, s: State) => unknown> = {
   "plugin:resources|close": () => null,
   "plugin:dialog|ask": (_a, s) => s.ask,
   "plugin:dialog|confirm": (_a, s) => s.ask,
-  "plugin:dialog|message": () => null,
+  // plugin-dialog v2's `ask` and `confirm` are `message` with buttons, answered with the label of
+  // the button pressed: OK when the story's `ask` says yes.
+  "plugin:dialog|message": (a, s) => {
+    const b = (a as { buttons?: unknown }).buttons;
+    if (b && typeof b === "object" && "OkCancelCustom" in b) return (b as { OkCancelCustom: [string, string] }).OkCancelCustom[s.ask ? 0 : 1];
+    if (b === "YesNo") return s.ask ? "Yes" : "No";
+    if (b === "OkCancel") return s.ask ? "Ok" : "Cancel";
+    return "Ok";
+  },
   "plugin:opener|open_url": () => null,
   "plugin:opener|open_path": () => null,
   "plugin:opener|reveal_item_in_dir": () => null,
