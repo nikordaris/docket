@@ -212,15 +212,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
-        // --mcp-config takes several values, so a flag must follow it.
-        let args = vec![
-            "--mcp-config".into(),
-            mcp.display().to_string(),
-            "--settings".into(),
-            settings.display().to_string(),
-            "--remote-control".into(),
-            item.title.clone(),
-        ];
+        // --mcp-config takes several values, so a flag must follow it. No --remote-control: only
+        // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
+        let args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
@@ -449,7 +443,8 @@ pub(crate) mod tests {
         let calls = herdr.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
-        assert!(calls[2].contains("--settings") && calls[2].contains("--remote-control Look at this"));
+        assert!(calls[2].contains("--settings"));
+        assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
         assert!(calls[2].contains(&format!("--mcp-config {} --settings", mcp.display())), "{}", calls[2]);

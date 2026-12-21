@@ -9,6 +9,9 @@
 //! rules. Its MCP config, `sessions/orchestrator.mcp.json`, makes it caller `orchestrator` (see
 //! `mcp.rs`).
 //!
+//! It's the only Docket session started with `--remote-control`, so the user can carry on the
+//! chat from claude.ai or the Claude app. Item sessions and the Settings session stay local.
+//!
 //! What the user is looking at reaches it through `get_focus`: the app reports the active docket
 //! and the selected item with the `set_focus` command, kept in memory on `Inner`.
 //!
@@ -131,7 +134,8 @@ fn fixed(store: &Store, prompt: String) -> Fixed {
         claude_md: Some((file(store, "md"), prompt)),
         settings: file(store, "json"),
         hash: file(store, "hash"),
-        // Local only, like Settings: it can change what Docket syncs and runs.
+        // The one session reachable from elsewhere (claude.ai, the Claude app): the user's chat
+        // goes where they do. Item sessions and the Settings session stay local.
         // --mcp-config takes several values, so a flag must follow it.
         args: vec![
             "--mcp-config".into(),
@@ -140,6 +144,8 @@ fn fixed(store: &Store, prompt: String) -> Fixed {
             file(store, "json").display().to_string(),
             "--append-system-prompt-file".into(),
             file(store, "md").display().to_string(),
+            "--remote-control".into(),
+            "Docket".into(),
         ],
     }
 }
@@ -291,7 +297,7 @@ mod tests {
         let start = calls.iter().find(|c| c.starts_with("start dk-orchestrator")).unwrap();
         assert!(start.contains(&format!("--append-system-prompt-file {}", file(&store, "md").display())));
         assert!(start.contains(&format!("--mcp-config {} --settings", file(&store, "mcp.json").display())), "{start}");
-        assert!(!start.contains("--remote-control"));
+        assert!(start.ends_with("--remote-control Docket"), "reachable from elsewhere: {start}");
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(file(&store, "mcp.json")).unwrap()).unwrap();
         assert_eq!(cfg["mcpServers"]["docket"]["args"][4], "orchestrator");
 
