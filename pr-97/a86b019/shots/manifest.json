@@ -1,0 +1,26 @@
+{
+  "changed": [
+    {
+      "id": "screens-app--docket-agents",
+      "title": "Screens/App / Docket Agents",
+      "theme": "light",
+      "key": "screens-app--docket-agents--light",
+      "diffPixels": 31964
+    },
+    {
+      "id": "screens-app--docket-agents",
+      "title": "Screens/App / Docket Agents",
+      "theme": "dark",
+      "key": "screens-app--docket-agents--dark",
+      "diffPixels": 26586
+    }
+  ],
+  "added": [],
+  "removed": [],
+  "errors": [],
+  "diffs": {
+    "screens-app--docket-agents--light": 31964,
+    "screens-app--docket-agents--dark": 26586
+  },
+  "total": 84
+}
