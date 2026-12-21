@@ -183,7 +183,11 @@ export interface NewComment {
 
 /** What a Claude session is doing: an item's, or the orchestrator's. */
 export interface AgentState {
+  /** The Herdr agent: what the Claude panel attaches to. */
+  agent: string;
   slug?: string;
+  /** A session under the item's worker: its worker task. Absent for the worker itself. */
+  task?: string;
   orchestrator?: boolean;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
 }
@@ -318,7 +322,7 @@ export const api = {
   removeWorkspacePlugin: (docket: string, name: string) => invoke<void>("remove_workspace_plugin", { docket, name }),
   /** Start the Settings Claude session (plugin writing), or reuse the live one. Resolves to its agent name. */
   openSettingsSession: () => invoke<string>("open_settings_session"),
-  /** Start the orchestrator, the app's one Claude session, or reuse the live one. Resolves to its agent name. */
+  /** Start the orchestrator, the app-wide Claude session, or reuse the live one. Resolves to its agent name. */
   openOrchestrator: () => invoke<string>("open_orchestrator"),
   /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */
   setFocus: (docket: string | null, item: string | null) => invoke<void>("set_focus", { docket, item }),

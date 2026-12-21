@@ -11,7 +11,7 @@ Docket gets the human out of the chat and into the workflow: people align with a
 The app has one orchestrator AI, and the human talks to it about the app, every docket list and every item on them. Each item has its own worker AI, which plans the item's work and runs agents to do it. An item is an entry in the docket list. Inside an item, the plan's criteria are handed to worker tasks: each worker task is run by one agent session, using one of the docket's agents, and is responsible for one or more of the item's criteria. Agents run in parallel, each scoped to what its agent declaration allows.
 
 - **Docket list as shell.** A queue filled by source plugins. Every item carries an attention status.
-- **One orchestrator for the app.** The front-line AI and the one place to chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's worker, and the worker runs agents to get the work done.
+- **One orchestrator for the app.** The front-line AI and the app-wide chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's worker, and the worker runs agents to get the work done.
 - **Worker per item.** Plans the item's work and runs agents to do it. It turns the brief into a worker plan, starts an agent for each worker task, fetches from and sends commands to their sessions, and draws dependency chains and summaries of what each agent is doing. It has no terminal: it researches and works through the Docket MCP server. It is stateless: it can be restarted from the item doc plus worker task states.
 - **Attention status** is derived from the doc and agent events, not set by hand: running, needs you, blocked externally, ready to verify, done.
 - **One flow for every item.** Every item starts with a brief. Execution produces a plan with criteria and concludes with evidence for each one. A criterion can be software behavior or a question answered with gathered evidence. Items differ only in what the agents can do, which each agent's permissions define.
@@ -50,8 +50,10 @@ Submitting an item's brief to its worker produces a worker plan, shown as a grap
 - For now the full map is always shown. Once there is confidence in how workers run agents, the detail can be hidden behind a summary.
 
 * Each worker task is shown on the item with its status.
-* Each agent has a session view where the human can attach to the Claude session and see what is going on. It is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over.
-* The human's only chat is with the orchestrator. It routes a message to the item's worker, or to one of its agents when the human asks.
+* Each item lists its running sessions as a tree: the worker at the root, the agent sessions it runs under it, each with its status.
+* All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's worker › an agent session. Selecting an item switches the panel to its worker; the breadcrumb goes back to the orchestrator, and picking a session in the item's tree shows it there.
+* The human chats with the orchestrator about the app and every docket, and with an item's worker about that item. The orchestrator can also route a message to the item's worker, or to one of its agents when the human asks.
+* An agent session shown in the panel is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over. The human types into it only to answer a dialog.
 
 ## Agents, PRs and review
 

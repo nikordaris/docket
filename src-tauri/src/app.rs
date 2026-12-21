@@ -1209,7 +1209,7 @@ pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String,
         .map_err(err)?
 }
 
-/// The orchestrator, the app's one Claude session. Starts it, or reuses the live one.
+/// The orchestrator, the app-wide Claude session. Starts it, or reuses the live one.
 #[tauri::command]
 pub async fn open_orchestrator(state: State<'_, AppState>) -> Result<String, String> {
     let s = state.0.clone();

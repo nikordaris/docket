@@ -22,9 +22,14 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentState {
+    /// The Herdr agent: what the Claude panel attaches to.
+    pub agent: String,
     /// An item's session: its item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    /// A session under the item's worker: its worker task. None for the worker itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// The orchestrator's session.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub orchestrator: bool,
@@ -35,7 +40,10 @@ pub struct AgentState {
 /// Who each Docket agent name belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
+    /// The item's own session: its worker.
     Item(String),
+    /// A session under an item's worker, running a worker task.
+    Task { slug: String, task: String },
     Orchestrator,
 }
 
@@ -44,6 +52,9 @@ pub fn owners(store: &Store) -> HashMap<String, Owner> {
     let mut out = HashMap::new();
     for i in store.list_items().unwrap_or_default() {
         out.insert(session::agent_name(&i.slug), Owner::Item(i.slug.clone()));
+        for (agent, task) in session::task_agents(&i.slug) {
+            out.insert(agent, Owner::Task { slug: i.slug.clone(), task });
+        }
     }
     out.insert(crate::orchestrator::AGENT.to_string(), Owner::Orchestrator);
     out
@@ -54,14 +65,15 @@ pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, String)]) ->
     let mut out: Vec<AgentState> = statuses
         .iter()
         .filter_map(|(name, status)| {
-            let status = status.clone();
-            Some(match owners.get(name)? {
-                Owner::Item(slug) => AgentState { slug: Some(slug.clone()), orchestrator: false, status },
-                Owner::Orchestrator => AgentState { slug: None, orchestrator: true, status },
-            })
+            let (slug, task, orchestrator) = match owners.get(name)? {
+                Owner::Item(slug) => (Some(slug.clone()), None, false),
+                Owner::Task { slug, task } => (Some(slug.clone()), Some(task.clone()), false),
+                Owner::Orchestrator => (None, None, true),
+            };
+            Some(AgentState { agent: name.clone(), slug, task, orchestrator, status: status.clone() })
         })
         .collect();
-    out.sort_by(|a, b| (&a.slug, a.orchestrator).cmp(&(&b.slug, b.orchestrator)));
+    out.sort_by(|a, b| (&a.slug, &a.task, a.orchestrator).cmp(&(&b.slug, &b.task, b.orchestrator)));
     out
 }
 
@@ -176,7 +188,7 @@ mod tests {
         herdr.agents.lock().unwrap().push(item_agent());
         let mut p = Poller::default();
         let first = p.tick(&store, &herdr).unwrap();
-        assert_eq!(first, vec![AgentState { slug: Some(SLUG.into()), orchestrator: false, status: "idle".into() }]);
+        assert_eq!(first, vec![AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into() }]);
         let calls = herdr.calls.lock().unwrap().clone();
         assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user started work", item_agent()))), "{calls:?}");
         assert!(!flow::has_outbox(&store, SLUG));
@@ -265,7 +277,24 @@ mod tests {
         let (_t, store, herdr) = setup();
         herdr.agents.lock().unwrap().push(crate::orchestrator::AGENT.into());
         let states = Poller::default().tick(&store, &herdr).unwrap();
-        assert_eq!(states, vec![AgentState { slug: None, orchestrator: true, status: "idle".into() }]);
-        assert_eq!(serde_json::to_value(&states[0]).unwrap(), serde_json::json!({ "orchestrator": true, "status": "idle" }));
+        let me = crate::orchestrator::AGENT.to_string();
+        assert_eq!(states, vec![AgentState { agent: me.clone(), slug: None, task: None, orchestrator: true, status: "idle".into() }]);
+        assert_eq!(serde_json::to_value(&states[0]).unwrap(), serde_json::json!({ "agent": me, "orchestrator": true, "status": "idle" }));
+    }
+
+    #[test]
+    fn sessions_under_the_worker_are_reported_with_their_task() {
+        let (_t, store, herdr) = setup();
+        let plan = format!("{}-plan", item_agent());
+        herdr.agents.lock().unwrap().extend([item_agent(), plan.clone()]);
+        herdr.statuses.lock().unwrap().insert(plan.clone(), "blocked".into());
+        let states = Poller::default().tick(&store, &herdr).unwrap();
+        assert_eq!(
+            states,
+            vec![
+                AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into() },
+                AgentState { agent: plan, slug: Some(SLUG.into()), task: Some("plan".into()), orchestrator: false, status: "blocked".into() },
+            ]
+        );
     }
 }

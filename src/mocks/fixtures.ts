@@ -204,9 +204,9 @@ export function defaultState(): State {
     ],
   };
   const agents: AgentState[] = [
-    { slug: live.slug, status: "working" },
-    { slug: planning.slug, status: "idle" },
-    { orchestrator: true, status: "idle" },
+    { agent: `dk-${live.slug}`, slug: live.slug, status: "working" },
+    { agent: `dk-${planning.slug}`, slug: planning.slug, status: "idle" },
+    { agent: "dk-orchestrator", orchestrator: true, status: "idle" },
   ];
 
   return {

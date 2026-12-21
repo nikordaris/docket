@@ -109,8 +109,8 @@ export const DeleteSourceApproval: Story = {
   play: async () => transcriptsDone(),
 };
 
-/** The item tab's Session view: the item's session, watched read-only, tagging its own item. The
- * orchestrator stays in the Claude panel. */
+/** Selecting an item shows its worker in the Claude panel, a chat about the item (here tagging its
+ * own item); the breadcrumb goes back to Docket. The Session view lists the item's sessions. */
 export const ItemSession: Story = {
   parameters: demo({
     storage: { ...WEB, "docket.files": "1", "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
@@ -139,37 +139,29 @@ export const ItemSession: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await waitFor(() => expect(canvasElement.querySelector(".item-session .term.watch")).not.toBeNull());
+    await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
+    expect(await c.findByRole("button", { name: /Worker/ })).toBeTruthy();
     await transcriptsDone();
     await c.findByText("needs=test");
   },
 };
 
-/** The same session typed into, to answer a dialog: Type swaps herdr-core's read-only observer for
- * the terminal. Watch switches back. */
-export const ItemSessionType: Story = {
-  parameters: ItemSession.parameters,
-  play: async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await userEvent.click(await c.findByRole("button", { name: "Type" }));
-    await c.findByRole("button", { name: "Watch" });
-    await waitFor(() => expect(canvasElement.querySelector(".item-session .term:not(.watch)")).not.toBeNull());
-    await transcriptsDone();
-  },
-};
-
-/** The item's session waiting on a permission dialog, in a grid much taller than the view (a big
- * terminal drove it last). The view follows Claude's cursor, so the question shows, not the top. */
-export const ItemSessionDialog: Story = {
+/** A session the worker runs, under it in the Session view, waiting on a permission dialog. Picked,
+ * the panel shows it read-only (Docket › item › plan). Its grid is much taller than the panel (a
+ * big terminal drove it last); the view follows Claude's cursor, so the question shows. */
+export const ItemSessionTask: Story = {
   parameters: demo({
     storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
-    grids: (s) => ({ [`chat:${slugOf(s, "Checkout")}`]: { cols: 200, rows: 120 } }),
+    state: (s) => {
+      const slug = slugOf(s, "Checkout");
+      s.agents.push({ agent: `dk-${slug}-plan`, slug, task: "plan", status: "blocked" });
+    },
+    grids: (s) => ({ [`agent:dk-${slugOf(s, "Checkout")}-plan`]: { cols: 200, rows: 120 } }),
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
-        [`chat:${slug}`]: [
+        [`agent:dk-${slug}-plan`]: [
           welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
           toolCall("Read", "src/cart.ts"),
           result(Array.from({ length: 90 }, (_, i) => `${String(i + 1).padStart(3)}  // cart.ts line ${i + 1}`).join("\n")),
@@ -182,13 +174,31 @@ export const ItemSessionDialog: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: /plan/ }));
+    await c.findByRole("button", { name: "plan" });
     await transcriptsDone();
-    const view = () => canvasElement.querySelector(".item-session .term.watch") as HTMLElement;
+    const view = () => canvasElement.querySelector("section.chat .term.watch") as HTMLElement;
     await waitFor(() => expect(view().scrollTop).toBeGreaterThan(0));
   },
 };
 
-/** On an item, the orchestrator knows which one "this" is, and passes the item's session a message. */
+/** The same session typed into, to answer its dialog: Type swaps herdr-core's read-only observer
+ * for the terminal. Watch switches back. */
+export const ItemSessionTaskType: Story = {
+  parameters: ItemSessionTask.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: /plan/ }));
+    await userEvent.click(await c.findByRole("button", { name: "Type" }));
+    await c.findByRole("button", { name: "Watch" });
+    await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
+    await transcriptsDone();
+  },
+};
+
+/** On an item, Docket in the breadcrumb goes back to the orchestrator, which knows which item "this"
+ * is and passes the item's worker a message. */
 export const OrchestratorOnItem: Story = {
   parameters: demo({
     storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "doc" }) },
@@ -202,7 +212,7 @@ export const OrchestratorOnItem: Story = {
           result(`docket: "web-app", item: "${slug}" (Checkout: keep the cart when the session expires, in progress)`),
           toolCall("docket - message_item", `docket: "web-app", slug: "${slug}", text: "Add a test for the expired-token path."`),
           result(`sent: "${slug}"`),
-          say("It's in progress: the fix is in and the item doc has the plan. I asked its session to add the expired-token test; follow it in the Session view."),
+          say("It's in progress: the fix is in and the item doc has the plan. I asked its worker to add the expired-token test; pick the item in the breadcrumb to follow it."),
           prompt(),
         ],
       };
@@ -211,17 +221,20 @@ export const OrchestratorOnItem: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: "Docket chat" }));
     await transcriptsDone();
   },
 };
 
-/** An item not started yet, on its Session view: Start in the tab, or open the session first. */
+/** An item not started yet, on its Session view: no sessions yet. Start in the tab, or open the
+ * worker in the panel first. */
 export const ItemNoSession: Story = {
   parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ "web-app-000000000199": "session" }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
     await c.findByRole("button", { name: "Open session" });
+    await c.findByRole("button", { name: "Open the worker in the Claude panel" });
     await c.findByRole("button", { name: "Start" });
   },
 };

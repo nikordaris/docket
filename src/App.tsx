@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Page } from "./lib/api";
 import type { View } from "./lib/flow";
+import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
@@ -21,9 +22,9 @@ import { docketVisible } from "./lib/files";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
-/** The orchestrator, the app's one Claude session, in the Claude panel. It stays mounted whatever is
- * shown, so moving between dockets, items and Settings never restarts it; the app tells it what's
- * shown with `setFocus`. */
+/** The orchestrator, the app's Claude chat, in the Claude panel. It stays mounted (hidden while the
+ * panel shows an item's session), so moving between dockets, items and Settings never restarts it;
+ * the app tells it what's shown with `setFocus`. */
 function OrchestratorChat() {
   const s = useAgentSession(true, api.openOrchestrator);
   return <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} />;
@@ -128,9 +129,11 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
-  /** The item's session, shown in the item tab's Session view. */
+  /** The item's worker, which the Claude panel shows while the item is selected. */
   const [chat, setChat] = useState<Chat>({ state: "none" });
-  /** The item's session shown read-only (Watch, the default) instead of typed into. */
+  /** What the Claude panel shows (see `lib/panel.ts`). */
+  const [panel, setPanel] = useState<PanelTarget>(ORCHESTRATOR);
+  /** A session under the worker shown read-only (Watch, the default) instead of typed into. */
   const [watching, setWatching] = useState(true);
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
@@ -308,6 +311,13 @@ export default function App() {
     api.setFocus(focusDocket, focusItem).catch(() => {});
   }, [focusDocket, focusItem]);
 
+  // Selecting an item shows its worker in the Claude panel; leaving it, the orchestrator.
+  const panelSlug = inItem ? slug : null;
+  useEffect(() => {
+    setPanel(panelSlug ? { kind: "worker", slug: panelSlug } : ORCHESTRATOR);
+    setWatching(true);
+  }, [panelSlug]);
+
   // Attach to the item's session if it's running when switching items; never start one unasked.
   useEffect(() => {
     setChat({ state: "none" });
@@ -321,7 +331,7 @@ export default function App() {
 
   // A session that starts without the panel (Start) shows up in Herdr's status first.
   useEffect(() => {
-    if (slug && chat.state === "none" && agentStates.some((a) => a.slug === slug && a.status !== "unknown")) {
+    if (slug && chat.state === "none" && agentStates.some((a) => a.slug === slug && !a.task && a.status !== "unknown")) {
       setChat({ state: "live", n: Date.now() });
     }
   }, [slug, agentStates, chat]);
@@ -377,30 +387,20 @@ export default function App() {
     api.saveSelection(slug, s).then(() => setSelection(s));
   };
 
-  const chatHead = (title: string, extra?: ReactNode) => (
-    <div className="chat-head">
-      <span className="chat-title">{title}</span>
-      {extra}
-      <button className="link hide-chat" onClick={toggleChat} title="Hide the Claude panel" aria-label="Hide the Claude panel">
-        «
-      </button>
-    </div>
-  );
-
   const sessionPane = (it: Item) => {
     const c = chat;
-    const alive = agentStates.some((a) => a.slug === it.slug);
+    const alive = agentStates.some((a) => a.slug === it.slug && !a.task);
     return c.state === "live" ? (
-      <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} watch={watching} onExit={() => setChat({ state: "ended" })} />
+      <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} onExit={() => setChat({ state: "ended" })} />
     ) : (
       <div className="chat-empty">
         {c.state === "opening" && <p>Starting the item's session…</p>}
         {c.state === "error" && <p className="error">{c.msg}</p>}
-        {c.state === "ended" && <p>The view detached or the item's session ended.</p>}
+        {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's session researches, plans and builds, and keeps the item doc. Press Start to send it its first prompt, or open it
-            here first. Talk to Claude in the panel; it can pass the item's session a message.
+            The item's worker researches, plans and builds, and keeps the item doc. Press Start to send it its first prompt, or open it
+            here and talk to it. Docket, above, goes back to the orchestrator.
           </p>
         )}
         {c.state !== "opening" && (
@@ -434,33 +434,62 @@ export default function App() {
     );
   };
 
-  /** The item's session for its tab's Session view: read-only by default, with Type to answer a dialog. */
-  const itemSession = item && (
+  /** Show `t` in the Claude panel, opening the panel if it's hidden. */
+  const showInPanel = (t: PanelTarget) => {
+    setPanel(t);
+    if (!chatOpen) toggleChat();
+  };
+  const panelItem = inItem ? item : null;
+  const shown = shownTarget(panel, panelItem);
+
+  /** The panel header: the breadcrumb, then what applies to the session shown. */
+  const panelHead = (
+    <div className="chat-head">
+      <nav className="crumbs" aria-label="Claude sessions">
+        {crumbs(shown, panelItem).map((c, i) => (
+          <Fragment key={i}>
+            {i > 0 && <span className="crumb-sep">›</span>}
+            <button className={`link crumb ${c.current ? "on" : ""}`} aria-current={c.current ? "page" : undefined} aria-label={c.aria} title={c.title} onClick={() => setPanel(c.target)}>
+              {c.label}
+            </button>
+          </Fragment>
+        ))}
+      </nav>
+      {shown.kind === "worker" && item && (
+        <>
+          {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
+          {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
+            <button className="end-session" onClick={endSession} title="End the item's worker and delete its working folders">
+              End session
+            </button>
+          )}
+        </>
+      )}
+      {shown.kind === "task" && (
+        <button
+          className="link watch-toggle"
+          aria-pressed={watching}
+          onClick={() => setWatching((w) => !w)}
+          title={watching ? "Type into the session, to answer a dialog" : "Watch the session read-only: no typing, no resizing it"}
+        >
+          {watching ? "Type" : "Watch"}
+        </button>
+      )}
+      <button className="link hide-chat" onClick={toggleChat} title="Hide the Claude panel" aria-label="Hide the Claude panel">
+        «
+      </button>
+    </div>
+  );
+
+  /** The item's worker in the panel: a chat about the item, with the highlight that goes with your next message. */
+  const workerPane = item && (
     <>
-      <div className="session-head">
-        {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
-        {chat.state === "live" && (
-          <button
-            className="link watch-toggle"
-            aria-pressed={watching}
-            onClick={() => setWatching((w) => !w)}
-            title={watching ? "Type into the session, to answer a dialog" : "Watch the session read-only: no typing, no resizing it"}
-          >
-            {watching ? "Type" : "Watch"}
-          </button>
-        )}
-        {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
-          <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
-            End session
-          </button>
-        )}
-      </div>
       {selection && (
         <div className="chip" title={selection.text}>
           <span>
             Highlight
             {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
-            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's session
+            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's worker
           </span>
           <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
             ×
@@ -618,7 +647,8 @@ export default function App() {
                       view={views[item.slug]}
                       onView={(v) => setViews((all) => ({ ...all, [item.slug]: v }))}
                       states={agentStates}
-                      session={itemSession}
+                      shown={shown}
+                      onShow={showInPanel}
                       onSelect={onSelect}
                       onChanged={loadItem}
                     />
@@ -667,8 +697,21 @@ export default function App() {
           )}
           {chatOpen && (
             <section className="chat">
-              {chatHead("Claude")}
-              <OrchestratorChat />
+              {panelHead}
+              <div className="chat-pane" hidden={shown.kind !== "orchestrator"}>
+                <OrchestratorChat />
+              </div>
+              {shown.kind === "worker" && workerPane}
+              {shown.kind === "task" && (
+                <div className="chat-pane">
+                  <Term
+                    key={`${shown.agent}-${watching}`}
+                    spec={{ kind: "agent", agent: shown.agent }}
+                    watch={watching}
+                    onExit={() => setPanel({ kind: "worker", slug: shown.slug })}
+                  />
+                </div>
+              )}
             </section>
           )}
         </main>

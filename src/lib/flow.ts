@@ -2,7 +2,7 @@
 import { threadOpen, type AgentState, type Flow, type Item } from "./api";
 
 /** What the item tab shows: the item doc, the source's copy of the item, the doc's history, or the
- * item's session. */
+ * item's sessions (its worker and the sessions under it; the Claude panel shows the one picked). */
 export type View = "doc" | "item" | "history" | "session";
 export const VIEWS: View[] = ["doc", "item", "history", "session"];
 
@@ -35,9 +35,9 @@ export function shownView(flow: Flow | null, view: View | undefined): View {
   return view && VIEWS.includes(view) ? view : flow?.doc ? "doc" : "item";
 }
 
-/** The state of the item's session, if Herdr knows it. */
+/** The state of the item's worker, if Herdr knows it. */
 export function stateFor(states: AgentState[], item: Item): AgentState["status"] | null {
-  return states.find((x) => x.slug === item.slug)?.status ?? null;
+  return states.find((x) => x.slug === item.slug && !x.task)?.status ?? null;
 }
 
 /** What the header says about the item's session. */
@@ -46,7 +46,7 @@ export function statusText(status: AgentState["status"] | null): string {
     case "working":
       return "Claude is working";
     case "blocked":
-      return "Claude is waiting on you in Session";
+      return "Claude is waiting on you";
     case "idle":
     case "done":
       return "Claude is idle";

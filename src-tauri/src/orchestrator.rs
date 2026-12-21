@@ -1,4 +1,5 @@
-//! The orchestrator: the app's one Claude session, and the user's only chat. It sees every docket
+//! The orchestrator: the app-wide Claude session, the chat the Claude panel shows unless an item's
+//! worker is picked (the user chats with that about the item). It sees every docket
 //! and the app's settings, and drives the app through Docket's MCP tools. It does no item work
 //! itself: an item's work belongs to the item's session, and plugin writing to the Settings session
 //! (`settings_session.rs`); it passes messages to them with MCP tools.
@@ -48,7 +49,7 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
     let dockets = store.dockets_dir();
     let prompt = format!(
         "# Docket orchestrator\n\n\
-         You run inside Docket, a work queue app, and are the user's one chat in it. You see every docket and the \
+         You run inside Docket, a work queue app, and are the user's chat about the app and every docket. You see every docket and the \
          app's settings, and you drive the app for the user. You don't do an item's work yourself.\n\n\
          ## What the user is looking at\n\n\
          Call `get_focus` when the user says \"this\", \"here\" or \"this one\": it returns the docket shown and the \
@@ -88,8 +89,9 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          for `ready` or `error`.\n\
          - App settings: `get_app_settings`, `set_app_settings` (the programs Docket runs and extra PATH folders).\n\n\
          ## Work you hand on\n\n\
-         - An item's work (research, plans, code, its item doc) belongs to the item's own Claude session. The user \
-         starts it from the item in Docket. Pass a message to it with `message_item` only when the user asks you to.\n\
+         - An item's work (research, plans, code, its item doc) belongs to the item's worker, its own Claude \
+         session. The user starts it from the item in Docket, and selecting the item opens a chat with it in the \
+         Claude panel. Pass a message to it with `message_item` only when the user asks you to.\n\
          - Writing or changing a plugin belongs to the Settings session: pass the request with \
          `ask_settings_session`, then tell the user they can follow it on Docket's Settings page. Docket only runs \
          a plugin after the user reviews and enables it there.\n\n\

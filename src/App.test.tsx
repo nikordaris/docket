@@ -49,7 +49,7 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./ItemTab", () => ({
-  ItemTab: ({ onView, view, session }: { onView: (v: string) => void; view?: string; session: React.ReactNode }) => (
+  ItemTab: ({ onView, onShow }: { onView: (v: string) => void; onShow: (t: unknown) => void }) => (
     <div>
       item tab
       {["doc", "item", "history", "session"].map((v) => (
@@ -57,7 +57,7 @@ vi.mock("./ItemTab", () => ({
           view {v}
         </button>
       ))}
-      {view === "session" && session}
+      <button onClick={() => onShow({ kind: "task", slug: "a", agent: "dk-a-plan", task: "plan" })}>show plan</button>
     </div>
   ),
 }));
@@ -438,18 +438,24 @@ describe("the orchestrator", () => {
   };
   const chatPanel = () => document.querySelector("section.chat") as HTMLElement | null;
 
-  it("is the one chat everywhere: dockets, items and Settings, started once", async () => {
+  const orchestratorPane = () => screen.getByText("term:agent").closest(".chat-pane") as HTMLElement;
+  const crumb = (name: string) => screen.getByRole("button", { name });
+
+  it("stays mounted while an item's worker is shown, and is started once", async () => {
     item.docket = { name: "web", cwd: "/w", dirs: [] };
     render(<App />);
     await screen.findByText("docket page web");
     await screen.findByText("term:agent");
+    expect(crumb("Docket chat").getAttribute("aria-current")).toBe("page");
     await openItem();
-    expect(chatPanel()?.textContent).toContain("term:agent");
+    expect(orchestratorPane().hidden).toBe(true);
+    fireEvent.click(crumb("Docket chat"));
+    expect(orchestratorPane().hidden).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "⚙ Settings" }));
-    expect(chatPanel()?.textContent).toContain("term:agent");
+    expect(orchestratorPane().hidden).toBe(false);
     fireEvent.click(screen.getByText("Open docket web"));
     await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
-    expect(chatPanel()?.textContent).toContain("term:agent");
+    expect(orchestratorPane().hidden).toBe(false);
     expect(opened.orchestrator).toBe(1);
     expect(termMounts.filter((t) => t === "term:agent:dk-orchestrator")).toHaveLength(1);
   });
@@ -477,29 +483,48 @@ describe("the orchestrator", () => {
   });
 });
 
-describe("the item's session", () => {
-  const openSession = async () => {
+describe("the item's worker in the panel", () => {
+  const openItem = async () => {
     fireEvent.click(await screen.findByText("Item A"));
-    fireEvent.click(await screen.findByText("view session"));
+    await screen.findByText("item tab");
   };
+  const crumb = (name: string) => screen.getByRole("button", { name });
 
-  it("shows in the item tab's Session view, read-only until you choose to type", async () => {
+  it("shows when the item is selected, as a chat, with the breadcrumb back to Docket", async () => {
     flow = { started: true, doc: "# P", seen: null, authors: [], threads: [] };
     alive = true;
     render(<App />);
-    await openSession();
-    expect(await screen.findByText("term:chat (watching)")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Type" }));
+    await openItem();
     expect(await screen.findByText("term:chat")).toBeTruthy();
-    expect(screen.queryByText("term:chat (watching)")).toBeNull();
+    expect(crumb("Item A").getAttribute("aria-current")).toBe("page");
+    fireEvent.click(crumb("Docket chat"));
+    expect(screen.queryByText("term:chat")).toBeNull();
+    expect(crumb("Docket chat").getAttribute("aria-current")).toBe("page");
+    fireEvent.click(crumb("Item A"));
+    expect(await screen.findByText("term:chat")).toBeTruthy();
   });
 
-  it("offers to open the item's session when it isn't running", async () => {
+  it("offers to open the worker when it isn't running", async () => {
     flow = { started: false, doc: null, seen: null, authors: [], threads: [] };
     alive = false;
     render(<App />);
-    await openSession();
+    await openItem();
     expect(await screen.findByRole("button", { name: "Open session" })).toBeTruthy();
     expect(screen.getByText(/isn't|no docket/)).toBeTruthy();
+  });
+
+  it("shows a session picked under the worker read-only, until you choose to type", async () => {
+    render(<App />);
+    await openItem();
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+    expect(document.querySelector("section.chat")).toBeNull();
+    fireEvent.click(screen.getByText("show plan"));
+    expect(await screen.findByText("term:agent (watching)")).toBeTruthy();
+    expect(crumb("plan").getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: "Type" }));
+    expect(await screen.findAllByText("term:agent")).toHaveLength(2);
+    expect(termMounts).toContain("term:agent:dk-a-plan");
+    fireEvent.click(crumb("Item A"));
+    expect(screen.queryByRole("button", { name: "plan" })).toBeNull();
   });
 });

@@ -1,0 +1,58 @@
+/** The item's running Claude sessions as a tree, for the item tab's Session view: its worker at the
+ * root and the sessions the worker runs under it. Picking one shows it in the Claude panel; the one
+ * the panel shows is marked. The tree comes from `sessionTree` (`lib/panel.ts`). */
+import type { AgentState, Item } from "./lib/api";
+import { sameTarget, sessionTree, type PanelTarget, type SessionNode } from "./lib/panel";
+
+const STATUS: Record<AgentState["status"], string> = {
+  working: "working",
+  blocked: "waiting on you",
+  idle: "idle",
+  done: "idle",
+  unknown: "not running",
+};
+
+export function SessionTree({
+  item,
+  states,
+  shown,
+  onShow,
+}: {
+  item: Item;
+  states: AgentState[];
+  /** What the Claude panel shows now. */
+  shown: PanelTarget;
+  onShow: (t: PanelTarget) => void;
+}) {
+  const tree = sessionTree(states, item);
+  if (!tree)
+    return (
+      <div className="session-tree empty">
+        <p className="muted">No Claude session is running for this item.</p>
+        <button onClick={() => onShow({ kind: "worker", slug: item.slug })}>Open the worker in the Claude panel</button>
+      </div>
+    );
+  const node = (n: SessionNode) => {
+    const on = sameTarget(n.target, shown);
+    return (
+      <li key={n.agent || n.label}>
+        <button
+          className={`session-node ${on ? "on" : ""}`}
+          aria-current={on ? "true" : undefined}
+          onClick={() => onShow(n.target)}
+          title={on ? "Shown in the Claude panel" : "Show in the Claude panel"}
+        >
+          <span className={`dot ${n.status === "working" ? "busy pulse" : n.status === "blocked" ? "err" : n.status === "unknown" ? "" : "ok"}`} />
+          <span className="session-label">{n.label}</span>
+          <span className="session-status muted">{STATUS[n.status]}</span>
+        </button>
+        {n.children.length > 0 && <ul>{n.children.map(node)}</ul>}
+      </li>
+    );
+  };
+  return (
+    <nav className="session-tree" aria-label="The item's sessions">
+      <ul>{node(tree)}</ul>
+    </nav>
+  );
+}

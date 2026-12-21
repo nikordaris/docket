@@ -7,7 +7,7 @@
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
-//! - [`orchestrator`], [`settings_session`]: the app's one chat, and the plugin-writing session.
+//! - [`orchestrator`], [`settings_session`]: the app-wide chat, and the plugin-writing session.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`app`]: Tauri commands and background work.

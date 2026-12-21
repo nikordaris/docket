@@ -79,7 +79,7 @@ pub fn socket_path(store: &Store) -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Caller {
-    /// The app's one session: every docket and the app.
+    /// The app-wide session: every docket and the app.
     Orchestrator,
     /// An item's session: that item only.
     Item(String),
@@ -482,7 +482,7 @@ pub fn message_item(herdr: &dyn crate::session::Herdr, slug: &str, text: &str) -
     if !herdr.agent_alive(&agent) {
         return Err(format!("item `{slug}` has no running session; the user starts it from the item in Docket"));
     }
-    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the item's session is waiting on a dialog; ask the user to answer it in the item's Session view"))
+    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the item's worker is waiting on a dialog; ask the user to answer it: selecting the item shows its worker in the Claude panel"))
 }
 
 /// Type `text` into the Settings session, starting it if it isn't running.

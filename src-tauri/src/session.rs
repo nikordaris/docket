@@ -102,6 +102,12 @@ pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
         .to_vec()
 }
 
+/// The sessions an item can have under its worker, with their worker task. Today only the two
+/// from before one session per item; the worker's agents join them (see `docs/design.md`).
+pub fn task_agents(slug: &str) -> Vec<(String, String)> {
+    old_sessions(slug).iter().zip(["plan", "build"]).map(|((a, _), t)| (a.clone(), t.to_string())).collect()
+}
+
 /// Every agent name an item can have: its session, and the two from before.
 pub fn item_agents(slug: &str) -> Vec<String> {
     std::iter::once(agent_name(slug)).chain(old_sessions(slug).map(|(a, _)| a)).collect()

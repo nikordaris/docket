@@ -66,7 +66,7 @@ function startSession(s: State, slug: string) {
   const i = item(s, slug);
   i.session ??= `dk-${slug.slice(-12)}`;
   if (i.status === "triage" || i.status === "todo") i.status = "in_progress";
-  if (!s.agents.some((a) => a.slug === slug)) s.agents.push({ slug, status: "working" });
+  if (!s.agents.some((a) => a.slug === slug && !a.task)) s.agents.push({ agent: `dk-${slug}`, slug, status: "working" });
   void emit("agent-status", structuredClone(s.agents) as AgentState[]);
   changed("items-changed");
   return { agent: `dk-${slug.slice(-12)}`, cwd: i.docket?.cwd ?? itemDir(slug) };
