@@ -16,8 +16,10 @@
 //!   `~/.aws` are always blocked.
 //! - **Reads:** only the item's folders: its data folder and its workspace plugins' directories
 //!   (e.g. the repo's worktree), for Claude's tools and shell commands alike
-//!   (`blockReadsOutsideWorkingDirectories`; a read elsewhere is refused, not asked). Shell commands
-//!   also read [`TOOL_CONFIGS`], the package caches and the clone's shared `.git`. An agent that
+//!   (`blockReadsOutsideWorkingDirectories`). Claude's Read refuses a path elsewhere; a shell
+//!   command that names one asks, and the sandbox blocks it if allowed. Shell commands also read
+//!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, and git's config), the
+//!   package caches and the clone's shared `.git`. An agent that
 //!   needs more, such as a toolchain in the home folder, lists it in its settings'
 //!   `sandbox.filesystem.allowRead`.
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
@@ -81,7 +83,12 @@ pub fn package_caches(home: &Path) -> Vec<PathBuf> {
 /// What tools read in the home folder outside the item's folders: `gh`'s login and git's config.
 /// With reads kept to the working directories, a shell command can read only these, the package
 /// caches and the clone's shared `.git` besides (see [`sandbox_json`]).
-pub const TOOL_CONFIGS: &[&str] = &[".config/gh", ".gitconfig", ".config/git"];
+///
+/// `gh` keeps its token in the macOS login keychain, which it opens as a file, so without
+/// `login.keychain-db` it reports its token invalid. Only that file, not the folder: other
+/// keychains stay closed, and the keychain's own access rules still decide which items a
+/// program may read.
+pub const TOOL_CONFIGS: &[&str] = &[".config/gh", ".gitconfig", ".config/git", "Library/Keychains/login.keychain-db"];
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
@@ -293,7 +300,7 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
         "hooks": hooks,
         "permissions": {
             "defaultMode": "default",
-            // Reads outside the item's folders are refused, not asked: see the module doc.
+            // Reads stay in the item's folders: see the module doc.
             "blockReadsOutsideWorkingDirectories": true,
             "allow": allow,
             "ask": ask,
@@ -481,6 +488,8 @@ mod tests {
             assert!(!strs(&v["permissions"]["allow"]).iter().any(|r| r.starts_with("Read(")), "no read allowed beyond them");
             let read = strs(&v["sandbox"]["filesystem"]["allowRead"]);
             assert!(read.iter().any(|p| p.ends_with("/.config/gh")), "gh's login: {read:?}");
+            assert!(read.iter().any(|p| p.ends_with("/Library/Keychains/login.keychain-db")), "gh's token: {read:?}");
+            assert!(!read.iter().any(|p| p.ends_with("/Library/Keychains")), "not every keychain");
             assert!(!read.iter().any(|p| p.ends_with("/.ssh") || p.ends_with("/.aws")));
         }
     }
