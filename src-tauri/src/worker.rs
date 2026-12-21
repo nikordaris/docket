@@ -18,6 +18,14 @@
 //! (`src-tauri/defaults/worker.md`) into each docket and leaves an existing file alone. Item
 //! sessions can't edit it (`hooks.rs`).
 //!
+//! # Asking the user
+//!
+//! The worker starts an agent with the MCP tool `start_agent`, which refuses an agent [`may_start`]
+//! doesn't allow. For `approve`, the user says yes in the worker's chat: the item session's
+//! settings run `docket hook may-start` ([`hook_main`]) before each `start_agent` call, and it
+//! answers Claude's PreToolUse hook with `allow`, `ask` or `deny` ([`decision`]). A hook's `ask`
+//! prompts even where a rule would allow the tool, and the session can't change its settings.
+//!
 //! # Decisions
 //!
 //! - The policy is per agent, not one switch for the docket or the flow: how much a human is in
@@ -86,6 +94,42 @@ pub fn may_start(store: &Store, docket: Option<&str>, agent: &str) -> Result<Sta
     load(store, docket).map(|w| w.start(agent))
 }
 
+/// Claude's PreToolUse answer for item `slug`'s worker starting `agent`: `allow` (auto), `ask`
+/// (approve), or `deny` (not listed, or a broken `worker.md`), with the reason.
+pub fn decision(store: &Store, slug: &str, agent: &str) -> serde_json::Value {
+    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
+    let (d, why) = match may_start(store, docket.as_deref(), agent) {
+        Ok(Start::Auto) => ("allow", format!("worker.md starts `{agent}` on its own")),
+        Ok(Start::Approve) => ("ask", format!("worker.md says `{agent}` starts only once you approve")),
+        Ok(Start::NotAllowed) => ("deny", format!("worker.md doesn't list `{agent}`, so the worker can't start it")),
+        Err(e) => ("deny", format!("worker.md can't be read, so no agent starts: {e}")),
+    };
+    serde_json::json!({
+        "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": why }
+    })
+}
+
+/// `docket hook may-start --root <Docket folder> --item <slug>`: reads Claude's PreToolUse event on
+/// stdin and prints [`decision`] for its `agent`. Anything it can't read is a `deny`.
+pub fn hook_main(args: &[String]) -> i32 {
+    let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let (Some("may-start"), Some(root), Some(slug)) = (args.first().map(String::as_str), arg("--root"), arg("--item")) else {
+        eprintln!("usage: docket hook may-start --root <dir> --item <slug>");
+        return 2;
+    };
+    let mut input = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+    let event: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+    let agent = event["tool_input"]["agent"].as_str().unwrap_or_default();
+    let out = if crate::app::check_slug(&slug).is_err() || agent.is_empty() {
+        serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no agent named" } })
+    } else {
+        decision(&Store::new(&root), &slug, agent)
+    };
+    println!("{out}");
+    0
+}
+
 /// Write the default `worker.md` into `docket`, unless it has one.
 pub fn ensure_default(store: &Store, docket: &str) -> io::Result<()> {
     let p = path(store, docket);
@@ -126,5 +170,22 @@ mod tests {
         assert!(may_start(&store, Some("web"), "build").is_err(), "a typo is an error, not a yes");
         std::fs::write(path(&store, "web"), "---\nagent: { build: auto }\n---\n").unwrap();
         assert!(may_start(&store, Some("web"), "build").unwrap_err().contains("agent"));
+    }
+
+    #[test]
+    fn the_hook_asks_the_user_only_for_approve_agents() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-aaaaaaaaaaaa";
+        let mut item = crate::docket::tests::sample_item(slug);
+        item.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd: t.path().into(), dirs: vec![] });
+        store.write_item(&item).unwrap();
+        std::fs::create_dir_all(store.docket_dir("web")).unwrap();
+        std::fs::write(path(&store, "web"), "---\nagents:\n  plan: auto\n  deploy: approve\n---\n").unwrap();
+        let d = |a: &str| decision(&store, slug, a)["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().to_string();
+        assert_eq!((d("plan"), d("deploy"), d("build")), ("allow".into(), "ask".into(), "deny".into()));
+        std::fs::write(path(&store, "web"), "---\nagents: [\n---\n").unwrap();
+        assert_eq!(d("plan"), "deny", "a broken worker.md starts nothing");
     }
 }

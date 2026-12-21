@@ -77,7 +77,7 @@ Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
 - The item doc and its history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs).
-- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
+- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs). Worker tasks: [`tasks.rs`](src-tauri/src/tasks.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 

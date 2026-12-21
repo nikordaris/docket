@@ -24,10 +24,12 @@
 //!
 //! # Hooks
 //!
-//! Docket's hooks run in every item session, after any the agent's settings add: `SessionStart`
-//! (the item's context), `UserPromptSubmit` (the saved highlight, comments), and a `PreToolUse` on
+//! Docket's hooks run after any the agent's settings add. Every session gets a `PreToolUse` on
 //! `Bash` (`gh_api_hook.py`) that asks before any `gh api` call that writes, so an agent may allow
-//! `Bash(gh api:*)` for reading. A hook's `ask` beats an allow rule.
+//! `Bash(gh api:*)` for reading. A hook's `ask` beats an allow rule. The item's own session also
+//! gets `SessionStart` (the item's context), `UserPromptSubmit` (the saved highlight, comments),
+//! and a `PreToolUse` on `start_agent` (`docket hook may-start`, see `worker.rs`). A worker task's
+//! session gets none of those: comments are the item session's to deliver.
 //!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
 //! their network list, so a hijacked session could send data out through GitHub.
@@ -197,6 +199,14 @@ pub struct SessionSettings<'a> {
     pub dirs: &'a [PathBuf],
     /// Files the session may read but not edit or write.
     pub locked: &'a [PathBuf],
+    /// The worker task this session runs, if it's an agent the worker started rather than the
+    /// item's own session. A task session gets none of the item session's hooks (its context,
+    /// the highlight, comments), only the `gh api` check.
+    pub task: Option<&'a str>,
+    /// The item, for the item session's `start_agent` check (`worker::hook_main`).
+    pub slug: &'a str,
+    /// The Docket folder.
+    pub root: &'a Path,
 }
 
 /// Claude settings for an item session: its agent's settings with Docket's baseline merged over
@@ -235,16 +245,22 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
         d.push(json!(doc));
         d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
     }
-    let base = json!({
-        "hooks": {
+    // A `gh api` call that writes asks, even when the agent allows `gh api`.
+    let gh_api = json!({ "matcher": "Bash", "hooks": [cmd("gh_api_hook.py")] });
+    let hooks = match s.task {
+        Some(_) => json!({ "PreToolUse": [gh_api] }),
+        None => json!({
             "SessionStart": hook("session_start.py"),
             // The saved highlight, and comments submitted in Docket (see `delivery`).
             "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
-            // A `gh api` call that writes asks, even when the agent allows `gh api`.
-            "PreToolUse": json!([{ "matcher": "Bash", "hooks": [cmd("gh_api_hook.py")] }]),
+            // Starting an agent asks the user when the docket's `worker.md` says `approve`.
+            "PreToolUse": [gh_api, { "matcher": format!("mcp__{}__start_agent", crate::mcp::SERVER), "hooks": [may_start(s.root, s.slug)] }],
             "PostToolUse": hook("comments_hook.py"),
             "Stop": hook("comments_hook.py"),
-        },
+        }),
+    };
+    let base = json!({
+        "hooks": hooks,
         "permissions": {
             "defaultMode": "acceptEdits",
             "allow": crate::mcp::allow_rules(),
@@ -265,6 +281,13 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     v
 }
 
+/// The item session's hook on `start_agent`: `docket hook may-start` (see `worker::hook_main`).
+fn may_start(root: &Path, slug: &str) -> Value {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "docket".into());
+    let command = format!("{} hook may-start --root {} --item {}", sh_quote(&exe), sh_quote(&root.display().to_string()), sh_quote(slug));
+    json!({ "type": "command", "command": command })
+}
+
 /// `items/<slug>/settings.json`.
 pub fn settings_path(store: &Store, slug: &str) -> PathBuf {
     store.item_dir(slug).join("settings.json")
@@ -272,27 +295,42 @@ pub fn settings_path(store: &Store, slug: &str) -> PathBuf {
 
 /// Write the settings for the item's session, running `agent`, and return their path.
 pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Agent, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
+    write_settings_for(store, tools, slug, None, agent, data, dirs)
+}
+
+/// Write the settings for a session of the item: its own (`task` is `None`) or a worker task's,
+/// in `items/<slug>/tasks/<id>/settings.json`. Returns their path.
+pub fn write_settings_for(store: &Store, tools: &Tools, slug: &str, task: Option<&str>, agent: &Agent, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
-    let path = settings_path(store, slug);
+    let path = match task {
+        Some(id) => item.join(crate::tasks::DIR).join(id).join("settings.json"),
+        None => settings_path(store, slug),
+    };
     let locked = vec![
         item.join("item.json"),
         store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
         // Its own Claude config, and any left from the two sessions items had before.
         item.join("settings*.json"),
         item.join("mcp*.json"),
-        // The item's flow: Docket alone writes these (see `flow`).
+        // The item's flow and worker tasks: Docket alone writes these (see `flow`, `tasks`).
         item.join(crate::flow::FLOW_FILE),
         item.join(crate::flow::COMMENTS_FILE),
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
         item.join(crate::itemdoc::HISTORY).join("**"),
+        item.join(crate::tasks::FILE),
+        item.join(crate::tasks::DIR).join("**"),
         // What sessions may do: no session widens its own agent or the worker's rules.
         store.dockets_dir().join("*").join(crate::agent::AGENTS).join("**"),
         store.dockets_dir().join("*").join(crate::worker::FILE),
     ];
-    let v = settings_json(tools, &SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked });
+    let s = SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked, task, slug, root: &store.root };
+    let v = settings_json(tools, &s);
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
     write_atomic(&path, &serde_json::to_vec_pretty(&v).unwrap())?;
     Ok(path)
 }
@@ -394,7 +432,7 @@ mod tests {
     fn settings_with(agent: &Agent) -> serde_json::Value {
         let dirs = vec![PathBuf::from("/w/code/wt")];
         let locked = vec![PathBuf::from("/i/item.json")];
-        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked };
+        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked, task: None, slug: "s-abc", root: Path::new("/r") };
         settings_json(&Tools::current(), &s)
     }
 
@@ -443,7 +481,9 @@ mod tests {
         let sb_deny = strs(&v["sandbox"]["filesystem"]["denyWrite"]);
         assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
         let pre = &v["hooks"]["PreToolUse"];
-        assert_eq!((pre.as_array().unwrap().len(), pre[0]["matcher"].as_str()), (1, Some("Bash")), "only the gh api check");
+        assert_eq!((pre[0]["matcher"].as_str(), pre[1]["matcher"].as_str()), (Some("Bash"), Some("mcp__docket__start_agent")), "{pre}");
+        let may_start = pre[1]["hooks"][0]["command"].as_str().unwrap();
+        assert!(may_start.ends_with(" hook may-start --root '/r' --item 's-abc'"), "{may_start}");
     }
 
     #[test]
@@ -534,7 +574,7 @@ mod tests {
             "sandbox": { "network": { "allowedDomains": ["example.com"] } },
         })));
         assert_eq!(v["env"]["RUST_LOG"], "debug");
-        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2, "its hook and Docket's");
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3, "its hook and Docket's two");
         assert_eq!(v["sandbox"]["network"]["allowedDomains"], json!(["example.com"]));
     }
 
