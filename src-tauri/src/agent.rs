@@ -32,6 +32,8 @@
 //! `sandbox.credentials.envVars`, `hooks`, `env`. With no file, the agent gets no network and
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
 //! `api.github.com` reachable: Docket's hook still asks before any `gh api` call that writes.
+//! `gh` (like other Go tools) also needs `"sandbox": {"enableWeakerNetworkIsolation": true}`, or
+//! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`).
 //!
 //! # Workspace access
 //!
@@ -533,6 +535,11 @@ mod tests {
         let net = &build.settings["sandbox"]["network"]["allowedDomains"];
         assert_eq!(net, &plan.settings["sandbox"]["network"]["allowedDomains"]);
         assert!(net.as_array().unwrap().contains(&json!("api.github.com")));
+        // gh, a Go program, verifies TLS through macOS's trust service, which the sandbox blocks
+        // without this: every gh call fails with `x509: OSStatus -26276`.
+        for a in [&plan, &build] {
+            assert_eq!(a.settings["sandbox"]["enableWeakerNetworkIsolation"], true, "{}", a.name);
+        }
         assert!(plan.instructions().contains("Change no code."));
         assert!(build.instructions().starts_with("You work on this item with the user."));
     }

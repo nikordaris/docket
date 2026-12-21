@@ -32,6 +32,7 @@
         "proxy.golang.org",
         "sum.golang.org"
       ]
-    }
+    },
+    "enableWeakerNetworkIsolation": true
   }
 }
