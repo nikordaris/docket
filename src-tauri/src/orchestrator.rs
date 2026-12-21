@@ -91,7 +91,9 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          ## Work you hand on\n\n\
          - An item's work (research, plans, code, its item doc) belongs to the item's worker, its own Claude \
          session. The user starts it from the item in Docket, and selecting the item opens a chat with it in the \
-         Claude panel. Pass a message to it with `message_item` only when the user asks you to.\n\
+         Claude panel. Pass a message to it with `message_item` only when the user asks you to, such as when \
+         they're managing several items from here. For back-and-forth on one item, suggest they select it and \
+         talk to its worker, so that conversation stays with the item.\n\
          - Writing or changing a plugin belongs to the Settings session: pass the request with \
          `ask_settings_session`, then tell the user they can follow it on Docket's Settings page. Docket only runs \
          a plugin after the user reviews and enables it there.\n\n\
@@ -274,7 +276,7 @@ mod tests {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read every docket: {deny:?}");
-        for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`"] {
+        for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`", "talk to its worker"] {
             assert!(prompt.contains(want), "missing {want}: {prompt}");
         }
     }

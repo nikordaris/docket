@@ -52,7 +52,8 @@ Submitting an item's brief to its worker produces a worker plan, shown as a grap
 * Each worker task is shown on the item with its status.
 * Each item lists its running sessions as a tree: the worker at the root, the agent sessions it runs under it, each with its status.
 * All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's worker › an agent session. Selecting an item switches the panel to its worker; the breadcrumb goes back to the orchestrator, and picking a session in the item's tree shows it there.
-* The human chats with the orchestrator about the app and every docket, and with an item's worker about that item. The orchestrator can also route a message to the item's worker, or to one of its agents when the human asks.
+* The human types to two sessions: the orchestrator, about the app and across dockets, and an item's worker, about that item. Working on an item happens in its worker's chat, which the app leads to when an item is selected. That keeps each session's history about its own scope: the orchestrator's isn't filled with one item's back-and-forth.
+* The orchestrator can still pass a message to an item's worker when the human asks, so one chat can manage many items at once. The worker passes messages to its agents the same way. The human stays in the worker's chat and opens an agent's session only when they choose to.
 * An agent session shown in the panel is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over. The human types into it only to answer a dialog.
 
 ## Agents, PRs and review
