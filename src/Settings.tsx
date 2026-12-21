@@ -12,8 +12,12 @@ export type SettingsSession =
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-/** Global settings page: the tools Docket runs, and the source and workspace plugins. */
-export function SettingsPage() {
+/** The Settings session as App keeps it (see `useSettingsSession`). */
+export type AgentSession = ReturnType<typeof useAgentSession>;
+
+/** Global settings page: the plugin-writing session, the tools Docket runs, and the source and
+ * workspace plugins. */
+export function SettingsPage({ session }: { session?: AgentSession }) {
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +36,7 @@ export function SettingsPage() {
     <div className="page">
       <h2>Settings</h2>
       {error && <p className="error">{error}</p>}
+      {session && <PluginSession s={session} />}
       <h3>Tools</h3>
       <ToolsSection />
       <h3>Source plugins</h3>
@@ -56,12 +61,40 @@ export function SettingsPage() {
   );
 }
 
-/** The plugin-writing Claude session. It starts when Settings is shown; after it ends, a new one
- * starts the next time Settings is shown. Lives in App so it survives leaving Settings. */
+/** The plugin-writing Claude session, shown read-only on the Settings page. Ask the orchestrator for
+ * a plugin and it passes the request here; type into it only to answer a dialog. */
+function PluginSession({ s }: { s: AgentSession }) {
+  const [watching, setWatching] = useState(true);
+  return (
+    <section className="plugin-session">
+      <div className="plugin-session-head">
+        <h3>Plugin writing</h3>
+        <span className="muted">Ask Claude in the panel for a plugin; this session writes it.</span>
+        {s.session.state === "live" && (
+          <button
+            className="link watch-toggle"
+            aria-pressed={watching}
+            onClick={() => setWatching((w) => !w)}
+            title={watching ? "Type into the session, to answer a dialog" : "Watch the session read-only"}
+          >
+            {watching ? "Type" : "Watch"}
+          </button>
+        )}
+      </div>
+      <div className="session-box">
+        <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} watch={watching} />
+      </div>
+    </section>
+  );
+}
+
+/** The plugin-writing Claude session. It starts when Settings is shown (or when the orchestrator
+ * asks); after it ends, a new one starts the next time Settings is shown. Lives in App so it
+ * survives leaving Settings. */
 export const useSettingsSession = (active: boolean) => useAgentSession(active, api.openSettingsSession);
 
-/** A Docket-owned Claude session (Settings, Docket home) that starts when its context is shown and,
- * after it ends, starts again the next time it's shown. */
+/** A Docket-owned Claude session (the orchestrator, Settings) that starts when it's shown and,
+ * after it ends, starts again the next time it's shown or on Start again. */
 export function useAgentSession(active: boolean, start: () => Promise<string>) {
   const [session, setSession] = useState<SettingsSession>({ state: "idle" });
   const opening = useRef(false);
@@ -87,24 +120,30 @@ export function useAgentSession(active: boolean, start: () => Promise<string>) {
   return { session, open, ended };
 }
 
-/** A Docket-owned session's body in the Claude panel. */
-export function SettingsChat({
+/** A Docket-owned session's terminal, or what it's doing instead. */
+export function AgentChat({
   session,
   onRetry,
   onExit,
-  where = "Settings",
+  watch = false,
 }: {
   session: SettingsSession;
   onRetry: () => void;
   onExit: () => void;
-  /** Where the user goes to get a new session after this one ends. */
-  where?: string;
+  /** Read-only: no typing, no resizing it. */
+  watch?: boolean;
 }) {
-  if (session.state === "live") return <Term spec={{ kind: "agent", agent: session.agent }} onExit={onExit} />;
+  if (session.state === "live")
+    return <Term key={watch ? "watch" : "type"} spec={{ kind: "agent", agent: session.agent }} watch={watch} onExit={onExit} />;
   return (
     <div className="chat-empty">
       {(session.state === "opening" || session.state === "idle") && <p>Starting Claude…</p>}
-      {session.state === "ended" && <p>The session ended. A new one starts the next time you open {where}.</p>}
+      {session.state === "ended" && (
+        <>
+          <p>The session ended.</p>
+          <button onClick={onRetry}>Start again</button>
+        </>
+      )}
       {session.state === "error" && (
         <>
           <p className="error">{session.msg}</p>

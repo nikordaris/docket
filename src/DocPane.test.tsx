@@ -128,11 +128,11 @@ describe("DocPane threads", () => {
   it("says what happens after Submit: sending, then waiting for Claude's reply", () => {
     const sent = (state: "submitted" | "delivered") => thread({ messages: [{ id: "m1", author: "you", body: "Why three?", at: 0, state }] });
     pane({ threads: [sent("submitted")] });
-    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the item's session…");
+    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the item's worker…");
     expect(screen.getByText("sending…")).toBeTruthy();
     cleanup();
     pane({ threads: [sent("delivered")] });
-    expect(screen.getByRole("status").textContent).toContain("The item's session has your comment; waiting for its reply.");
+    expect(screen.getByRole("status").textContent).toContain("The item's worker has your comment; waiting for its reply.");
     expect(screen.getByText("delivered · waiting for Claude")).toBeTruthy();
     cleanup();
     // Once Claude replies, nothing is pending.

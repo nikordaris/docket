@@ -1,0 +1,79 @@
+/** What the Claude panel shows, and the breadcrumb in its header. Pure.
+ *
+ * The panel is where every Claude chat happens. It shows the orchestrator (the app-wide chat), or the
+ * selected item's worker (the chat about that item), or an agent session under the worker, shown
+ * read-only: the user stays in the worker's chat, opens an agent only when they choose to, and types
+ * into one only to answer a dialog. Selecting an item switches the
+ * panel to its worker; the breadcrumb goes back to the orchestrator, and the item tab's Session
+ * view lists the item's sessions to pick from. */
+import type { AgentState, Item } from "./api";
+
+export type PanelTarget =
+  | { kind: "orchestrator" }
+  | { kind: "worker"; slug: string }
+  | { kind: "task"; slug: string; agent: string; task: string };
+
+export const ORCHESTRATOR: PanelTarget = { kind: "orchestrator" };
+
+/** `target`, or the orchestrator when it belongs to an item that isn't the one open. */
+export function shownTarget(target: PanelTarget, item: Item | null): PanelTarget {
+  return target.kind === "orchestrator" || target.slug === item?.slug ? target : ORCHESTRATOR;
+}
+
+export interface Crumb {
+  label: string;
+  /** What assistive tech reads, when the label alone is ambiguous ("Docket" is also the queue). */
+  aria?: string;
+  title: string;
+  target: PanelTarget;
+  current: boolean;
+}
+
+/** Docket › the open item's worker › the task shown, as far as applies. */
+export function crumbs(target: PanelTarget, item: Item | null): Crumb[] {
+  const t = shownTarget(target, item);
+  const out: Crumb[] = [{ label: "Docket", aria: "Docket chat", title: "The orchestrator: Docket's chat about every docket and the app", target: ORCHESTRATOR, current: t.kind === "orchestrator" }];
+  if (!item) return out;
+  out.push({ label: item.title, title: `${item.title}: the item's worker`, target: { kind: "worker", slug: item.slug }, current: t.kind === "worker" });
+  if (t.kind === "task") out.push({ label: t.task, title: `The ${t.task} session under the worker (read-only)`, target: t, current: true });
+  return out;
+}
+
+/** One session in the item's tree: the worker at the root, the sessions it runs under it. */
+export interface SessionNode {
+  target: PanelTarget;
+  label: string;
+  agent: string;
+  status: AgentState["status"];
+  children: SessionNode[];
+}
+
+/** The item's running sessions as a tree, or null when its worker isn't running. Sessions under a
+ * worker that has gone still show, under a worker marked `unknown`. */
+export function sessionTree(states: AgentState[], item: Item): SessionNode | null {
+  const mine = states.filter((s) => s.slug === item.slug);
+  const worker = mine.find((s) => !s.task);
+  const tasks = mine.filter((s) => s.task);
+  if (!worker && !tasks.length) return null;
+  return {
+    target: { kind: "worker", slug: item.slug },
+    label: "Worker",
+    agent: worker?.agent ?? "",
+    status: worker?.status ?? "unknown",
+    children: tasks.map((s) => ({
+      target: { kind: "task", slug: item.slug, agent: s.agent, task: s.task! },
+      label: s.task!,
+      agent: s.agent,
+      status: s.status,
+      children: [],
+    })),
+  };
+}
+
+/** Whether two targets are the same session. */
+export function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "orchestrator") return true;
+  if (a.kind === "worker") return a.slug === (b as typeof a).slug;
+  return a.agent === (b as typeof a).agent;
+}

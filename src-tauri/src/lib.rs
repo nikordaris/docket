@@ -7,7 +7,7 @@
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
-//! - [`docket_session`], [`settings_session`]: the docket and Settings Claude sessions.
+//! - [`orchestrator`], [`settings_session`]: the app-wide chat, and the plugin-writing session.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`app`]: Tauri commands and background work.
@@ -15,13 +15,13 @@
 pub mod agent;
 pub mod app;
 pub mod delivery;
-pub mod docket_session;
 pub mod flow;
 pub mod hc;
 pub mod plugin;
 pub mod hooks;
 pub mod itemdoc;
 pub mod mcp;
+pub mod orchestrator;
 pub mod pty;
 pub mod session;
 pub mod settings_session;
@@ -161,7 +161,8 @@ pub fn run() {
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,
             app::open_settings_session,
-            app::open_docket_session,
+            app::open_orchestrator,
+            app::set_focus,
             app::docket_roots,
             app::locate_tools,
             app::check_setup,

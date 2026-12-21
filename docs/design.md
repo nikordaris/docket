@@ -11,7 +11,7 @@ Docket gets the human out of the chat and into the workflow: people align with a
 The app has one orchestrator AI, and the human talks to it about the app, every docket list and every item on them. Each item has its own worker AI, which plans the item's work and runs agents to do it. An item is an entry in the docket list. Inside an item, the plan's criteria are handed to worker tasks: each worker task is run by one agent session, using one of the docket's agents, and is responsible for one or more of the item's criteria. Agents run in parallel, each scoped to what its agent declaration allows.
 
 - **Docket list as shell.** A queue filled by source plugins. Every item carries an attention status.
-- **One orchestrator for the app.** The front-line AI and the one place to chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's worker, and the worker runs agents to get the work done.
+- **One orchestrator for the app.** The front-line AI and the app-wide chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's worker, and the worker runs agents to get the work done.
 - **Worker per item.** Plans the item's work and runs agents to do it. It turns the brief into a worker plan, starts an agent for each worker task, fetches from and sends commands to their sessions, and draws dependency chains and summaries of what each agent is doing. It has no terminal: it researches and works through the Docket MCP server. It is stateless: it can be restarted from the item doc plus worker task states.
 - **Attention status** is derived from the doc and agent events, not set by hand: running, needs you, blocked externally, ready to verify, done.
 - **One flow for every item.** Every item starts with a brief. Execution produces a plan with criteria and concludes with evidence for each one. A criterion can be software behavior or a question answered with gathered evidence. Items differ only in what the agents can do, which each agent's permissions define.
@@ -22,7 +22,7 @@ The app has one orchestrator AI, and the human talks to it about the app, every 
 Three kinds of doc, all versioned.
 
 - **Item doc.** Shared by the human and the item's worker. It starts as a plan, becomes the active work state, and is one doc throughout: status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
-- **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it replaces a chat command. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
+- **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it starts the work, and the human then talks the item over with the worker in its chat. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
 - **Agent memory doc.** Written by an agent. The human can only comment. Comments queue and are delivered at the agent's next checkpoint, each marked pending or delivered. The raw log is kept separately.
 
 How changes work:
@@ -50,8 +50,11 @@ Submitting an item's brief to its worker produces a worker plan, shown as a grap
 - For now the full map is always shown. Once there is confidence in how workers run agents, the detail can be hidden behind a summary.
 
 * Each worker task is shown on the item with its status.
-* Each agent has a session view where the human can attach to the Claude session and see what is going on. It is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over.
-* The human's only chat is with the orchestrator. It routes a message to the item's worker, or to one of its agents when the human asks.
+* Each item lists its running sessions as a tree: the worker at the root, the agent sessions it runs under it, each with its status.
+* All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's worker › an agent session. Selecting an item switches the panel to its worker; the breadcrumb goes back to the orchestrator, and picking a session in the item's tree shows it there.
+* The human types to two sessions: the orchestrator, about the app and across dockets, and an item's worker, about that item. Working on an item happens in its worker's chat, which the app leads to when an item is selected. That keeps each session's history about its own scope: the orchestrator's isn't filled with one item's back-and-forth.
+* The orchestrator can still pass a message to an item's worker when the human asks, so one chat can manage many items at once. The worker passes messages to its agents the same way. The human stays in the worker's chat and opens an agent's session only when they choose to.
+* An agent session shown in the panel is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over. The human types into it only to answer a dialog.
 
 ## Agents, PRs and review
 
@@ -114,7 +117,7 @@ Herdr owns where and how agents run: machines, sessions, terminals and agent sta
 - [x] Which agents may the worker start on its own? Those its docket's worker config marks as automatic.
 - [x] What can Herdr or Claude expose as a read-only view of an agent session?
 - [x] How does the criteria-to-evidence chain differ from existing spec-driven development tools? Not yet researched.
-- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, routes chat to the item's worker and drives the app, and each item's worker plans the item and runs its agents.
+- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, drives the app, and passes a message to an item's worker when asked. The human chats about an item with that item's worker, which plans the item and runs its agents.
 - [ ] Exact Docket MCP tool names and criterion fields (#66).
 
 ## Sources

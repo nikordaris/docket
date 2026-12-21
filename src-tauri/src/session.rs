@@ -7,7 +7,8 @@
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
-//! named `dk-<hash>` for items, `dk-docket-<name>` for dockets, and `dk-settings` for Settings.
+//! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
+//! Settings.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -101,6 +102,12 @@ pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
         .to_vec()
 }
 
+/// The sessions an item can have under its worker, with their worker task. Today only the two
+/// from before one session per item; the worker's agents join them (see `docs/design.md`).
+pub fn task_agents(slug: &str) -> Vec<(String, String)> {
+    old_sessions(slug).iter().zip(["plan", "build"]).map(|((a, _), t)| (a.clone(), t.to_string())).collect()
+}
+
 /// Every agent name an item can have: its session, and the two from before.
 pub fn item_agents(slug: &str) -> Vec<String> {
     std::iter::once(agent_name(slug)).chain(old_sessions(slug).map(|(a, _)| a)).collect()
@@ -123,9 +130,7 @@ pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, Stri
     let mut keep: std::collections::HashSet<String> =
         store.list_items().map_err(|e| e.to_string())?.iter().flat_map(|i| item_agents(&i.slug)).collect();
     keep.insert(crate::settings_session::AGENT.to_string());
-    for d in store.list_dockets().map_err(|e| e.to_string())? {
-        keep.insert(crate::docket_session::agent(&d.name));
-    }
+    keep.insert(crate::orchestrator::AGENT.to_string());
     let mut closed = Vec::new();
     for (name, running) in herdr.list_agents()? {
         if name.starts_with("dk-") && !running && !keep.contains(&name) {
@@ -213,15 +218,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
-        // --mcp-config takes several values, so a flag must follow it.
-        let args = vec![
-            "--mcp-config".into(),
-            mcp.display().to_string(),
-            "--settings".into(),
-            settings.display().to_string(),
-            "--remote-control".into(),
-            item.title.clone(),
-        ];
+        // --mcp-config takes several values, so a flag must follow it. No --remote-control: only
+        // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
+        let args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
@@ -450,7 +449,8 @@ pub(crate) mod tests {
         let calls = herdr.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
-        assert!(calls[2].contains("--settings") && calls[2].contains("--remote-control Look at this"));
+        assert!(calls[2].contains("--settings"));
+        assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
         assert!(calls[2].contains(&format!("--mcp-config {} --settings", mcp.display())), "{}", calls[2]);

@@ -182,7 +182,6 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 
 .chat { grid-area: chat; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--term); }
 .chat-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.chat-title { font-weight: 600; }
 .chip { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--sel); border-bottom: 1px solid var(--line); font-size: 12px; }
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip button { border: none; background: none; font-size: 16px; line-height: 1; padding: 0 4px; }
@@ -269,12 +268,17 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .explorer { display: flex; flex-direction: column; }
 .explorer-note { margin: 4px 8px; font-size: 11px; color: var(--muted); }
 .tree-box { flex: 1; min-height: 0; }
-.chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The Claude panel's breadcrumb: Docket (the orchestrator) › the item's worker › a session under it. */
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+.crumb { padding: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.crumb:first-child { flex: none; }
+.crumb.on { color: inherit; font-weight: 600; }
+.crumb-sep { color: var(--muted); flex: none; }
 .end-session, .watch-toggle { font-size: 12px; }
 .hide-chat { font-size: 16px; line-height: 1; }
 tr.reviewing td { background: var(--sel); }
 
-/* The item's pinned tab: header, the Item → Plan → Artifact stepper, and the step's doc. */
+/* The item's pinned tab: header, the views (Doc, the source's copy, History, Session), and the view. */
 .item-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .item-head { display: flex; align-items: center; gap: 12px; padding: 8px 16px 4px; }
 .item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -336,6 +340,20 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .doc li.by-claude::before { left: -34px; }
 .doc .by-claude:has(.by-claude)::before { display: none; }
 .chat-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The item tab's Session view: the item's sessions as a tree; the Claude panel shows the one picked. */
+.session-tree { padding: 12px 16px; }
+.session-tree ul { list-style: none; margin: 0; padding: 0; }
+.session-tree ul ul { margin-left: 14px; padding-left: 12px; border-left: 1px solid var(--line); }
+.session-node { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 32em; padding: 6px 8px; margin: 2px 0; border: 1px solid transparent; border-radius: 6px; background: none; text-align: left; }
+.session-node:hover { background: var(--sel); }
+.session-node.on { border-color: var(--accent); background: var(--sel); }
+.session-label { font-weight: 600; }
+.session-status { margin-left: auto; font-size: 12px; }
+.session-tree.empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+/* The Settings page's plugin-writing session. */
+.plugin-session-head { display: flex; gap: 12px; align-items: baseline; }
+.plugin-session-head .watch-toggle { margin-left: auto; }
+.session-box { height: 320px; display: flex; flex-direction: column; background: var(--term); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .chat-pane[hidden] { display: none; }
 /* A narrow item pane (chat and files open): the threads column gives the doc more room. */
 .step-body { container-type: inline-size; }

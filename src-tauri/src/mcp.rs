@@ -11,30 +11,35 @@
 //!   fresh connection. So a session survives the app quitting and restarting: calls in between
 //!   fail with a clear message, and the next call after the restart works.
 //!
-//! The caller decides which tools a session gets: the Docket session gets the whole docket, an
-//! item session only its own item. The socket is only reachable by this user (0600, in a 0700
+//! The caller decides which tools a session gets: the orchestrator gets every docket and the app,
+//! an item session only its own item. The socket is only reachable by this user (0600, in a 0700
 //! folder), but any of this user's processes could claim any caller, so roles keep honest sessions
 //! on their own work; they are not a security boundary.
 //!
 //! # Wiring
 //!
 //! The app listens on `~/.docket/run/mcp.sock`. Each session starts with `--mcp-config` pointing at
-//! a config Docket writes (`sessions/dockets/<name>.mcp.json`, `items/<slug>/mcp.json`) that runs
-//! the shim. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
+//! a config Docket writes (`sessions/orchestrator.mcp.json`, `items/<slug>/mcp.json`) that runs
+//! the shim. While a shim runs it holds a lock on a file in `run/mcp.shims/` (next to the socket),
+//! so the app can tell whether a session's tools are connected ([`connected`]): Claude doesn't
+//! restart an MCP server that exits. Nothing goes in the user's global Claude config. Session settings keep `item.json`,
 //! `sources.json`, `docket.json` and the item doc read-only, so changes go through the tools. Notes
 //! are still edited as files.
 //!
 //! # Tools by caller
 //!
-//! - `docket:<name>`: that docket's items, sources and workspace plugins, and nothing of other
-//!   dockets.
+//! - `orchestrator` (see `orchestrator.rs`): every docket's items, sources and workspace plugins,
+//!   each tool naming its `docket`; `list_dockets` and `create_docket`; the app's settings;
+//!   `get_focus` (the docket shown and the item selected, which the app reports with `set_focus`);
+//!   and `message_item` and `ask_settings_session`, which type a message into the item's session
+//!   or the Settings session. It has no item doc or comment tools: item work isn't its job.
 //! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
 //!   `edit_doc` and `write_doc` for its item doc, each change a version by Claude (see `itemdoc.rs`);
 //!   and `reply_comment` and `add_comment` on the doc's threads. It can't resolve threads; the user
 //!   does. Sessions from before one session per item call as `item:<slug>:<plan|build>`, which
 //!   is the same caller.
 //!
-//! `delete_source` asks first. If the app isn't running, calls fail with a message saying so, and
+//! `delete_source` and `set_app_settings` ask first. If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
 //!
 //! # Testing
@@ -74,16 +79,18 @@ pub fn socket_path(store: &Store) -> PathBuf {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Caller {
-    /// A docket's session: that docket's items, sources and workspace plugins, and nothing else.
-    Docket(String),
+    /// The app-wide session: every docket and the app.
+    Orchestrator,
     /// An item's session: that item only.
     Item(String),
 }
 
 impl Caller {
     pub fn parse(s: &str) -> Result<Self, String> {
+        if s == "orchestrator" {
+            return Ok(Caller::Orchestrator);
+        }
         match s.split_once(':') {
-            Some(("docket", name)) if crate::docket::valid_name(name) => Ok(Caller::Docket(name.into())),
             Some(("item", rest)) => match rest.rsplit_once(':') {
                 // One of the two sessions items had before.
                 Some((slug, "plan" | "build")) => check_slug(slug).map(|_| Caller::Item(slug.into())),
@@ -96,17 +103,18 @@ impl Caller {
 
     pub fn id(&self) -> String {
         match self {
-            Caller::Docket(n) => format!("docket:{n}"),
+            Caller::Orchestrator => "orchestrator".into(),
             Caller::Item(s) => format!("item:{s}"),
         }
     }
 
     fn instructions(&self) -> &'static str {
         match self {
-            Caller::Docket(_) => {
-                "Change this docket's items, sources and workspace plugins with these tools, not by editing their JSON \
-                 files: the tools check each change, take the same locks as the app and sync, and the app shows the \
-                 result right away. They only reach this docket. Read the files freely."
+            Caller::Orchestrator => {
+                "Change dockets, their items, sources and workspace plugins, and the app's settings with these tools, \
+                 not by editing their JSON files: the tools check each change, take the same locks as the app and sync, \
+                 and the app shows the result right away. Tools on a docket take its name. Read the files freely. \
+                 get_focus says what the user is looking at."
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
@@ -214,14 +222,32 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
             ),
         ],
-        Caller::Docket(_) => {
+        Caller::Orchestrator => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
             let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
+            let docket = json!({ "type": "string", "description": "The docket's name, from list_dockets." });
+            // Tools that act on one docket take it as `docket`.
+            let on_docket = |props: Value, required: &[&str]| {
+                let mut p = props;
+                p["docket"] = docket.clone();
+                let mut r = vec!["docket"];
+                r.extend_from_slice(required);
+                obj(p, &r)
+            };
             vec![
                 tool(
+                    "get_focus",
+                    "What the user is looking at in Docket now: the docket shown (null for all dockets) and the item \
+                     selected (null when none), with its summary.",
+                    obj(json!({}), &[]),
+                ),
+                tool("list_dockets", "Every docket, with its workspace plugin instances.", obj(json!({}), &[])),
+                tool("create_docket", "Make an empty docket.", obj(json!({ "name": name.clone() }), &["name"])),
+                tool("get_docket", "A docket and its workspace plugin instances, with status and errors.", on_docket(json!({}), &[])),
+                tool(
                     "list_items",
-                    "This docket's items, newest first, without their payloads.",
-                    obj(
+                    "A docket's items, newest first, without their payloads.",
+                    on_docket(
                         json!({
                             "status": {
                                 "type": "string",
@@ -235,22 +261,29 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         &[],
                     ),
                 ),
-                tool("get_item", "One of this docket's items, payload included.", obj(json!({ "slug": slug }), &["slug"])),
+                tool("get_item", "One of a docket's items, payload included.", on_docket(json!({ "slug": slug }), &["slug"])),
                 tool(
                     "tag_item",
                     "Add, change or remove an item's user tags. Tags not named are left alone.",
-                    obj(tag_props(true), &["slug"]),
+                    on_docket(tag_props(true), &["slug"]),
                 ),
                 tool(
                     "set_item_status",
                     "Set an item's Docket status. Use it to triage new items (todo or declined) and to settle items the \
-                     source has closed.",
-                    obj(json!({ "slug": slug, "status": status }), &["slug", "status"]),
+                     source has closed, as the user decides.",
+                    on_docket(json!({ "slug": slug, "status": status }), &["slug", "status"]),
+                ),
+                tool(
+                    "message_item",
+                    "Type a message into an item's own Claude session, which does the item's work. Only when the user \
+                     asks. Fails if the session isn't running (the user starts it from the item) or is waiting on a \
+                     dialog.",
+                    on_docket(json!({ "slug": slug, "text": { "type": "string" } }), &["slug", "text"]),
                 ),
                 tool(
                     "list_sources",
-                    "The sources that fill this docket, with whether their plugin is ready and their last sync error.",
-                    obj(json!({}), &[]),
+                    "The sources that fill a docket, with whether their plugin is ready and their last sync error.",
+                    on_docket(json!({}), &[]),
                 ),
                 tool(
                     "list_plugins",
@@ -259,34 +292,33 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "create_source",
-                    "Add a source to this docket from an enabled source plugin; it syncs right away. Names are unique \
+                    "Add a source to a docket from an enabled source plugin; it syncs right away. Names are unique \
                      within the docket. Config keys come from list_plugins.",
-                    obj(
-                        json!({ "name": name, "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
+                    on_docket(
+                        json!({ "name": name.clone(), "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
                         &["name", "plugin"],
                     ),
                 ),
                 tool(
                     "update_source",
                     "Change some of a source's settings. Keys not named keep their values; the result is checked against the plugin.",
-                    obj(json!({ "name": { "type": "string" }, "config": string_map("Settings to change.") }), &["name", "config"]),
+                    on_docket(json!({ "name": { "type": "string" }, "config": string_map("Settings to change.") }), &["name", "config"]),
                 ),
                 tool(
                     "set_source_paused",
                     "Pause a source (it stops syncing; its items stay) or resume it.",
-                    obj(json!({ "name": { "type": "string" }, "paused": { "type": "boolean" } }), &["name", "paused"]),
+                    on_docket(json!({ "name": { "type": "string" }, "paused": { "type": "boolean" } }), &["name", "paused"]),
                 ),
                 tool(
                     "delete_source",
                     "Delete a source. Its items still in triage are deleted with it; the rest stay in the docket, detached from the source (their source becomes `<name> (removed)`) so nothing syncs them.",
-                    obj(json!({ "name": { "type": "string" } }), &["name"]),
+                    on_docket(json!({ "name": { "type": "string" } }), &["name"]),
                 ),
-                tool("get_docket", "This docket and its workspace plugin instances, with status and errors.", obj(json!({}), &[])),
                 tool(
                     "add_workspace_plugin",
-                    "Add an enabled workspace plugin to this docket (a git clone, for example). Returns once it is \
+                    "Add an enabled workspace plugin to a docket (a git clone, for example). Returns once it is \
                      recorded; the plugin's setup runs in the background, so check get_docket for `ready` or `error`.",
-                    obj(
+                    on_docket(
                         json!({
                             "name": name,
                             "plugin": { "type": "string" },
@@ -294,6 +326,29 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         }),
                         &["name", "plugin"],
                     ),
+                ),
+                tool(
+                    "get_app_settings",
+                    "The app's settings: `tools` (program name to path; a missing one is looked up on PATH) and \
+                     `extraPath` (folders put before the login shell's PATH).",
+                    obj(json!({}), &[]),
+                ),
+                tool(
+                    "set_app_settings",
+                    "Replace the app's settings, as get_app_settings returns them. Programs started from now on use them.",
+                    obj(
+                        json!({
+                            "tools": string_map("Program name to path."),
+                            "extraPath": { "type": "array", "items": { "type": "string" } },
+                        }),
+                        &["tools", "extraPath"],
+                    ),
+                ),
+                tool(
+                    "ask_settings_session",
+                    "Pass a request to write or change a plugin to Docket's Settings session, starting it if needed. The \
+                     user follows it on the Settings page and enables the plugin there.",
+                    obj(json!({ "text": { "type": "string" } }), &["text"]),
                 ),
             ]
         }
@@ -410,6 +465,38 @@ fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String
     to_value(items)
 }
 
+/// What the user is looking at, as the app last reported it.
+fn get_focus(inner: &Inner) -> Result<Value, String> {
+    let f = inner.focus();
+    let item = match &f.item {
+        Some(s) => inner.store.read_item(s).map_err(|e| e.to_string())?.as_ref().map(ItemSummary::from),
+        None => None,
+    };
+    Ok(json!({ "docket": f.docket, "item": item }))
+}
+
+/// Type `text` into item `slug`'s session, if it's running.
+pub fn message_item(herdr: &dyn crate::session::Herdr, slug: &str, text: &str) -> Result<(), String> {
+    let agent = crate::session::agent_name(slug);
+    herdr.ensure_server()?;
+    if !herdr.agent_alive(&agent) {
+        return Err(format!("item `{slug}` has no running session; the user starts it from the item in Docket"));
+    }
+    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the item's worker is waiting on a dialog; ask the user to answer it: selecting the item shows its worker in the Claude panel"))
+}
+
+/// Type `text` into the Settings session, starting it if it isn't running.
+pub fn ask_settings_session(store: &Store, herdr: &dyn crate::session::Herdr, text: &str) -> Result<String, String> {
+    let agent = crate::settings_session::open_locked(store, herdr)?;
+    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the Settings session is waiting on a dialog; ask the user to answer it on the Settings page"))?;
+    Ok(agent)
+}
+
+/// Herdr's refusal to type into a session on a dialog, said for the orchestrator.
+fn refused(e: &str, blocked: &str) -> String {
+    if e.contains("agent_blocked") { blocked.to_string() } else { e.to_string() }
+}
+
 fn in_docket(r: &ItemRecord, docket: &str) -> bool {
     r.docket.as_ref().is_some_and(|b| b.name == docket)
 }
@@ -420,25 +507,53 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         return Err(format!("no tool `{name}` for this session"));
     }
     let args = if args.is_null() { &json!({}) } else { args };
-    // An item session's tools act on its own item; a docket session names one of its own items.
+    // The orchestrator names the docket a tool acts on; it must exist. Item sessions have no
+    // docket tools, so they never reach this.
+    let docket = || match caller {
+        Caller::Orchestrator => {
+            let d = str_arg(args, "docket")?;
+            if !crate::docket::valid_name(&d) || inner.store.read_docket(&d).map_err(|e| e.to_string())?.is_none() {
+                return Err(format!("no docket `{d}`"));
+            }
+            Ok(d)
+        }
+        Caller::Item(_) => Err("no docket for this session".to_string()),
+    };
+    // An item session's tools act on its own item; the orchestrator names an item of the docket.
     let slug = || match caller {
         Caller::Item(s) => Ok(s.clone()),
-        Caller::Docket(d) => {
+        Caller::Orchestrator => {
+            let d = docket()?;
             let s = str_arg(args, "slug")?;
             check_slug(&s)?;
             match inner.store.read_item(&s).map_err(|e| e.to_string())? {
-                Some(r) if in_docket(&r, d) => Ok(s),
+                Some(r) if in_docket(&r, &d) => Ok(s),
                 _ => Err(format!("no item `{s}` in docket `{d}`")),
             }
         }
     };
-    // Item sessions have no docket tools, so this is only reached by a docket session.
-    let docket = || match caller {
-        Caller::Docket(d) => Ok(d.clone()),
-        Caller::Item(_) => Err("no docket for this session".to_string()),
-    };
     match name {
         "get_item" => get_item(inner, &slug()?),
+        "get_focus" => get_focus(inner),
+        "list_dockets" => to_value(inner.store.list_dockets().map_err(|e| e.to_string())?),
+        "create_docket" => to_value(crate::docket::create(&inner.store, &str_arg(args, "name")?).map_err(|e| e.to_string())?),
+        "message_item" => {
+            let slug = slug()?;
+            message_item(&inner.herdr(), &slug, &str_arg(args, "text")?)?;
+            Ok(json!({ "sent": slug }))
+        }
+        "ask_settings_session" => {
+            let agent = ask_settings_session(&inner.store, &inner.herdr(), &str_arg(args, "text")?)?;
+            Ok(json!({ "sent": agent }))
+        }
+        "get_app_settings" => to_value(crate::toolconfig::read(&inner.store).map(crate::toolconfig::normalize)?),
+        "set_app_settings" => {
+            let mut s = crate::toolconfig::read(&inner.store)?;
+            s.tools = map_arg(args, "tools")?;
+            s.extra_path = list_arg(args, "extraPath")?;
+            inner.save_tool_settings(&s)?;
+            to_value(crate::toolconfig::read(&inner.store).map(crate::toolconfig::normalize)?)
+        }
         "list_items" => list_items(inner, &docket()?, args),
         "tag_item" => {
             let r = inner.patch_user_tags(&slug()?, &map_arg(args, "set")?, &list_arg(args, "remove")?)?;
@@ -618,12 +733,73 @@ pub fn write_config(store: &Store, path: &Path, caller: &Caller) -> io::Result<(
 }
 
 /// Permission rules a session's settings need: every Docket tool runs without asking, except
-/// deleting a source (Claude Code asks, in the app or on the phone through Remote Control).
+/// deleting a source and changing the app's settings (Claude Code asks).
 pub fn allow_rules() -> Vec<String> {
     vec![format!("mcp__{SERVER}")]
 }
 pub fn ask_rules() -> Vec<String> {
-    vec![format!("mcp__{SERVER}__delete_source")]
+    ["delete_source", "set_app_settings"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
+}
+
+// ---- Whether a session's tools are connected ------------------------------
+
+/// Where running shims mark themselves, next to the socket: a file per shim, `<caller>.<pid>`,
+/// which the shim holds locked while it runs. The lock goes with the process however it ends, so a
+/// file nobody holds is stale.
+fn shims_dir(socket: &Path) -> PathBuf {
+    socket.with_extension("shims")
+}
+
+/// A shim's mark; removed when the shim exits normally.
+pub(crate) struct Running {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Mark this process as `caller`'s shim, for [`connected`].
+pub(crate) fn mark_running(socket: &Path, caller: &Caller) -> io::Result<Running> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = shims_dir(socket);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let name = format!("{}.{}", caller.id(), std::process::id());
+    let path = dir.join(&name);
+    // Locked before it gets its name, so `connected` never sees it unlocked and removes it.
+    let tmp = dir.join(format!("{name}.new"));
+    let file = std::fs::File::create(&tmp)?;
+    file.lock()?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(Running { path, _file: file })
+}
+
+/// Whether `caller`'s shim is running: Claude has started that session's Docket tools. Removes
+/// stale marks on the way.
+pub fn connected(store: &Store, caller: &Caller) -> bool {
+    let prefix = format!("{}.", caller.id());
+    let Ok(entries) = std::fs::read_dir(shims_dir(&socket_path(store))) else { return false };
+    let mut found = false;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(&prefix) else { continue };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(e.path()) else { continue };
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => found = true,
+            Ok(()) => {
+                let _ = std::fs::remove_file(e.path());
+            }
+            Err(_) => {}
+        }
+    }
+    found
 }
 
 // ---- The shim (in the Claude session) -------------------------------------
@@ -706,9 +882,10 @@ pub fn shim_main(args: &[String]) -> i32 {
         }
     }
     let (Some(socket), Some(Ok(caller))) = (socket, caller) else {
-        eprintln!("usage: docket mcp --socket <path> --as docket|item:<slug>");
+        eprintln!("usage: docket mcp --socket <path> --as orchestrator|item:<slug>");
         return 2;
     };
+    let _running = mark_running(&socket, &caller).map_err(|e| eprintln!("docket mcp: can't mark this shim running: {e}"));
     let stdout = io::stdout();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -765,14 +942,15 @@ mod tests {
 
     #[test]
     fn callers_parse_and_round_trip() {
-        assert_eq!(Caller::parse("docket:web").unwrap(), Caller::Docket("web".into()));
-        assert_eq!(Caller::parse(&Caller::Docket("web".into()).id()).unwrap(), Caller::Docket("web".into()));
+        assert_eq!(Caller::parse("orchestrator").unwrap(), Caller::Orchestrator);
+        assert_eq!(Caller::parse(&Caller::Orchestrator.id()).unwrap(), Caller::Orchestrator);
         let c = Caller::parse("item:github-prs-0123456789ab").unwrap();
         assert_eq!(c, Caller::Item("github-prs-0123456789ab".into()));
         assert_eq!(Caller::parse(&c.id()).unwrap(), c);
         // A session from before one session per item is the item's caller.
         assert_eq!(Caller::parse("item:github-prs-0123456789ab:build").unwrap(), Caller::Item("github-prs-0123456789ab".into()));
-        for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:", "docket:../x", "docket:Web"] {
+        // Dockets no longer have sessions of their own.
+        for bad in ["", "item:", "item:../x", "item:x:nope", "item::plan", "settings", "docket", "docket:web", "orchestrator:x"] {
             assert!(Caller::parse(bad).is_err(), "{bad}");
         }
     }
@@ -785,9 +963,24 @@ mod tests {
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
         }
-        let docket = names(&Caller::Docket("web".into()));
-        assert!(docket.contains(&"create_source".to_string()) && docket.contains(&"add_workspace_plugin".to_string()));
-        assert!(!docket.iter().any(|t| t.contains("dockets") || t == "create_docket"), "one docket only: {docket:?}");
+    }
+
+    #[test]
+    fn the_orchestrator_names_the_docket_and_does_no_item_work() {
+        let all = tools(&Caller::Orchestrator);
+        let names: Vec<&str> = all.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for want in ["get_focus", "list_dockets", "create_docket", "create_source", "add_workspace_plugin", "message_item", "ask_settings_session", "set_app_settings"] {
+            assert!(names.contains(&want), "missing {want}: {names:?}");
+        }
+        for not in ["read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"] {
+            assert!(!names.contains(&not), "item work isn't the orchestrator's: {not}");
+        }
+        let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "get_app_settings", "set_app_settings", "ask_settings_session"];
+        for t in &all {
+            let n = t["name"].as_str().unwrap();
+            let takes = t["inputSchema"]["required"].as_array().unwrap().contains(&json!("docket"));
+            assert_eq!(takes, !global.contains(&n), "{n}");
+        }
     }
 
     #[test]
@@ -880,66 +1073,129 @@ mod tests {
     #[test]
     fn list_items_filters() {
         let (_t, inner) = setup();
-        let web = Caller::Docket("web".into());
+        let o = Caller::Orchestrator;
         inner.set_status("manual-bbbbbbbbbbbb", Status::Done).unwrap();
-        let active = call(&inner, &web, "list_items", &json!({})).unwrap();
+        let active = call(&inner, &o, "list_items", &json!({ "docket": "web" })).unwrap();
         assert_eq!(active.as_array().unwrap().len(), 1, "done is not active");
         assert!(active[0].get("payload").is_none());
         assert_eq!((active[0]["slug"].as_str(), active[0]["docket"].as_str()), (Some("manual-aaaaaaaaaaaa"), Some("web")));
         assert_eq!(active[0]["status"], "triage");
-        let done = call(&inner, &web, "list_items", &json!({ "status": "done" })).unwrap();
+        let done = call(&inner, &o, "list_items", &json!({ "docket": "web", "status": "done" })).unwrap();
         assert_eq!(done[0]["slug"], "manual-bbbbbbbbbbbb");
-        let all = call(&inner, &web, "list_items", &json!({ "status": "all", "tag": "pr=7" })).unwrap();
+        let all = call(&inner, &o, "list_items", &json!({ "docket": "web", "status": "all", "tag": "pr=7" })).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2, "ops's item is not listed");
-        let none = call(&inner, &web, "list_items", &json!({ "status": "all", "tag": "pr=8" })).unwrap();
+        let none = call(&inner, &o, "list_items", &json!({ "docket": "web", "status": "all", "tag": "pr=8" })).unwrap();
         assert!(none.as_array().unwrap().is_empty());
-        let closed = call(&inner, &web, "list_items", &json!({ "status": "all", "sourceState": "closed" })).unwrap();
+        let closed = call(&inner, &o, "list_items", &json!({ "docket": "web", "status": "all", "sourceState": "closed" })).unwrap();
         assert!(closed.as_array().unwrap().is_empty());
     }
 
     #[test]
-    fn a_docket_session_only_reaches_its_own_docket() {
+    fn each_call_reaches_only_the_docket_it_names() {
         let (_t, inner) = setup();
-        let web = Caller::Docket("web".into());
-        let other = json!({ "slug": "manual-cccccccccccc", "set": { "x": "y" } });
-        assert!(call(&inner, &web, "tag_item", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
-        assert!(call(&inner, &web, "get_item", &json!({ "slug": "manual-cccccccccccc" })).is_err());
-        assert!(call(&inner, &web, "set_item_status", &json!({ "slug": "manual-cccccccccccc", "status": "done" })).is_err());
+        let o = Caller::Orchestrator;
+        assert!(call(&inner, &o, "list_items", &json!({})).unwrap_err().contains("`docket` is required"));
+        assert!(call(&inner, &o, "get_docket", &json!({ "docket": "nope" })).unwrap_err().contains("no docket `nope`"));
+        assert!(call(&inner, &o, "get_docket", &json!({ "docket": "../x" })).is_err());
+        let other = json!({ "docket": "web", "slug": "manual-cccccccccccc", "set": { "x": "y" } });
+        assert!(call(&inner, &o, "tag_item", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
+        assert!(call(&inner, &o, "get_item", &json!({ "docket": "web", "slug": "manual-cccccccccccc" })).is_err());
         assert!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags.get("x").is_none());
-        call(&inner, &web, "tag_item", &json!({ "slug": "manual-aaaaaaaaaaaa", "set": { "x": "y" } })).unwrap();
-        assert_eq!(call(&inner, &web, "get_docket", &json!({})).unwrap()["name"], "web");
+        call(&inner, &o, "tag_item", &json!({ "docket": "ops", "slug": "manual-cccccccccccc", "set": { "x": "y" } })).unwrap();
+        assert_eq!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags["x"], "y");
+        assert_eq!(call(&inner, &o, "get_docket", &json!({ "docket": "web" })).unwrap()["name"], "web");
 
         inner.store.enable(PluginKind::Source, "fake").unwrap();
-        let ops = Caller::Docket("ops".into());
-        call(&inner, &ops, "create_source", &json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
-        assert!(call(&inner, &web, "list_sources", &json!({})).unwrap().as_array().unwrap().is_empty());
-        assert!(call(&inner, &web, "delete_source", &json!({ "name": "prs" })).unwrap_err().contains("no source"));
+        call(&inner, &o, "create_source", &json!({ "docket": "ops", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
+        assert!(call(&inner, &o, "list_sources", &json!({ "docket": "web" })).unwrap().as_array().unwrap().is_empty());
+        assert!(call(&inner, &o, "delete_source", &json!({ "docket": "web", "name": "prs" })).unwrap_err().contains("no source"));
         assert!(inner.store.read_source("ops", "prs").unwrap().is_some());
+    }
+
+    #[test]
+    fn it_lists_and_makes_dockets() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        call(&inner, &o, "create_docket", &json!({ "name": "home" })).unwrap();
+        let all = call(&inner, &o, "list_dockets", &json!({})).unwrap();
+        let mut names: Vec<&str> = all.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["home", "ops", "web"]);
+        assert!(call(&inner, &o, "create_docket", &json!({ "name": "home" })).is_err());
+    }
+
+    #[test]
+    fn focus_is_what_the_app_last_reported() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        assert_eq!(call(&inner, &o, "get_focus", &json!({})).unwrap(), json!({ "docket": null, "item": null }));
+        inner.set_focus(crate::app::Focus { docket: Some("web".into()), item: Some("manual-aaaaaaaaaaaa".into()) });
+        let f = call(&inner, &o, "get_focus", &json!({})).unwrap();
+        assert_eq!((f["docket"].as_str(), f["item"]["slug"].as_str()), (Some("web"), Some("manual-aaaaaaaaaaaa")));
+        assert!(f["item"].get("payload").is_none());
+        inner.set_focus(crate::app::Focus { docket: None, item: Some("gone-aaaaaaaaaaaa".into()) });
+        assert_eq!(call(&inner, &o, "get_focus", &json!({})).unwrap()["item"], Value::Null, "an item that's gone is none");
+    }
+
+    #[test]
+    fn messages_reach_running_sessions_only() {
+        use crate::session::tests::FakeHerdr;
+        let (_t, inner) = setup();
+        let h = FakeHerdr::default();
+        let slug = "manual-aaaaaaaaaaaa";
+        let e = message_item(&h, slug, "hi").unwrap_err();
+        assert!(e.contains("no running session"), "{e}");
+        let agent = crate::session::agent_name(slug);
+        h.agents.lock().unwrap().push(agent.clone());
+        message_item(&h, slug, "look at the tests").unwrap();
+        assert!(h.calls.lock().unwrap().contains(&format!("prompt {agent}: look at the tests")));
+        h.statuses.lock().unwrap().insert(agent, "blocked".into());
+        assert!(message_item(&h, slug, "hi").unwrap_err().contains("waiting on a dialog"));
+
+        // The Settings session starts if needed, then gets the request.
+        let a = ask_settings_session(&inner.store, &h, "write a Linear source plugin").unwrap();
+        assert_eq!(a, crate::settings_session::AGENT);
+        let calls = h.calls.lock().unwrap().clone();
+        let start = calls.iter().position(|c| c.starts_with("start dk-settings")).unwrap();
+        let prompt = calls.iter().position(|c| c == "prompt dk-settings: write a Linear source plugin").unwrap();
+        assert!(start < prompt, "{calls:?}");
+    }
+
+    #[test]
+    fn app_settings_keep_keys_docket_does_not_know() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        std::fs::write(crate::toolconfig::settings_file(&inner.store), r#"{"tools":{},"extraPath":[],"theme":"dark"}"#).unwrap();
+        let r = call(&inner, &o, "set_app_settings", &json!({ "tools": { "gh": "/opt/gh" }, "extraPath": ["/opt/bin"] })).unwrap();
+        assert_eq!((r["tools"]["gh"].as_str(), r["extraPath"][0].as_str()), (Some("/opt/gh"), Some("/opt/bin")));
+        let saved: Value = serde_json::from_slice(&std::fs::read(crate::toolconfig::settings_file(&inner.store)).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "dark");
+        assert_eq!(call(&inner, &o, "get_app_settings", &json!({})).unwrap()["tools"]["gh"], "/opt/gh");
     }
 
     #[test]
     fn sources_are_checked_against_their_plugin() {
         let (_t, inner) = setup();
-        let d = Caller::Docket("web".into());
-        let make = json!({ "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
+        let d = Caller::Orchestrator;
+        let make = json!({ "docket": "web", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("not enabled"));
         inner.store.enable(PluginKind::Source, "fake").unwrap();
         let r = call(&inner, &d, "create_source", &make).unwrap();
         assert_eq!(r["config"]["kind"], "pr", "defaults filled in");
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("already exists"));
-        let listed = call(&inner, &d, "list_sources", &json!({})).unwrap();
+        let listed = call(&inner, &d, "list_sources", &json!({ "docket": "web" })).unwrap();
         assert_eq!((listed[0]["docket"].as_str(), listed[0]["name"].as_str()), (Some("web"), Some("prs")));
 
-        let bad = call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "nope" } }));
+        let bad = call(&inner, &d, "update_source", &json!({ "docket": "web", "name": "prs", "config": { "kind": "nope" } }));
         assert!(bad.unwrap_err().contains("nope"));
         assert_eq!(inner.store.read_source("web", "prs").unwrap().unwrap().config["kind"], "pr", "a bad change writes nothing");
-        call(&inner, &d, "update_source", &json!({ "name": "prs", "config": { "kind": "issue" } })).unwrap();
+        call(&inner, &d, "update_source", &json!({ "docket": "web", "name": "prs", "config": { "kind": "issue" } })).unwrap();
         let s = inner.store.read_source("web", "prs").unwrap().unwrap();
         assert_eq!((s.config["repo"].as_str(), s.config["kind"].as_str()), ("o/n", "issue"));
 
-        call(&inner, &d, "set_source_paused", &json!({ "name": "prs", "paused": true })).unwrap();
+        call(&inner, &d, "set_source_paused", &json!({ "docket": "web", "name": "prs", "paused": true })).unwrap();
         assert!(inner.store.read_source("web", "prs").unwrap().unwrap().paused);
-        call(&inner, &d, "delete_source", &json!({ "name": "prs" })).unwrap();
+        call(&inner, &d, "delete_source", &json!({ "docket": "web", "name": "prs" })).unwrap();
         assert!(inner.store.read_source("web", "prs").unwrap().is_none());
     }
 
@@ -1016,10 +1272,28 @@ mod tests {
     }
 
     #[test]
+    fn connected_while_the_shim_runs() {
+        let (_t, inner) = setup();
+        let store = &inner.store;
+        assert!(!connected(store, &Caller::Orchestrator), "no shim yet");
+        let running = mark_running(&socket_path(store), &Caller::Orchestrator).unwrap();
+        assert!(connected(store, &Caller::Orchestrator));
+        assert!(!connected(store, &Caller::Item("web-1".into())), "another caller's shim doesn't count");
+        drop(running);
+        assert!(!connected(store, &Caller::Orchestrator), "gone when it exits");
+
+        // A shim that was killed leaves its file, unlocked: stale, and cleared away.
+        let stale = shims_dir(&socket_path(store)).join("orchestrator.99999");
+        std::fs::write(&stale, "").unwrap();
+        assert!(!connected(store, &Caller::Orchestrator));
+        assert!(!stale.exists());
+    }
+
+    #[test]
     fn config_runs_the_shim() {
-        let v = config(Path::new("/A/docket"), Path::new("/r/run/mcp.sock"), &Caller::Docket("web".into()));
+        let v = config(Path::new("/A/docket"), Path::new("/r/run/mcp.sock"), &Caller::Orchestrator);
         let s = &v["mcpServers"]["docket"];
         assert_eq!(s["command"], "/A/docket");
-        assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "docket:web"]));
+        assert_eq!(s["args"], json!(["mcp", "--socket", "/r/run/mcp.sock", "--as", "orchestrator"]));
     }
 }

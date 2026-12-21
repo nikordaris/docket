@@ -70,7 +70,8 @@ describe("mock backend", () => {
       createDocket: () => api.createDocket("new"),
       deleteDocket: () => api.deleteDocket("new"),
       openSettingsSession: () => api.openSettingsSession(),
-      openDocketSession: () => api.openDocketSession("web-app"),
+      openOrchestrator: () => api.openOrchestrator(),
+      setFocus: () => api.setFocus("web-app", null),
       locateTools: () => api.locateTools(),
       checkSetup: () => api.checkSetup(() => {}),
       getToolSettings: () => api.getToolSettings(),
@@ -82,7 +83,7 @@ describe("mock backend", () => {
       });
     }
     expect(progress().errors).toEqual([]);
-    expect(await api.openDocketSession("web-app")).toBe("dk-docket-web-app");
+    expect(await api.openOrchestrator()).toBe("dk-orchestrator");
     expect((await api.listItems()).find((i) => i.slug === slug)?.userTags).toEqual({ a: "b" });
   });
 

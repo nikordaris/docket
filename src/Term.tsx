@@ -4,7 +4,10 @@
  *   sets its grid.
  * - `watch`: a read-only view of a Claude session (`observe_start`, herdr-core's observer). It
  *   ignores typing and never resizes the session: it draws at the session's own grid, which
- *   follows whoever drives the session, and scrolls when the panel is smaller. */
+ *   follows whoever drives the session, and scrolls when the panel is smaller. It keeps Claude's
+ *   cursor row in view, which is where Claude ends what it draws (a permission dialog, or its
+ *   prompt), so a question at the bottom of a tall grid isn't hidden below the panel. Scrolling
+ *   the cursor out of view yourself stops that until you scroll it back. */
 import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
@@ -32,7 +35,7 @@ export function Term({ spec, onExit, watch = false }: { spec: TermSpec; onExit?:
     term.loadAddon(fit);
     term.open(el);
     fit.fit();
-    if (watch) return watchSession(term, JSON.parse(key), () => exitRef.current?.());
+    if (watch) return watchSession(term, el, JSON.parse(key), () => exitRef.current?.());
     let id: number | null = null;
     let disposed = false;
     const unlisten = listen<number>("pty-exit", (e) => {
@@ -83,9 +86,45 @@ export function applyObserved(term: Pick<Terminal, "resize" | "write" | "reset">
   }
 }
 
-function watchSession(term: Terminal, spec: TermSpec, onEnd: () => void) {
+type Scroller = { scrollTop: number; clientHeight: number; scrollHeight: number };
+
+/** The `scrollTop` that brings grid row `row` (of `rows`) into view, or null if it's in view. */
+export function scrollToRow(view: Scroller, row: number, rows: number): number | null {
+  const rowH = view.scrollHeight / rows;
+  const top = row * rowH;
+  const bottom = top + rowH;
+  if (top >= view.scrollTop && bottom <= view.scrollTop + view.clientHeight) return null;
+  // The row at the bottom of the panel, with what led up to it above.
+  return Math.max(0, Math.min(bottom - view.clientHeight + rowH, view.scrollHeight - view.clientHeight));
+}
+
+/** Keep the cursor row of `term` in view in the scroller `el`, unless the user scrolls it away. */
+function followCursor(term: Terminal, el: HTMLElement) {
+  let follow = true;
+  let ours = false;
+  const target = () => scrollToRow(el, term.buffer.active.cursorY, term.rows);
+  const onScroll = () => {
+    if (ours) ours = false;
+    else follow = target() === null;
+  };
+  el.addEventListener("scroll", onScroll);
+  const render = term.onRender(() => {
+    const top = follow ? target() : null;
+    if (top !== null && top !== el.scrollTop) {
+      ours = true;
+      el.scrollTop = top;
+    }
+  });
+  return () => {
+    el.removeEventListener("scroll", onScroll);
+    render.dispose();
+  };
+}
+
+function watchSession(term: Terminal, el: HTMLElement, spec: TermSpec, onEnd: () => void) {
   let id: number | null = null;
   let disposed = false;
+  const unfollow = followCursor(term, el);
   api
     .observeStart(spec, term.cols, term.rows, (e) => !disposed && applyObserved(term, e, onEnd))
     .then((oid) => {
@@ -95,6 +134,7 @@ function watchSession(term: Terminal, spec: TermSpec, onEnd: () => void) {
     .catch((e) => term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`));
   return () => {
     disposed = true;
+    unfollow();
     if (id !== null) api.observeStop(id);
     term.dispose();
   };

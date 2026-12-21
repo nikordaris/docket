@@ -1,7 +1,9 @@
-// An item's tab: the item doc, the source's copy of the item, and the doc's history, with Start
-// for the item's Claude session. There are no stages and nothing locks: the doc is one versioned
-// doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). A session waiting on a
-// permission dialog shows as "Open chat" in the header.
+// An item's tab: the item doc, the source's copy of the item, the doc's history, and the item's
+// Claude sessions, with Start for its worker. There are no stages and nothing locks: the doc is
+// one versioned doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). Chats happen in the
+// Claude panel, which shows the item's worker when the item is selected; the Session view lists the
+// item's sessions as a tree (`SessionTree.tsx`) and picks which one the panel shows. A worker
+// waiting on a dialog shows as "Answer" in the header, which brings it up in the panel.
 
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentState, type DocTab, type Flow, type Item } from "./lib/api";
@@ -10,13 +12,15 @@ import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
 import { History } from "./History";
 import { openQuestions, openThreads, queued, shownView, sourceKind, stateFor, statusText, unread, VIEWS, type View } from "./lib/flow";
+import { sameTarget, type PanelTarget } from "./lib/panel";
+import { SessionTree } from "./SessionTree";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
 const WRITING_MS = 20_000;
 
 /**
- * The item's pinned tab. Start opens the item's session and sends it its opening prompt the first
- * time; after that the chat button reaches it. Only you switch the view.
+ * The item's pinned tab. Start opens the item's worker and sends it its opening prompt the first
+ * time. Only you switch the view.
  */
 export function ItemTab(props: {
   item: Item;
@@ -26,7 +30,9 @@ export function ItemTab(props: {
   view: View | undefined;
   onView: (v: View) => void;
   states: AgentState[];
-  onChat: () => void;
+  /** What the Claude panel shows (App owns it), and how to show another session there. */
+  shown: PanelTarget;
+  onShow: (t: PanelTarget) => void;
   onSelect: (s: Selection) => void;
   /** The doc changed here (a restore): read it again. */
   onChanged: () => void;
@@ -51,7 +57,8 @@ export function ItemTab(props: {
     }
   };
 
-  const label = (v: View) => (v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : "History");
+  const label = (v: View) => (v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
+  const worker: PanelTarget = { kind: "worker", slug: item.slug };
 
   return (
     <div className="item-tab">
@@ -65,9 +72,11 @@ export function ItemTab(props: {
             {statusText(status)}
           </span>
         )}
-        <button className={`item-chat ${status === "blocked" ? "primary" : ""}`} onClick={props.onChat} title="Show the item's Claude chat">
-          {status === "blocked" ? "Open chat" : "Chat"}
-        </button>
+        {status === "blocked" && !sameTarget(props.shown, worker) && (
+          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's worker is waiting on a dialog: show it in the Claude panel">
+            Answer
+          </button>
+        )}
       </header>
       <nav className="stepper" aria-label="Item views">
         {VIEWS.map((v) => (
@@ -95,7 +104,9 @@ export function ItemTab(props: {
       </nav>
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">
-        {shown === "item" ? (
+        {shown === "session" ? (
+          <SessionTree item={item} states={props.states} shown={props.shown} onShow={props.onShow} />
+        ) : shown === "item" ? (
           props.doc ? (
             <DocView doc={props.doc} onSelect={props.onSelect} />
           ) : (

@@ -41,7 +41,7 @@ export function Threads(props: {
   const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
   const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
   const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
-  const session = "item's session";
+  const session = "item's worker";
 
   return (
     <aside className="threads" aria-label="Comments">

@@ -64,6 +64,15 @@ pub struct Inner {
     pub status: Mutex<HashMap<String, SourceStatus>>,
     last_run: Mutex<HashMap<String, Instant>>,
     sync_lock: Mutex<()>,
+    /// What the user is looking at, as the UI last reported it (`set_focus`), for the orchestrator.
+    focus: Mutex<Focus>,
+}
+
+/// The docket shown and the item selected. In memory only: a new run starts with none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Focus {
+    pub docket: Option<String>,
+    pub item: Option<String>,
 }
 
 #[derive(Clone)]
@@ -99,7 +108,22 @@ impl Inner {
             status: Mutex::new(HashMap::new()),
             last_run: Mutex::new(HashMap::new()),
             sync_lock: Mutex::new(()),
+            focus: Mutex::new(Focus::default()),
         }
+    }
+
+    pub fn focus(&self) -> Focus {
+        self.focus.lock().unwrap().clone()
+    }
+
+    pub fn set_focus(&self, f: Focus) {
+        *self.focus.lock().unwrap() = f;
+    }
+
+    /// Write the tool settings and apply them to programs started from now on.
+    pub fn save_tool_settings(&self, s: &crate::toolconfig::ToolSettings) -> Result<(), String> {
+        crate::toolconfig::write(&self.store, s)?;
+        self.reload_tools()
     }
 
     /// The programs Docket runs, on the PATH the tool settings make.
@@ -115,7 +139,7 @@ impl Inner {
         r
     }
 
-    fn herdr(&self) -> HcRuntime {
+    pub(crate) fn herdr(&self) -> HcRuntime {
         HcRuntime::new(self.tools(), session::session_from_env())
     }
 
@@ -1091,8 +1115,8 @@ pub fn create_docket(state: State<AppState>, name: String) -> Result<(), String>
     docket::create(&state.0.store, &name).map(|_| ()).map_err(err)
 }
 
-/// Delete a docket with its items, sources, clones and worktrees, and end its Claude session.
-/// Refused while any of its items has a Claude session.
+/// Delete a docket with its items, sources, clones and worktrees. Refused while any of its items
+/// has a Claude session.
 #[tauri::command]
 pub async fn delete_docket(state: State<'_, AppState>, name: String) -> Result<(), String> {
     check_id(&name)?;
@@ -1100,8 +1124,6 @@ pub async fn delete_docket(state: State<'_, AppState>, name: String) -> Result<(
     tauri::async_runtime::spawn_blocking(move || {
         docket::delete(&s.store, &name).map_err(err)?;
         s.status.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{name}/")));
-        // Its folder is gone; the session that worked in it goes too.
-        let _ = crate::docket_session::close(&s.store, &s.herdr(), &name);
         Ok(())
     })
     .await
@@ -1187,13 +1209,20 @@ pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String,
         .map_err(err)?
 }
 
-/// Docket `name`'s Claude session. Starts it, or reuses the live one.
+/// The orchestrator, the app-wide Claude session. Starts it, or reuses the live one.
 #[tauri::command]
-pub async fn open_docket_session(state: State<'_, AppState>, name: String) -> Result<String, String> {
+pub async fn open_orchestrator(state: State<'_, AppState>) -> Result<String, String> {
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::docket_session::open_locked(&s.store, &s.herdr(), &name))
+    tauri::async_runtime::spawn_blocking(move || crate::orchestrator::open_locked(&s.store, &s.herdr()))
         .await
         .map_err(err)?
+}
+
+/// What the user is looking at now: the docket shown and the item selected. The orchestrator reads
+/// it with `get_focus`.
+#[tauri::command]
+pub fn set_focus(state: State<AppState>, docket: Option<String>, item: Option<String>) {
+    state.0.set_focus(Focus { docket, item });
 }
 
 /// Each tool Docket needs as found on disk, without running anything: instant. Tools whose last
@@ -1237,8 +1266,7 @@ pub async fn save_tool_settings(
 ) -> Result<Vec<crate::toolconfig::ToolCheck>, String> {
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::toolconfig::write(&s.store, &settings)?;
-        s.reload_tools()?;
+        s.save_tool_settings(&settings)?;
         Ok(crate::toolconfig::locate(&s.store, &s.tools(), &s.checks))
     })
     .await

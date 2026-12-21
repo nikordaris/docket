@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AgentState, Flow, Item, Version } from "./lib/api";
 import type { View } from "./lib/flow";
+import { ORCHESTRATOR, type PanelTarget } from "./lib/panel";
 
 const versions: Version[] = [
   { id: "b".repeat(40), author: "you", at: 200, summary: "Edited the doc" },
@@ -40,13 +41,16 @@ const item: Item = {
 };
 const flow = (o: Partial<Flow> = {}): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [], ...o });
 
-function tab(f: Flow | null, view?: View, states: AgentState[] = []) {
+function tab(f: Flow | null, view?: View, states: AgentState[] = [], shown: PanelTarget = ORCHESTRATOR) {
   const onView = vi.fn();
+  const onShow = vi.fn();
   const onChanged = vi.fn();
-  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, view, onView, states, onChat: () => {}, onSelect: () => {}, onChanged };
+  const props = { item, flow: f, doc: { name: "item.md", content: "the PR" }, view, onView, states, shown, onShow, onSelect: () => {}, onChanged };
   const r = render(<ItemTab {...props} />);
-  return { onView, onChanged, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
+  return { onView, onShow, onChanged, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }
+
+const WORKER: PanelTarget = { kind: "worker", slug: "s-1" };
 
 const viewButton = (name: RegExp) => screen.getByRole("button", { name });
 
@@ -72,7 +76,7 @@ describe("ItemTab", () => {
   });
 
   it("once started, says what the session is doing and offers no Start", () => {
-    tab(flow({ started: true }), "doc", [{ slug: "s-1", status: "working" }]);
+    tab(flow({ started: true }), "doc", [{ agent: "dk-1", slug: "s-1", status: "working" }]);
     expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
     expect(screen.getByText("Claude is working")).toBeTruthy();
     expect(screen.getByText("Claude is writing the plan here…")).toBeTruthy();
@@ -88,6 +92,41 @@ describe("ItemTab", () => {
     expect(doc.textContent).toContain("💬1");
     expect(doc.textContent).toContain("?1");
     expect(screen.getByText("New line.")).toBeTruthy();
+  });
+
+  it("lists the item's sessions in the Session view, and shows the one picked in the panel", () => {
+    const states: AgentState[] = [
+      { agent: "dk-1", slug: "s-1", status: "working" },
+      { agent: "dk-1-plan", slug: "s-1", task: "plan", status: "blocked" },
+      { agent: "dk-2", slug: "other", status: "idle" },
+    ];
+    const { onShow } = tab(flow({ started: true, doc: "# Plan\n" }), "session", states, WORKER);
+    expect(viewButton(/^Session/).getAttribute("aria-current")).toBe("page");
+    const worker = screen.getByRole("button", { name: /Worker/ });
+    expect(worker.getAttribute("aria-current")).toBe("true");
+    const plan = screen.getByRole("button", { name: /plan/ });
+    expect(plan.closest("ul")?.closest("li")?.contains(worker)).toBe(true);
+    expect(plan.textContent).toContain("waiting on you");
+    fireEvent.click(plan);
+    expect(onShow).toHaveBeenCalledWith({ kind: "task", slug: "s-1", agent: "dk-1-plan", task: "plan" });
+  });
+
+  it("offers to open the worker when no session runs", () => {
+    const { onShow } = tab(flow(), "session");
+    expect(screen.getByText("No Claude session is running for this item.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open the worker in the Claude panel" }));
+    expect(onShow).toHaveBeenCalledWith(WORKER);
+  });
+
+  it("offers Answer while the worker waits on a dialog, which shows it in the panel", () => {
+    const blocked: AgentState[] = [{ agent: "dk-1", slug: "s-1", status: "blocked" }];
+    const { onShow } = tab(flow({ started: true, doc: "# Plan\n" }), "doc", blocked);
+    expect(screen.getByText("Claude is waiting on you")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(onShow).toHaveBeenCalledWith(WORKER);
+    cleanup();
+    tab(flow({ started: true, doc: "# Plan\n" }), "doc", blocked, WORKER);
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   });
 
   it("never switches the view on its own when the doc changes", () => {
