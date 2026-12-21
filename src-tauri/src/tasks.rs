@@ -8,7 +8,8 @@
 //!               "state": "running", "summary": "…", "startedAt": 1766300000 } ] }
 //! ```
 //!
-//! - `id` is `t1`, `t2`, … in the order started, never reused. The task's Herdr agent is
+//! - `id` is `t1`, `t2`, … in the order started, not reused until Start over clears the tasks
+//!   ([`clear`]). The task's Herdr agent is
 //!   `session::task_agent(slug, id)`.
 //! - `agent` is one of the docket's agents (`agent.rs`); `instructions` and `criteria` are what the
 //!   worker gave it; `startedAt` is Unix seconds.
@@ -116,6 +117,25 @@ pub fn update(store: &Store, slug: &str, id: &str, f: impl FnOnce(&mut Task)) ->
     Ok(out)
 }
 
+/// Forget every task, with each one's session files: the item starts over (`session::start_over`).
+/// Their sessions must be closed first.
+pub fn clear(store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    let dir = store.item_dir(slug);
+    remove_if_present(&dir.join(FILE))?;
+    match std::fs::remove_dir_all(dir.join(DIR)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn remove_if_present(p: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Remove task `id` (a start that failed).
 pub fn remove(store: &Store, slug: &str, id: &str) -> Result<(), String> {
     let _g = lock();
@@ -151,5 +171,11 @@ mod tests {
         assert!(valid_id("t12") && !valid_id("t") && !valid_id("x1") && !valid_id("t1/.."));
         assert_eq!(State::parse("done").unwrap(), State::Done);
         assert!(State::parse("paused").is_err());
+        std::fs::create_dir_all(store.item_dir(slug).join(DIR).join("t1")).unwrap();
+        clear(&store, slug).unwrap();
+        assert!(!store.item_dir(slug).join(DIR).exists());
+        assert_eq!(add(&store, slug, "plan", "Afresh.", vec![], 10).unwrap().id, "t1", "ids start over");
+        clear(&store, slug).unwrap();
+        clear(&store, slug).unwrap();
     }
 }

@@ -384,6 +384,29 @@ export default function App() {
     loadItem();
   };
 
+  // End the session and forget the worker's work, so the next Start plans from the item alone.
+  const startOver = async () => {
+    if (!item) return;
+    const msg =
+      "Start this item over?\n\n" +
+      "This ends its worker and agents, and deletes:\n" +
+      "- the worker tasks and what each agent reported\n" +
+      "- the item doc (its History keeps every version)\n" +
+      "- the item's notes\n" +
+      "- comments and replies on the doc\n\n" +
+      (item.docket?.dirs.length ? `It also deletes the item's working folders:\n${item.docket.dirs.join("\n")}\n\n` : "") +
+      "The item and its source text stay. Start then plans it afresh.";
+    if (!(await ask(msg, "Start over"))) return;
+    try {
+      const problems = await api.startOver(item.slug);
+      setChat(problems.length ? { state: "error", msg: `Started over, but cleanup failed: ${problems.join("; ")}` } : { state: "none" });
+    } catch (e) {
+      setChat({ state: "error", msg: String(e) });
+    }
+    loadItems();
+    loadItem();
+  };
+
   const onSelect = (s: Selection) => {
     if (!slug) return;
     api.saveSelection(slug, s).then(() => setSelection(s));
@@ -463,6 +486,11 @@ export default function App() {
           {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
             <button className="end-session" onClick={endSession} title="End the item's worker and delete its working folders">
               End session
+            </button>
+          )}
+          {chat.state !== "opening" && (flow?.started || flow?.doc != null || chat.state === "live" || !!item.session) && (
+            <button className="end-session" onClick={startOver} title="End the worker and forget its tasks, doc, notes and comments, to plan the item afresh">
+              Start over
             </button>
           )}
         </>

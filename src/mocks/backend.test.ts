@@ -76,6 +76,8 @@ describe("mock backend", () => {
       checkSetup: () => api.checkSetup(() => {}),
       getToolSettings: () => api.getToolSettings(),
       saveToolSettings: () => api.saveToolSettings({ tools: { gh: "/opt/gh" }, extraPath: [] }),
+      // Last: it clears the item's threads, which the calls above use.
+      startOver: () => api.startOver(slug),
     };
     for (const [k, call] of Object.entries(calls)) {
       await call().catch((e) => {

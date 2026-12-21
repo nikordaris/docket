@@ -17,7 +17,8 @@
 //! session and queues a short opening prompt ([`OPENING`]); the worker's instructions are its
 //! system prompt. Opening a worker that has gone (Open session, or attaching) sends no opening
 //! prompt: it picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to
-//! the start: Start shows again and sends the next worker the opening prompt.
+//! the start: Start shows again and sends the next worker the opening prompt. Start over
+//! (`session::start_over`) also forgets the threads and the outbox ([`reset`]).
 //!
 //! # Comments
 //!
@@ -325,6 +326,26 @@ pub fn end(store: &Store, slug: &str) -> Result<(), String> {
         let b: Batch = read_json(&p);
         if b.prompt.is_some() && b.message_ids.is_empty() {
             let _ = std::fs::remove_file(&p);
+        }
+    }
+    Ok(())
+}
+
+/// The item starts over (`session::start_over`): its threads, what you saw of the doc, and every
+/// batch, delivered or not, are gone. Start shows again.
+pub fn reset(store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    let dir = store.item_dir(slug);
+    for f in [FLOW_FILE, COMMENTS_FILE] {
+        match std::fs::remove_file(dir.join(f)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    for d in [OUTBOX, DELIVERED] {
+        match std::fs::remove_dir_all(dir.join(d)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
         }
     }
     Ok(())

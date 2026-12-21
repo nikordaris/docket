@@ -307,6 +307,26 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     Ok(errors)
 }
 
+/// Start the item over: end its session as [`close_item`] does, then forget what the worker and
+/// its agents left, so the next Start plans from the item alone. Gone: the worker tasks
+/// (`tasks.json` and their session files; ids start at `t1` again), the item doc (removed as a
+/// version, so its history can bring it back), the notes, the comment threads and the outbox. The
+/// item, its source copy (`item.md`) and its status stay. Returns `close_item`'s release failures;
+/// the state is cleared either way.
+pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
+    let errors = close_item(store, herdr, slug, force)?;
+    crate::tasks::clear(store, slug).map_err(OpenError::Agent)?;
+    crate::itemdoc::clear(tools, store, slug).map_err(OpenError::Agent)?;
+    for dir in [crate::flow::doc_dir(store, slug), store.item_dir(slug)] {
+        for e in std::fs::read_dir(dir.join("notes")).into_iter().flatten().flatten() {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
+    crate::flow::reset(store, slug).map_err(OpenError::Agent)?;
+    Ok(errors)
+}
+
 fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
@@ -801,6 +821,32 @@ pub(crate) mod tests {
         assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Stopped);
     }
 
+
+    #[test]
+    fn starting_over_forgets_the_tasks_doc_notes_and_threads() {
+        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
+        let tools = Tools::current();
+        crate::flow::start(&store, slug).unwrap();
+        start(&store, &herdr, slug, "plan").unwrap();
+        start(&store, &herdr, slug, "plan").unwrap();
+        crate::itemdoc::write(&tools, &store, slug, "# Plan\n\nt2 is researching.\n", crate::flow::Author::Claude, "").unwrap();
+        let notes = crate::flow::doc_dir(&store, slug).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("existing-work.md"), "old").unwrap();
+        crate::flow::enqueue_prompt(&store, slug, "Task t1 is done.".into()).unwrap();
+
+        assert!(start_over(&store, &tools, &herdr, slug, false).unwrap().is_empty());
+        assert!(!herdr.agent_alive(&task_agent(slug, "t2")), "its agents ended");
+        assert!(crate::tasks::read(&store, slug).tasks.is_empty());
+        assert!(!store.item_dir(slug).join(crate::tasks::DIR).exists());
+        assert!(crate::itemdoc::read(&store, slug).is_none(), "no doc");
+        assert_eq!(crate::itemdoc::history(&tools, &store, slug).unwrap().len(), 2, "its history stays");
+        assert!(notes.is_dir() && std::fs::read_dir(&notes).unwrap().next().is_none(), "notes emptied");
+        assert!(crate::flow::claim(&store, slug).is_none(), "nothing waiting for a worker");
+        assert!(store.read_item(slug).unwrap().is_some(), "the item stays");
+        assert!(crate::flow::start(&store, slug).unwrap(), "Start is back");
+        assert_eq!(start(&store, &herdr, slug, "plan").unwrap().id, "t1", "task ids start over");
+    }
 
     #[test]
     fn a_worker_that_has_gone_is_rebuilt_and_its_tasks_keep_running() {
