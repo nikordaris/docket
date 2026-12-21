@@ -296,7 +296,7 @@ export const ItemFlowThreads: Story = {
   },
 };
 
-/** A docket's agents, open from its file tree to edit: what each session may do, and its prompt. */
+/** A docket's agents, open from its file tree to edit: Claude Code subagent files, with Claude settings beside them. */
 export const DocketAgents: Story = {
   parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
@@ -307,7 +307,8 @@ export const DocketAgents: Story = {
     // whole lines near the top: the prompt body is out of view.
     const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
     await line(/^description: Researches the item and writes the plan/);
-    await line(/^filesystem: read$/);
+    await line(/^disallowedTools: Edit, Write, NotebookEdit$/);
+    await c.findByText("plan.settings.json");
   },
 };
 

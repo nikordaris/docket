@@ -6,6 +6,8 @@ import githubManifest from "../../source-plugins/github/plugin.json";
 // The agents and worker config every docket starts with (the app's own defaults).
 import PLAN_AGENT from "../../src-tauri/defaults/agents/plan.md?raw";
 import BUILD_AGENT from "../../src-tauri/defaults/agents/build.md?raw";
+import PLAN_SETTINGS from "../../src-tauri/defaults/agents/plan.settings.json?raw";
+import BUILD_SETTINGS from "../../src-tauri/defaults/agents/build.settings.json?raw";
 import WORKER from "../../src-tauri/defaults/worker.md?raw";
 import gitManifest from "../../workspace-plugins/git/plugin.json";
 
@@ -86,6 +88,8 @@ const docketDir = (name: string) => `${HOME}/dockets/${name}`;
 export const agentFiles = (name: string) => ({
   [`${docketDir(name)}/agents/plan.md`]: PLAN_AGENT,
   [`${docketDir(name)}/agents/build.md`]: BUILD_AGENT,
+  [`${docketDir(name)}/agents/plan.settings.json`]: PLAN_SETTINGS,
+  [`${docketDir(name)}/agents/build.settings.json`]: BUILD_SETTINGS,
   [`${docketDir(name)}/worker.md`]: WORKER,
 });
 export const itemDir = (slug: string) => `${HOME}/items/${slug}`;

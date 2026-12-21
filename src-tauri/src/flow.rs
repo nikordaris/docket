@@ -14,8 +14,8 @@
 //! Each item has one Claude session, running the docket's [`AGENT`] agent (see `agent.rs`): it
 //! researches, plans and builds, and keeps the item doc, in one conversation for the item's life.
 //! There are no stages and nothing locks: the work goes back and forth as it needs to, and the
-//! doc's history covers that. Start opens the session and queues its opening prompt (the agent's
-//! prompt body) the first time only.
+//! doc's history covers that. The session runs with the agent's instructions as its system prompt;
+//! Start opens it and queues a short opening prompt ([`OPENING`]) the first time only.
 //!
 //! # Comments
 //!
@@ -302,9 +302,12 @@ pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// What Start asks the session to do: the body of the docket's [`AGENT`] agent.
-pub fn opening_prompt(store: &Store, slug: &str) -> String {
-    render_prompt(store, slug, AGENT)
+/// What Start sends the session. What to do is the docket's [`AGENT`] agent's instructions, which
+/// the session runs with as its system prompt (see `agent.rs`); this only starts it.
+pub const OPENING: &str = "The user started work on this item. Begin as your instructions say.";
+
+pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
+    OPENING.to_string()
 }
 
 /// You looked at the doc: nothing in it is new any more. `text` is what you saw.
@@ -582,18 +585,6 @@ pub fn render_batch(b: &Batch, dir: &Path) -> String {
     out
 }
 
-/// The opening prompt of agent `name` in the item's docket (`agents/<name>.md`, see `agent.rs`),
-/// without comments. The prompts are plain text: the item's details (title, paths, where to look for
-/// existing work) are in the session's own context (`session_start.py`), and the prompts refer to them
-/// in words. A broken agent file sends the default's prompt; opening the session reports the error.
-fn render_prompt(store: &Store, slug: &str, name: &str) -> String {
-    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
-    crate::agent::load(store, docket.as_deref(), name)
-        .or_else(|_| crate::agent::builtin(name).ok_or(()))
-        .map(|a| a.opening_prompt())
-        .unwrap_or_default()
-}
-
 /// The text without `<!-- … -->` comments (notes for whoever edits the prompt, not for Claude).
 pub(crate) fn strip_comments(text: &str) -> String {
     let mut out = String::new();
@@ -640,7 +631,7 @@ mod tests {
         assert!(start(&store, SLUG).unwrap());
         assert!(!start(&store, SLUG).unwrap());
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
-        assert!(p.contains("item doc") && !p.contains("<!--"), "{p}");
+        assert_eq!(p, OPENING);
         assert!(claim(&store, SLUG).is_none(), "once");
     }
 
@@ -748,23 +739,9 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_prompt_comes_from_the_dockets_agent() {
-        use crate::agent;
+    fn the_opening_prompt_only_starts_the_agent() {
         let (_t, store) = setup();
-        agent::ensure_defaults(&store, "web").unwrap();
-        let p = opening_prompt(&store, SLUG);
-        assert!(p.starts_with("The user started work on this item.") && !p.contains("<!--") && !p.contains("filesystem"), "{p}");
-
-        // The user's text, sent as written (no templating: braces are just text).
-        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: write\n---\n<!-- a note -->\nDo it {like this}. {{title}}").unwrap();
-        assert_eq!(opening_prompt(&store, SLUG), "Do it {like this}. {{title}}");
-
-        // An emptied body, a broken file or a deleted one falls back to the default prompt.
-        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: write\n---\n<!-- just a note -->\n").unwrap();
-        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
-        std::fs::write(agent::path(&store, "web", AGENT), "---\nfilesystem: [\n---\nBuild.").unwrap();
-        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
-        std::fs::remove_file(agent::path(&store, "web", AGENT)).unwrap();
-        assert!(opening_prompt(&store, SLUG).starts_with("The user started work"));
+        crate::agent::ensure_defaults(&store, "web").unwrap();
+        assert_eq!(opening_prompt(&store, SLUG), OPENING);
     }
 }
