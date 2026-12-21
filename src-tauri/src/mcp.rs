@@ -41,7 +41,8 @@
 //!   `list_tasks`, `message_agent` and `stop_agent`. Sessions from before one session per item
 //!   call as `item:<slug>:<plan|build>`, which is the same caller.
 //! - `task:<slug>:<id>`: a worker task's session (`tasks.rs`): `get_item` and `read_doc` for its
-//!   item, and `report_task` for its own task only.
+//!   item, and `report_task` for its own task only. Its first `done` is queued for the worker
+//!   (the item's outbox), so the worker picks up the result without polling `list_tasks`.
 //!
 //! `delete_source` and `set_app_settings` ask first. If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
@@ -129,8 +130,8 @@ impl Caller {
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. Edit notes as \
-                 files; item.md is the source's copy. Answer the user's comment threads on the item doc with \
+                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. item.md is the \
+                 source's copy; agents keep notes in notes/. Answer the user's comment threads on the item doc with \
                  reply_comment, and ask with add_comment; comments.json is Docket's. Start agents for the item's work with \
                  start_agent (list_agents says which the docket has), and follow them with list_tasks, message_agent and \
                  stop_agent."
@@ -608,17 +609,34 @@ pub fn message_agent(store: &Store, herdr: &dyn crate::session::Herdr, slug: &st
     herdr.prompt(&agent, text).map_err(|e| refused(&e, "the task's session is waiting on a dialog; ask the user to answer it: they can open it from the item's sessions"))
 }
 
-/// Worker task `id` reports: its summary, and `done` when it finished.
+/// Worker task `id` reports: its summary, and `done` when it finished. The first `done` goes to
+/// the item's worker too, through its outbox (see `delivery.rs`): the worker doesn't watch
+/// `tasks.json`, and without it would sit idle with the item doc out of date.
 pub fn report_task(store: &Store, slug: &str, id: &str, summary: &str, state: Option<&str>) -> Result<Value, String> {
     use crate::tasks::State;
     let state = match state.map(State::parse).transpose()? {
         Some(State::Stopped) => return Err("a task can't stop itself; report done, or the worker stops it".into()),
         s => s.unwrap_or(State::Running),
     };
-    to_value(crate::tasks::update(store, slug, id, |t| {
+    let mut was_done = false;
+    let task = crate::tasks::update(store, slug, id, |t| {
+        was_done = t.state == State::Done;
         t.summary = summary.to_string();
         t.state = state;
-    })?)
+    })?;
+    if state == State::Done && !was_done {
+        crate::flow::enqueue_prompt(store, slug, task_done(&task))?;
+    }
+    to_value(task)
+}
+
+/// What the worker is told when a task finishes.
+fn task_done(t: &crate::tasks::Task) -> String {
+    format!(
+        "Worker task {} ({}) is done. Its report:\n\n{}\n\nUpdate the item doc with what it found, then decide what's next: \
+         start the next agent, or tell the user what needs them.",
+        t.id, t.agent, t.summary
+    )
 }
 
 /// Type `text` into the Settings session, starting it if it isn't running.
@@ -1473,6 +1491,12 @@ mod tests {
         let t = crate::tasks::read(&inner.store, slug).tasks;
         assert_eq!((t[0].summary.as_str(), t[1].summary.as_str()), ("", "Built; tests pass."));
         assert!(call(&inner, &me, "report_task", &json!({ "summary": "x", "state": "stopped" })).is_err());
+        // Finishing tells the worker, once.
+        let b = crate::flow::claim(&inner.store, slug).expect("the worker is told");
+        let p = b.prompt.unwrap();
+        assert!(p.contains("t2 (build) is done") && p.contains("Built; tests pass."), "{p}");
+        call(&inner, &me, "report_task", &json!({ "summary": "Built again.", "state": "done" })).unwrap();
+        assert!(crate::flow::claim(&inner.store, slug).is_none(), "not again");
         // The worker can't report for a task.
         let worker = Caller::Item(slug.into());
         assert!(call(&inner, &worker, "report_task", &json!({ "summary": "x" })).is_err());

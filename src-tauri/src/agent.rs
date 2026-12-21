@@ -3,8 +3,8 @@
 //! An agent is a folder, `dockets/<d>/agents/<name>/`: `AGENTS.md`, a Claude Code subagent file,
 //! and an optional `settings.json` in Claude's `settings.json` format. Docket ships `plan`
 //! (researches and plans, changes no code) and `build` (works on the item end to end), in
-//! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. Each item's
-//! session runs `build` (`flow::AGENT`). The user can add more. When a default changes, the old
+//! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. An item's
+//! worker starts them as worker tasks (`session::start_task`). The user can add more. When a default changes, the old
 //! text goes in `defaults/agents/previous/`, so dockets that never edited it get the new one.
 //! Which agents an item's worker may start, and which need the user's approval, is `worker.md`
 //! (see `worker.rs`).
@@ -32,6 +32,11 @@
 //! `sandbox.credentials.envVars`, `hooks`, `env`. With no file, the agent gets no network and
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
 //! `api.github.com` reachable: Docket's hook still asks before any `gh api` call that writes.
+//! `gh` (like other Go tools) also needs `"sandbox": {"enableWeakerNetworkIsolation": true}`, or
+//! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`). A session reads only the item's
+//! folders (see `hooks.rs`), so a toolchain in the home folder goes in
+//! `sandbox.filesystem.allowRead` (the defaults list rustup, nvm, volta, bun, pyenv, `~/.local/bin`
+//! and `~/go/bin`; not `~/.cargo` itself, which holds a crates.io token).
 //!
 //! # Workspace access
 //!
@@ -533,6 +538,11 @@ mod tests {
         let net = &build.settings["sandbox"]["network"]["allowedDomains"];
         assert_eq!(net, &plan.settings["sandbox"]["network"]["allowedDomains"]);
         assert!(net.as_array().unwrap().contains(&json!("api.github.com")));
+        // gh, a Go program, verifies TLS through macOS's trust service, which the sandbox blocks
+        // without this: every gh call fails with `x509: OSStatus -26276`.
+        for a in [&plan, &build] {
+            assert_eq!(a.settings["sandbox"]["enableWeakerNetworkIsolation"], true, "{}", a.name);
+        }
         assert!(plan.instructions().contains("Change no code."));
         assert!(build.instructions().starts_with("You work on this item with the user."));
     }

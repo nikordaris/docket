@@ -82,6 +82,19 @@ function addVersion(s: State, slug: string, text: string, author: Version["autho
   (s.versions[slug] ??= []).unshift({ version: { id, author, at: nowSecs(), summary }, text });
 }
 
+/** End the item's session, as `session::close_item`. */
+function closeSession(s: State, slug: string): string[] {
+  const i = item(s, slug);
+  i.session = null;
+  s.agents = s.agents.filter((a) => a.slug !== slug);
+  void emit("agent-status", structuredClone(s.agents));
+  if (i.docket) i.docket.dirs = [];
+  // As `flow::end`: Start shows again.
+  flowOf(s, slug).started = false;
+  changed("items-changed");
+  return [];
+}
+
 export const handlers = {
   listItems: (_a, s) => structuredClone(s.items),
   readDocs: ({ slug }, s) => structuredClone(s.docs[slug] ?? []),
@@ -108,14 +121,19 @@ export const handlers = {
     s.selections[slug] = null;
   },
   openItem: ({ slug }, s) => startSession(s, slug),
-  closeItem: ({ slug }, s) => {
-    const i = item(s, slug);
-    i.session = null;
-    s.agents = s.agents.filter((a) => a.slug !== slug);
-    void emit("agent-status", structuredClone(s.agents));
-    if (i.docket) i.docket.dirs = [];
+  closeItem: ({ slug }, s) => closeSession(s, slug),
+  startOver: ({ slug }, s) => {
+    const left = closeSession(s, slug);
+    if (flowOf(s, slug).doc !== null)
+      (s.versions[slug] ??= []).unshift({
+        version: { id: (++nextId).toString(16).padStart(40, "0"), author: "you", at: nowSecs(), summary: "Started the item over" },
+        text: "",
+      });
+    s.flows[slug] = emptyFlow();
+    // Notes go; the source's copy stays.
+    s.docs[slug] = (s.docs[slug] ?? []).filter((d) => d.name === "item.md");
     changed("items-changed");
-    return [];
+    return left;
   },
   sessionAlive: ({ slug }, s) => s.agents.some((a) => a.slug === slug && a.status !== "unknown") || !!findItem(s, slug)?.session,
   readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
@@ -381,7 +399,15 @@ const plugin: Record<string, (a: Args, s: State) => unknown> = {
   "plugin:resources|close": () => null,
   "plugin:dialog|ask": (_a, s) => s.ask,
   "plugin:dialog|confirm": (_a, s) => s.ask,
-  "plugin:dialog|message": () => null,
+  // plugin-dialog v2's `ask` and `confirm` are `message` with buttons, answered with the label of
+  // the button pressed: OK when the story's `ask` says yes.
+  "plugin:dialog|message": (a, s) => {
+    const b = (a as { buttons?: unknown }).buttons;
+    if (b && typeof b === "object" && "OkCancelCustom" in b) return (b as { OkCancelCustom: [string, string] }).OkCancelCustom[s.ask ? 0 : 1];
+    if (b === "YesNo") return s.ask ? "Yes" : "No";
+    if (b === "OkCancel") return s.ask ? "Ok" : "Cancel";
+    return "Ok";
+  },
   "plugin:opener|open_url": () => null,
   "plugin:opener|open_path": () => null,
   "plugin:opener|reveal_item_in_dir": () => null,
