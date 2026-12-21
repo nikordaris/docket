@@ -27,6 +27,7 @@ type Handlers = { [K in keyof Api]: (a: Args, s: State, ctx: Ctx) => Out<K> | Pr
 
 interface Ctx {
   transcripts: Transcripts;
+  grids: Record<string, { cols: number; rows: number }>;
   ptys: Set<number>;
   nextPty: { n: number };
 }
@@ -206,7 +207,8 @@ export const handlers = {
     const id = ++ctx.nextPty.n;
     ctx.ptys.add(id);
     const key = termKey(term);
-    onEvent.onmessage({ type: "size", cols, rows });
+    // The session's own grid, which follows whoever drives it; by default the panel's.
+    onEvent.onmessage({ type: "size", ...(ctx.grids[key] ?? { cols, rows }) });
     void play(key, ctx.transcripts[key] ?? [welcome()], (data) => onEvent.onmessage({ type: "data", data }), s, () => ctx.ptys.has(id));
     return id;
   },
@@ -425,13 +427,15 @@ function commands(): Map<string, keyof Api> {
 
 export interface BackendOptions {
   transcripts?: Transcripts;
+  /** A watched session's grid by terminal key, when it isn't the panel's size. */
+  grids?: Record<string, { cols: number; rows: number }>;
 }
 
 /** Answer Tauri's IPC from `state`. Returns a cleanup that stops the fake ptys; the handler stays
  * until the next `installBackend`, so the old story can still unmount cleanly. */
 export function installBackend(state: State = defaultState(), opts: BackendOptions = {}): () => void {
   const table = commands();
-  const ctx: Ctx = { transcripts: opts.transcripts ?? {}, ptys: new Set(), nextPty: { n: 0 } };
+  const ctx: Ctx = { transcripts: opts.transcripts ?? {}, grids: opts.grids ?? {}, ptys: new Set(), nextPty: { n: 0 } };
   const errors = progress().errors;
   progress().expected = Object.keys(ctx.transcripts);
   ensureMocked();

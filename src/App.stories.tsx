@@ -159,6 +159,35 @@ export const ItemSessionType: Story = {
   },
 };
 
+/** The item's session waiting on a permission dialog, in a grid much taller than the view (a big
+ * terminal drove it last). The view follows Claude's cursor, so the question shows, not the top. */
+export const ItemSessionDialog: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
+    grids: (s) => ({ [`chat:${slugOf(s, "Checkout")}`]: { cols: 200, rows: 120 } }),
+    transcripts: (s) => {
+      const slug = slugOf(s, "Checkout");
+      return {
+        "agent:dk-orchestrator": [welcome(HOME), prompt()],
+        [`chat:${slug}`]: [
+          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          toolCall("Read", "src/cart.ts"),
+          result(Array.from({ length: 90 }, (_, i) => `${String(i + 1).padStart(3)}  // cart.ts line ${i + 1}`).join("\n")),
+          say("Look for existing PRs on the issue"),
+          approval("Bash", "gh api repos/acme/web-app/issues/412/timeline"),
+        ],
+      };
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await transcriptsDone();
+    const view = () => canvasElement.querySelector(".item-session .term.watch") as HTMLElement;
+    await waitFor(() => expect(view().scrollTop).toBeGreaterThan(0));
+  },
+};
+
 /** On an item, the orchestrator knows which one "this" is, and passes the item's session a message. */
 export const OrchestratorOnItem: Story = {
   parameters: demo({

@@ -24,6 +24,8 @@ export interface DemoParams {
   state?: (s: State) => void;
   /** Terminal transcripts by terminal key (`agent:dk-docket-web-app`, `chat:<slug>`, …). */
   transcripts?: Transcripts | ((s: State) => Transcripts);
+  /** A watched session's grid by terminal key (default: the panel's size). */
+  grids?: Record<string, { cols: number; rows: number }> | ((s: State) => Record<string, { cols: number; rows: number }>);
   /** localStorage entries, e.g. panel layout (`docket.layout`) or the current docket (`docket.docket`). */
   storage?: Record<string, string>;
 }
@@ -53,7 +55,8 @@ const preview: Preview = {
     window.__demo = state;
     window.__storyDone = false;
     const transcripts = typeof demo.transcripts === "function" ? demo.transcripts(state) : demo.transcripts;
-    return installBackend(state, { transcripts });
+    const grids = typeof demo.grids === "function" ? demo.grids(state) : demo.grids;
+    return installBackend(state, { transcripts, grids });
   },
   async afterEach() {
     // Wait for the scripted terminals to play out (a Claude panel starts its session after the
