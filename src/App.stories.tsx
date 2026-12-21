@@ -28,7 +28,7 @@ async function transcriptsDone() {
   await waitFor(() => expect(allPlayed(window.__shots)).toBe(true), { timeout: 15000 });
 }
 
-/** A docket with nothing playing yet: the orchestrator, the app's one chat, has just started. */
+/** A docket with nothing playing yet: the orchestrator, the app-wide chat, has just started. */
 export const DocketOverview: Story = {
   parameters: demo({
     storage: WEB,

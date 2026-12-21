@@ -1,8 +1,9 @@
 /** What the Claude panel shows, and the breadcrumb in its header. Pure.
  *
- * The panel is where every Claude chat happens. It shows the orchestrator (the app's chat), or the
- * selected item's worker (a chat about that item), or a session under the worker (shown read-only;
- * nobody types into an agent's session but to answer a dialog). Selecting an item switches the
+ * The panel is where every Claude chat happens. It shows the orchestrator (the app-wide chat), or the
+ * selected item's worker (the chat about that item), or an agent session under the worker, shown
+ * read-only: the user stays in the worker's chat, opens an agent only when they choose to, and types
+ * into one only to answer a dialog. Selecting an item switches the
  * panel to its worker; the breadcrumb goes back to the orchestrator, and the item tab's Session
  * view lists the item's sessions to pick from. */
 import type { AgentState, Item } from "./api";

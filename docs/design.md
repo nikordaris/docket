@@ -22,7 +22,7 @@ The app has one orchestrator AI, and the human talks to it about the app, every 
 Three kinds of doc, all versioned.
 
 - **Item doc.** Shared by the human and the item's worker. It starts as a plan, becomes the active work state, and is one doc throughout: status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
-- **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it replaces a chat command. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
+- **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it starts the work, and the human then talks the item over with the worker in its chat. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
 - **Agent memory doc.** Written by an agent. The human can only comment. Comments queue and are delivered at the agent's next checkpoint, each marked pending or delivered. The raw log is kept separately.
 
 How changes work:
@@ -117,7 +117,7 @@ Herdr owns where and how agents run: machines, sessions, terminals and agent sta
 - [x] Which agents may the worker start on its own? Those its docket's worker config marks as automatic.
 - [x] What can Herdr or Claude expose as a read-only view of an agent session?
 - [x] How does the criteria-to-evidence chain differ from existing spec-driven development tools? Not yet researched.
-- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, routes chat to the item's worker and drives the app, and each item's worker plans the item and runs its agents.
+- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, drives the app, and passes a message to an item's worker when asked. The human chats about an item with that item's worker, which plans the item and runs its agents.
 - [ ] Exact Docket MCP tool names and criterion fields (#66).
 
 ## Sources

@@ -1,7 +1,7 @@
 //! The orchestrator: the app-wide Claude session, the chat the Claude panel shows unless an item's
 //! worker is picked (the user chats with that about the item). It sees every docket
 //! and the app's settings, and drives the app through Docket's MCP tools. It does no item work
-//! itself: an item's work belongs to the item's session, and plugin writing to the Settings session
+//! itself: an item's work belongs to the item's worker, and plugin writing to the Settings session
 //! (`settings_session.rs`); it passes messages to them with MCP tools.
 //!
 //! It runs in `sessions/orchestrator/`, with the dockets folder added so it can read every docket.

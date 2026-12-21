@@ -22,8 +22,8 @@ import { docketVisible } from "./lib/files";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
-/** The orchestrator, the app's Claude chat, in the Claude panel. It stays mounted (hidden while the
- * panel shows an item's session), so moving between dockets, items and Settings never restarts it;
+/** The orchestrator, the app-wide Claude chat, in the Claude panel. It stays mounted (hidden while the
+ * panel shows an item's worker or one of its agents), so moving between dockets, items and Settings never restarts it;
  * the app tells it what's shown with `setFocus`. */
 function OrchestratorChat() {
   const s = useAgentSession(true, api.openOrchestrator);
@@ -394,7 +394,7 @@ export default function App() {
       <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} onExit={() => setChat({ state: "ended" })} />
     ) : (
       <div className="chat-empty">
-        {c.state === "opening" && <p>Starting the item's session…</p>}
+        {c.state === "opening" && <p>Starting the item's worker…</p>}
         {c.state === "error" && <p className="error">{c.msg}</p>}
         {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
         {c.state === "none" && (
