@@ -12,7 +12,8 @@ own check.
 Ask: an agent may allow `Bash(gh api:*)` so reading issues, PRs and checks needs no dialog.
 `gh api` can write too, so this asks for any call that would: a method other than GET (`-X`,
 `--method`), fields or `--input` without `-X GET` (gh then sends POST), or a GraphQL mutation.
-A command it can't parse that may call `gh api` asks too.
+A command it can't parse, or whose commands it can't all see, that may call `gh api` asks too.
+Here-document bodies are data (`cat > notes.md <<'EOF'`), so they're left out of the parse.
 
 Docket installs it in every item and worker task session (see `hooks.rs`); the agent can't turn
 it off.
@@ -38,6 +39,32 @@ def decide(decision, reason):
             "permissionDecisionReason": reason,
         }
     }))
+
+
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+GH_API = re.compile(r"\bgh\b[\s\S]*\bapi\b")
+
+
+def heredocs(cmd):
+    """`cmd` without its here-document bodies, which are data and may hold any quote, and whether
+    a body could run a command itself (`$(...)` or backticks with an unquoted delimiter)."""
+    lines = cmd.split("\n")
+    out = []
+    expands = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for dash, quote, word in HEREDOC.findall(line):
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != word:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            text = "\n".join(body)
+            expands = expands or (not quote and ("$(" in text or "`" in text))
+    return "\n".join(out), expands
 
 
 def tokenize(cmd):
@@ -156,18 +183,23 @@ def main():
     if event.get("tool_name") != "Bash":
         return
     cmd = (event.get("tool_input") or {}).get("command") or ""
+    mentions_api = GH_API.search(cmd) is not None
     try:
-        tokens = tokenize(cmd)
+        text, expands = heredocs(cmd)
+        tokens = tokenize(text)
     except ValueError:
-        if "gh" in cmd and "api" in cmd:
+        if mentions_api:
             decide("ask", "Docket couldn't read this command, which may call `gh api`.")
         return
     for args in gh_api_calls(tokens):
         if writes(args):
             decide("ask", "This `gh api` call writes to GitHub.")
             return
-    if all(seen(c) for c in commands(tokens)):
+    if not expands and all(seen(c) for c in commands(tokens)):
         decide("allow", "Docket can see every command this runs; the session's rules still apply.")
+    elif mentions_api:
+        # Inside `sh -c '...'` or a here-document, a `gh api` write can't be told from a read.
+        decide("ask", "Docket can't see every command this runs, and it may call `gh api`.")
 
 
 if __name__ == "__main__":

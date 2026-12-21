@@ -614,12 +614,14 @@ mod tests {
             "R=o/r\ngh issue view 67 -R $R --json title\ngh api repos/$R/issues/67/timeline --paginate",
             "for i in 1 2; do gh issue view $i -R o/r --json state; done",
             "git log > $OUT 2>&1",
+            "cat > notes/x.md <<'EOF'\nit's $(data)\nEOF\ngh api repos/o/r/issues --jq '.[].title'",
+            "cat <<-EOF\n\tit's\n\tEOF\nls",
         ] {
             let out = run(seen);
             assert!(out.contains(&decision("allow")), "{seen}: {out}");
         }
         // A variable or a runner could hide a command a rule is meant to catch: Claude decides.
-        for unseen in ["X=$(echo merge); gh pr $X 1", "git $(echo push)", "$CMD x", "eval \"$C\"", "echo x | xargs rm"] {
+        for unseen in ["X=$(echo merge); gh pr $X 1", "git $(echo push)", "$CMD x", "eval \"$C\"", "echo x | xargs rm", "cat <<EOF\n$(gh pr merge 1)\nEOF"] {
             assert_eq!(run(unseen), "", "{unseen}");
         }
         for write in [
@@ -631,6 +633,8 @@ mod tests {
             "echo $(gh api -X DELETE repos/o/r) | cat",
             "gh api repos/o/r --input body.json",
             "gh api 'unterminated",
+            "sh -c 'gh api -X POST repos/o/r'",
+            "bash <<'EOF'\ngh api -X POST repos/o/r\nEOF",
         ] {
             let out = run(write);
             assert!(out.contains(&decision("ask")), "{write}: {out}");
