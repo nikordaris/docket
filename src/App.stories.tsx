@@ -302,13 +302,14 @@ export const DocketAgents: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("agents"));
-    await userEvent.click(await c.findByText("plan.md"));
+    await userEvent.click(await c.findByText("plan"));
+    await userEvent.click(await c.findByText("AGENTS.md"));
     // CodeMirror renders only the lines in view and splits each line into highlight spans, so match
     // whole lines near the top: the prompt body is out of view.
     const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
     await line(/^description: Researches the item and writes the plan/);
     await line(/^disallowedTools: Edit, Write, NotebookEdit$/);
-    await c.findByText("plan.settings.json");
+    await c.findByText("settings.json");
   },
 };
 

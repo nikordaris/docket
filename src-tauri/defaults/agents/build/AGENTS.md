@@ -1,7 +1,7 @@
 ---
 # Claude Code's subagent format. `tools` and `disallowedTools` say which tools it has; without Edit
 # or Write it can't change the item's workspace (its worktrees). What else it may do (permission
-# rules, network, secrets) is in build.settings.json, in Claude's settings.json format. Docket's own
+# rules, network, secrets) is in settings.json beside this file, in Claude's settings.json format. Docket's own
 # files stay locked, and merging or publishing always asks, whatever these say.
 name: build
 description: Works on the item in its workspace with you. Researches, plans, builds, and keeps the item doc.

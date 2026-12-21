@@ -67,8 +67,8 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          `session`, `docket`), `item.md` (the source's copy of the item) and `notes/*.md`.\n\
          - `items.json`: an index of the docket, newest first. Docket rewrites it on every change; read it, don't \
          edit it.\n\
-         - `agents/<name>.md`: the docket's agents, as Claude Code subagent files (frontmatter: `description`, \
-         `tools`, `disallowedTools`, `model`; body: its instructions), each with `agents/<name>.settings.json` in \
+         - `agents/<name>/`: the docket's agents, a folder each: `AGENTS.md`, a Claude Code subagent file (frontmatter: \
+         `description`, `tools`, `disallowedTools`, `model`; body: its instructions), and `settings.json` in \
          Claude's settings format saying what else it may do (permission rules, network, secrets). Each item's session runs `build`. `worker.md`: which agents an item's worker may \
          start on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app; \
          you can't, but can suggest changes.\n\

@@ -1,7 +1,7 @@
 //! Agents: what a session is for and what it may do, declared per docket in Claude's own formats.
 //!
-//! An agent is `dockets/<d>/agents/<name>.md`, a Claude Code subagent file, plus an optional
-//! `agents/<name>.settings.json` in Claude's `settings.json` format. Docket ships `plan`
+//! An agent is a folder, `dockets/<d>/agents/<name>/`: `AGENTS.md`, a Claude Code subagent file,
+//! and an optional `settings.json` in Claude's `settings.json` format. Docket ships `plan`
 //! (researches and plans, changes no code) and `build` (works on the item end to end), in
 //! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. Each item's
 //! session runs `build` (`flow::AGENT`). The user can add more. When a default changes, the old
@@ -13,7 +13,7 @@
 //!
 //! ```yaml
 //! ---
-//! name: review                    # optional; must be the file's name
+//! name: review                    # optional; must be the folder's name
 //! description: what it's for
 //! tools: Read, Grep, Bash         # optional: only these tools (a list works too)
 //! disallowedTools: Edit, Write    # optional: never these
@@ -27,7 +27,7 @@
 //! frontmatter is instructions with Claude's defaults; an empty body means Docket's default for
 //! `plan` and `build`. `<!-- comments -->` aren't sent.
 //!
-//! `<name>.settings.json` holds everything else, as Claude settings: `permissions` rules,
+//! `settings.json` holds everything else, as Claude settings: `permissions` rules,
 //! `sandbox.network.allowedDomains` (the only hosts its shell commands reach),
 //! `sandbox.credentials.envVars`, `hooks`, `env`. With no file, the agent gets no network and
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
@@ -54,6 +54,9 @@
 //!   between Docket and Claude Code, and Docket applies it to the session rather than translating
 //!   it. Dockets from before (`filesystem`, `network`, `secrets`, `outputs` in the frontmatter) are
 //!   converted on start ([`ensure_defaults`]).
+//! - A folder per agent rather than `<name>.md` beside `<name>.settings.json`: an agent's files stay
+//!   together, and it has room for more of them. Flat `agents/<name>.md` files from before move into
+//!   their folder on start.
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
@@ -64,13 +67,13 @@ pub const PLAN: &str = "plan";
 pub const BUILD: &str = "build";
 /// `agents/` in a docket's folder.
 pub const AGENTS: &str = "agents";
-/// The defaults, as each docket starts with them: name, `.md`, `.settings.json`.
+/// The defaults, as each docket starts with them: name, `AGENTS.md`, `settings.json`.
 pub const DEFAULTS: &[(&str, &str, &str)] = &[
-    (PLAN, include_str!("../defaults/agents/plan.md"), include_str!("../defaults/agents/plan.settings.json")),
-    (BUILD, include_str!("../defaults/agents/build.md"), include_str!("../defaults/agents/build.settings.json")),
+    (PLAN, include_str!("../defaults/agents/plan/AGENTS.md"), include_str!("../defaults/agents/plan/settings.json")),
+    (BUILD, include_str!("../defaults/agents/build/AGENTS.md"), include_str!("../defaults/agents/build/settings.json")),
 ];
-/// Earlier versions of the defaults' `.md`, word for word. A docket's agent file that still equals
-/// one was never edited, so it becomes the current default.
+/// Earlier versions of the defaults, word for word, as the flat `agents/<name>.md` they were. A
+/// docket's agent file that still equals one was never edited, so it becomes the current default.
 const PREVIOUS: &[(&str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/previous/plan-1.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-1.md")),
@@ -79,7 +82,9 @@ const PREVIOUS: &[(&str, &str)] = &[
 ];
 /// Where dockets kept their opening prompts before agents. Moved into `agents/` on start.
 const OLD_PROMPTS: &str = "prompts";
-pub const SETTINGS_EXT: &str = "settings.json";
+/// An agent's files in its folder.
+pub const FILE: &str = "AGENTS.md";
+pub const SETTINGS: &str = "settings.json";
 
 /// Env vars kept from every session's shell commands unless its agent lists them in
 /// `sandbox.credentials.envVars`.
@@ -194,7 +199,7 @@ pub struct Agent {
     pub model: Option<String>,
     /// The body, as written (comments and all).
     pub prompt: String,
-    /// `<name>.settings.json`, a JSON object; `{}` when there is none.
+    /// Its `settings.json`, a JSON object; `{}` when there is none.
     pub settings: Value,
 }
 
@@ -254,7 +259,7 @@ pub fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
-/// Parse an agent: its `.md` and, if it has one, its `.settings.json`.
+/// Parse an agent: its `AGENTS.md` and, if it has one, its `settings.json`.
 pub fn parse(name: &str, text: &str, settings: Option<&str>) -> Result<Agent, String> {
     let (front, body) = split_frontmatter(text);
     let f: Front = match front {
@@ -262,7 +267,7 @@ pub fn parse(name: &str, text: &str, settings: Option<&str>) -> Result<Agent, St
         _ => Front::default(),
     };
     if f.name.as_ref().is_some_and(|n| n != name) {
-        return Err(format!("agent `{name}`: its `name` must be `{name}`, the file's name"));
+        return Err(format!("agent `{name}`: its `name` must be `{name}`, its folder's name"));
     }
     let settings = match settings {
         Some(s) => match serde_json::from_str::<Value>(s) {
@@ -293,12 +298,14 @@ pub fn dir(store: &Store, docket: &str) -> PathBuf {
     store.docket_dir(docket).join(AGENTS)
 }
 
+/// `agents/<name>/AGENTS.md`.
 pub fn path(store: &Store, docket: &str, name: &str) -> PathBuf {
-    dir(store, docket).join(format!("{name}.md"))
+    dir(store, docket).join(name).join(FILE)
 }
 
+/// `agents/<name>/settings.json`.
 pub fn settings_path(store: &Store, docket: &str, name: &str) -> PathBuf {
-    dir(store, docket).join(format!("{name}.{SETTINGS_EXT}"))
+    dir(store, docket).join(name).join(SETTINGS)
 }
 
 fn read_opt(p: &std::path::Path) -> Result<Option<String>, String> {
@@ -320,13 +327,14 @@ pub fn load(store: &Store, docket: Option<&str>, name: &str) -> Result<Agent, St
     parse(name, &text, settings.as_deref()).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// Every agent of `docket`: the names of its `agents/*.md`, sorted.
+/// Every agent of `docket`: the folders in its `agents/` with an `AGENTS.md`, sorted.
 pub fn names(store: &Store, docket: &str) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir(store, docket))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(String::from))
+        .filter(|e| e.path().join(FILE).is_file())
+        .filter_map(|e| e.file_name().to_str().map(String::from))
         .collect();
     v.sort();
     v
@@ -373,7 +381,7 @@ fn old_output(s: &str) -> Option<Output> {
     })
 }
 
-/// An agent file in the format from before, converted: its new `.md` and `.settings.json`, doing
+/// An agent file in the format from before, converted: its new `AGENTS.md` and `settings.json`, doing
 /// what it did. `None` when it isn't one (no frontmatter, or one in Claude's format).
 fn convert_old(name: &str, text: &str) -> Option<(String, String)> {
     let (front, body) = split_frontmatter(text);
@@ -416,23 +424,62 @@ fn convert_old(name: &str, text: &str) -> Option<(String, String)> {
     Some((md, serde_json::to_string_pretty(&settings).unwrap() + "\n"))
 }
 
-/// Write the default agents into `docket`'s `agents/`, leaving any the user changed. A file that is
-/// still an earlier default, unedited, becomes the current one ([`PREVIOUS`]). An agent in the
-/// format from before is converted to Claude's formats, doing what it did. An opening prompt left in
-/// the old `prompts/` that the user changed becomes its agent's body under the default frontmatter;
-/// then `prompts/` goes.
+/// Write each file, making its folder.
+fn write_all(files: &[(PathBuf, &str)]) -> io::Result<()> {
+    for (p, text) in files {
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        write_atomic(p, text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Move the flat `agents/<name>.md` (and `<name>.settings.json`) from before into
+/// `agents/<name>/`: an unedited earlier default ([`PREVIOUS`]) is dropped, so the current default
+/// takes its place; one in the format from before is converted; anything else moves as it is.
+fn move_flat(store: &Store, docket: &str) -> io::Result<()> {
+    let dir = dir(store, docket);
+    let flat: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)?
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".md")?.to_string(), e.path())))
+        .collect();
+    for (name, p) in flat {
+        let text = std::fs::read_to_string(&p)?;
+        let old_settings = dir.join(format!("{name}.{SETTINGS}"));
+        let unedited = PREVIOUS.iter().any(|(n, was)| *n == name && *was == text);
+        if !unedited && !path(store, docket, &name).exists() {
+            match convert_old(&name, &text) {
+                Some((md, settings)) => write_all(&[(path(store, docket, &name), &md), (settings_path(store, docket, &name), &settings)])?,
+                None => {
+                    write_all(&[(path(store, docket, &name), &text)])?;
+                    if let Ok(s) = std::fs::read_to_string(&old_settings) {
+                        write_all(&[(settings_path(store, docket, &name), &s)])?;
+                    }
+                }
+            }
+        }
+        std::fs::remove_file(&p)?;
+        let _ = std::fs::remove_file(&old_settings);
+    }
+    Ok(())
+}
+
+/// Write the default agents into `docket`'s `agents/`, leaving any the user changed. Agents from
+/// before move into their folders ([`move_flat`]), and an edited one in the format from before is
+/// converted to Claude's formats, doing what it did. An opening prompt left in the old `prompts/`
+/// that the user changed becomes its agent's body under the default frontmatter; then `prompts/`
+/// goes.
 pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
     let dir = dir(store, docket);
     std::fs::create_dir_all(&dir)?;
+    move_flat(store, docket)?;
     let old_dir = store.docket_dir(docket).join(OLD_PROMPTS);
     for (name, text, settings) in DEFAULTS {
-        let p = dir.join(format!("{name}.md"));
+        let p = path(store, docket, name);
         let s = settings_path(store, docket, name);
         let old = old_dir.join(format!("{name}.md"));
-        if std::fs::read_to_string(&p).is_ok_and(|t| PREVIOUS.iter().any(|(n, was)| n == name && *was == t)) {
-            write_atomic(&p, text.as_bytes())?;
-            write_atomic(&s, settings.as_bytes())?;
-        }
         if !p.exists() {
             let default = builtin(name).unwrap();
             let defaults: Vec<String> = std::iter::once(default.prompt.clone())
@@ -447,9 +494,9 @@ pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
                 Some(body) => format!("---\n{}---\n{body}", split_frontmatter(text).0.unwrap_or_default()),
                 None => text.to_string(),
             };
-            write_atomic(&p, out.as_bytes())?;
+            write_all(&[(p.clone(), &out)])?;
             if !s.exists() {
-                write_atomic(&s, settings.as_bytes())?;
+                write_all(&[(s.clone(), settings)])?;
             }
         }
         if old.exists() {
@@ -457,17 +504,6 @@ pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
         }
     }
     let _ = std::fs::remove_dir(&old_dir); // only if empty: anything else there is the user's
-    for name in names(store, docket) {
-        let p = path(store, docket, &name);
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        if let Some((md, settings)) = convert_old(&name, &text) {
-            let s = settings_path(store, docket, &name);
-            if !s.exists() {
-                write_atomic(&s, settings.as_bytes())?;
-            }
-            write_atomic(&p, md.as_bytes())?;
-        }
-    }
     Ok(())
 }
 
@@ -566,27 +602,44 @@ mod tests {
         assert_eq!(b.settings, json!({}));
     }
 
+    /// Write a flat `agents/<name>.md`, as dockets had before agents were folders.
+    fn flat(store: &Store, name: &str, text: &str) {
+        std::fs::create_dir_all(dir(store, "web")).unwrap();
+        std::fs::write(dir(store, "web").join(format!("{name}.md")), text).unwrap();
+    }
+
     #[test]
     fn an_unedited_earlier_default_becomes_todays() {
         let (_t, store) = store();
-        std::fs::create_dir_all(dir(&store, "web")).unwrap();
         for (name, text) in [(PLAN, PREVIOUS[2].1), (BUILD, PREVIOUS[1].1)] {
-            std::fs::write(path(&store, "web", name), text).unwrap();
+            flat(&store, name, text);
         }
         ensure_defaults(&store, "web").unwrap();
         for (name, text, settings) in DEFAULTS {
             assert_eq!(std::fs::read_to_string(path(&store, "web", name)).unwrap(), *text);
             assert_eq!(std::fs::read_to_string(settings_path(&store, "web", name)).unwrap(), *settings);
+            assert!(!dir(&store, "web").join(format!("{name}.md")).exists(), "the flat file is gone");
         }
+        assert_eq!(names(&store, "web"), vec!["build", "plan"]);
+    }
+
+    #[test]
+    fn a_flat_agent_in_claudes_format_moves_into_its_folder() {
+        let (_t, store) = store();
+        flat(&store, "review", "---\ndescription: Reviews\n---\nReview it.\n");
+        std::fs::write(dir(&store, "web").join("review.settings.json"), r#"{"env":{"A":"1"}}"#).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        let r = load(&store, Some("web"), "review").unwrap();
+        assert_eq!((r.description.as_str(), r.settings["env"]["A"].as_str()), ("Reviews", Some("1")));
+        assert!(!dir(&store, "web").join("review.settings.json").exists());
     }
 
     #[test]
     fn an_edited_agent_from_before_is_converted_and_does_what_it_did() {
         let (_t, store) = store();
-        std::fs::create_dir_all(dir(&store, "web")).unwrap();
         let mine = "---\ndescription: Deploys\ntools:\n  allow: [WebSearch, \"Bash(gh pr merge:*)\"]\n  ask: [WebFetch]\nfilesystem: read\nnetwork: [github.com]\nsecrets: [GH_TOKEN]\noutputs: [push, merge]\n---\n<!-- n -->\nDeploy it.\n";
-        std::fs::write(path(&store, "web", "deploy"), mine).unwrap();
-        std::fs::write(path(&store, "web", BUILD), format!("{}\nMine.", PREVIOUS[3].1)).unwrap();
+        flat(&store, "deploy", mine);
+        flat(&store, BUILD, &format!("{}\nMine.", PREVIOUS[3].1));
         ensure_defaults(&store, "web").unwrap();
 
         let d = load(&store, Some("web"), "deploy").unwrap();
@@ -619,14 +672,15 @@ mod tests {
         assert_eq!(load(&store, None, PLAN).unwrap(), builtin(PLAN).unwrap());
         assert_eq!(load(&store, Some("web"), BUILD).unwrap(), builtin(BUILD).unwrap());
         assert!(load(&store, Some("web"), "deploy").unwrap_err().contains("no agent `deploy`"));
-        std::fs::create_dir_all(dir(&store, "web")).unwrap();
+        std::fs::create_dir_all(dir(&store, "web").join("deploy")).unwrap();
         std::fs::write(path(&store, "web", "deploy"), "---\noutputs: [ship]\n---\n").unwrap();
         let e = load(&store, Some("web"), "deploy").unwrap_err();
-        assert!(e.contains("deploy.md"), "names the file: {e}");
+        assert!(e.contains("deploy/AGENTS.md"), "names the file: {e}");
         std::fs::write(path(&store, "web", "deploy"), "Deploy.").unwrap();
         std::fs::write(settings_path(&store, "web", "deploy"), "nope").unwrap();
         assert!(load(&store, Some("web"), "deploy").is_err(), "broken settings are an error");
         // An emptied body sends the default's instructions.
+        std::fs::create_dir_all(dir(&store, "web").join(PLAN)).unwrap();
         std::fs::write(path(&store, "web", PLAN), "---\ndisallowedTools: Edit\n---\n<!-- nothing -->\n").unwrap();
         assert!(load(&store, Some("web"), PLAN).unwrap().instructions().contains("Change no code."));
         assert_eq!(names(&store, "web"), vec!["deploy", "plan"]);

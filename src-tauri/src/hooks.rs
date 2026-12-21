@@ -3,7 +3,7 @@
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
 //!
 //! What a session may do comes from its agent (`agent.rs`): its tools, and its Claude settings
-//! (`<name>.settings.json`). Docket merges a baseline over those that the agent can't turn off.
+//! (`agents/<name>/settings.json`). Docket merges a baseline over those that the agent can't turn off.
 //!
 //! # Sandbox
 //!
