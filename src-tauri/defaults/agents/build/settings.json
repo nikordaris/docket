@@ -33,6 +33,18 @@
         "sum.golang.org"
       ]
     },
-    "enableWeakerNetworkIsolation": true
+    "enableWeakerNetworkIsolation": true,
+    "filesystem": {
+      "allowRead": [
+        "~/.rustup",
+        "~/.cargo/bin",
+        "~/.nvm",
+        "~/.volta",
+        "~/.bun",
+        "~/.pyenv",
+        "~/.local/bin",
+        "~/go/bin"
+      ]
+    }
   }
 }

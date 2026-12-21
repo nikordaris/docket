@@ -14,8 +14,12 @@
 //! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden unless the agent's
 //!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
 //!   `~/.aws` are always blocked.
-//! - **Reads:** a worker task's agent reads any file with its Read tool too ([`READ_ANYWHERE`]), as
-//!   its shell commands can; the worker reads only its own folders.
+//! - **Reads:** only the item's folders: its data folder and its workspace plugins' directories
+//!   (e.g. the repo's worktree), for Claude's tools and shell commands alike
+//!   (`blockReadsOutsideWorkingDirectories`; a read elsewhere is refused, not asked). Shell commands
+//!   also read [`TOOL_CONFIGS`], the package caches and the clone's shared `.git`. An agent that
+//!   needs more, such as a toolchain in the home folder, lists it in its settings'
+//!   `sandbox.filesystem.allowRead`.
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
@@ -74,8 +78,10 @@ pub fn package_caches(home: &Path) -> Vec<PathBuf> {
     PACKAGE_CACHES.iter().map(|c| home.join(c)).collect()
 }
 
-/// Lets a worker task's Read (and Grep, Glob) reach any absolute path: `//` is the filesystem root.
-pub const READ_ANYWHERE: &str = "Read(//**)";
+/// What tools read in the home folder outside the item's folders: `gh`'s login and git's config.
+/// With reads kept to the working directories, a shell command can read only these, the package
+/// caches and the clone's shared `.git` besides (see [`sandbox_json`]).
+pub const TOOL_CONFIGS: &[&str] = &[".config/gh", ".gitconfig", ".config/git"];
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
@@ -127,6 +133,13 @@ pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 /// worktrees) and the shared `.git` of each are writable, so commits work, except that `.git`'s
 /// hooks and config, which could run code later. Otherwise `dirs` can't be written.
 pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    // Shell commands read only the working directories and these (reads are kept to the item's folders).
+    let mut read: Vec<PathBuf> = dirs.iter().filter_map(|d| common_git_dir(d)).collect();
+    if let Some(home) = &home {
+        read.extend(TOOL_CONFIGS.iter().map(|c| home.join(c)));
+        read.extend(package_caches(home));
+    }
     let (allow, deny): (Vec<PathBuf>, Vec<PathBuf>) = if agent.writes_workspace() {
         let git: Vec<PathBuf> = dirs.iter().filter_map(|d| common_git_dir(d)).collect();
         let mut allow: Vec<PathBuf> = dirs.to_vec();
@@ -149,7 +162,7 @@ pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
         "allowUnsandboxedCommands": false,
         "network": { "allowedDomains": [], "strictAllowlist": true },
         "credentials": { "envVars": env },
-        "filesystem": { "allowWrite": allow, "denyWrite": deny },
+        "filesystem": { "allowRead": read, "allowWrite": allow, "denyWrite": deny },
     })
 }
 
@@ -248,13 +261,6 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     if s.agent.writes_workspace() {
         allow.extend(std::iter::once(s.data).chain(s.dirs.iter().map(PathBuf::as_path)).flat_map(|d| edit_rules(&d.join("**"))));
     }
-    // An agent reads files anywhere without a dialog, as its shell commands already can in the
-    // sandbox: research often means a repo or doc outside its folders (a docket with no workspace
-    // plugin has no worktree at all). Secrets stay denied, and deny wins. The worker doesn't get
-    // this: research is its agents' job.
-    if s.task.is_some() {
-        allow.push(READ_ANYWHERE.to_string());
-    }
     let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
     if !s.agent.writes_workspace() {
         deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
@@ -287,6 +293,8 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
         "hooks": hooks,
         "permissions": {
             "defaultMode": "default",
+            // Reads outside the item's folders are refused, not asked: see the module doc.
+            "blockReadsOutsideWorkingDirectories": true,
             "allow": allow,
             "ask": ask,
             "deny": deny,
@@ -465,13 +473,16 @@ mod tests {
     }
 
     #[test]
-    fn a_task_agent_reads_anywhere_but_secrets() {
-        let task = settings_as(&agent(), Some("t1"));
-        assert!(strs(&task["permissions"]["allow"]).contains(&READ_ANYWHERE.to_string()));
-        let deny = strs(&task["permissions"]["deny"]);
-        assert!(SECRET_READS.iter().all(|r| deny.contains(&r.to_string())), "deny wins over the allow");
-        let worker = settings_as(&agent(), None);
-        assert!(!strs(&worker["permissions"]["allow"]).contains(&READ_ANYWHERE.to_string()), "research is the agents' job");
+    fn reads_stay_in_the_items_folders() {
+        for task in [None, Some("t1")] {
+            let v = settings_as(&agent(), task);
+            assert_eq!(v["permissions"]["blockReadsOutsideWorkingDirectories"], true);
+            assert_eq!(v["permissions"]["additionalDirectories"], json!(["/w/code/wt"]));
+            assert!(!strs(&v["permissions"]["allow"]).iter().any(|r| r.starts_with("Read(")), "no read allowed beyond them");
+            let read = strs(&v["sandbox"]["filesystem"]["allowRead"]);
+            assert!(read.iter().any(|p| p.ends_with("/.config/gh")), "gh's login: {read:?}");
+            assert!(!read.iter().any(|p| p.ends_with("/.ssh") || p.ends_with("/.aws")));
+        }
     }
 
     fn strs(v: &serde_json::Value) -> Vec<String> {

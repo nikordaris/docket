@@ -33,7 +33,10 @@
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
 //! `api.github.com` reachable: Docket's hook still asks before any `gh api` call that writes.
 //! `gh` (like other Go tools) also needs `"sandbox": {"enableWeakerNetworkIsolation": true}`, or
-//! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`).
+//! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`). A session reads only the item's
+//! folders (see `hooks.rs`), so a toolchain in the home folder goes in
+//! `sandbox.filesystem.allowRead` (the defaults list rustup, nvm, volta, bun, pyenv, `~/.local/bin`
+//! and `~/go/bin`; not `~/.cargo` itself, which holds a crates.io token).
 //!
 //! # Workspace access
 //!
