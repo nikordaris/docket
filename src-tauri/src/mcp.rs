@@ -129,8 +129,8 @@ impl Caller {
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. Edit notes as \
-                 files; item.md is the source's copy. Answer the user's comment threads on the item doc with \
+                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. item.md is the \
+                 source's copy; agents keep notes in notes/. Answer the user's comment threads on the item doc with \
                  reply_comment, and ask with add_comment; comments.json is Docket's. Start agents for the item's work with \
                  start_agent (list_agents says which the docket has), and follow them with list_tasks, message_agent and \
                  stop_agent."

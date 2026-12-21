@@ -365,7 +365,7 @@ mod tests {
 
     /// The default agent of the item session.
     fn agent() -> Agent {
-        crate::agent::builtin(crate::flow::AGENT).unwrap()
+        crate::agent::builtin(crate::agent::BUILD).unwrap()
     }
 
     /// The default planning agent, which changes no code.
@@ -773,11 +773,31 @@ mod tests {
         // Where the item doc is, so prompts can just say "the item doc", and how to change it.
         assert!(out.contains(&format!("The item doc is {}", item.join("doc.md").display())), "{out}");
         assert!(out.contains("`edit_doc`") && out.contains("`write_doc`") && out.contains("`read_doc`"), "{out}");
-        assert!(out.contains("## Existing work") && out.contains("gh pr checkout"), "{out}");
+        assert!(out.contains("## Existing work") && out.contains("no terminal") && out.contains("`start_agent`"), "{out}");
+        assert!(out.contains("You have started no worker tasks yet."), "{out}");
         assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
         assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         // No GitHub tags: nothing to say about existing PRs.
         assert!(!out.contains("closedByPullRequestsReferences") && !out.contains("Existing work on"), "{out}");
+    }
+
+    #[test]
+    fn a_restarted_worker_is_told_its_tasks() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let item = store.item_dir("s-abc");
+        std::fs::create_dir_all(&item).unwrap();
+        std::fs::write(item.join("item.json"), r#"{"title":"Fix retry loop","status":"in_progress"}"#).unwrap();
+        crate::tasks::add(&store, "s-abc", "plan", "Find the existing PRs.\nThen plan.", vec!["Retries stop".into()], 1).unwrap();
+        crate::tasks::add(&store, "s-abc", "build", "Build it.", vec![], 2).unwrap();
+        crate::tasks::update(&store, "s-abc", "t1", |t| (t.state, t.summary) = (crate::tasks::State::Done, "Plan is in the doc.".into())).unwrap();
+        let p = write_settings(&store, &Tools::current(), "s-abc", &agent(), &item, &[]).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
+        assert!(out.contains("you may have been restarted") && out.contains("`list_tasks`"), "{out}");
+        assert!(out.contains("- t1 (plan, done): Find the existing PRs. Criteria: Retries stop. Last report: Plan is in the doc."), "{out}");
+        assert!(out.contains("- t2 (build, running): Build it."), "{out}");
     }
 
     #[test]

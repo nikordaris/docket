@@ -3,8 +3,8 @@
 //! An agent is a folder, `dockets/<d>/agents/<name>/`: `AGENTS.md`, a Claude Code subagent file,
 //! and an optional `settings.json` in Claude's `settings.json` format. Docket ships `plan`
 //! (researches and plans, changes no code) and `build` (works on the item end to end), in
-//! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. Each item's
-//! session runs `build` (`flow::AGENT`). The user can add more. When a default changes, the old
+//! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. An item's
+//! worker starts them as worker tasks (`session::start_task`). The user can add more. When a default changes, the old
 //! text goes in `defaults/agents/previous/`, so dockets that never edited it get the new one.
 //! Which agents an item's worker may start, and which need the user's approval, is `worker.md`
 //! (see `worker.rs`).

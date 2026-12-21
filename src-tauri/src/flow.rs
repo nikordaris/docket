@@ -11,11 +11,12 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, running the docket's [`AGENT`] agent (see `agent.rs`): it
-//! researches, plans and builds, and keeps the item doc, in one conversation for the item's life.
-//! There are no stages and nothing locks: the work goes back and forth as it needs to, and the
-//! doc's history covers that. The session runs with the agent's instructions as its system prompt;
-//! Start opens it and queues a short opening prompt ([`OPENING`]) the first time only.
+//! Each item has one Claude session, its worker (see `worker.rs`): it plans the item's work, runs
+//! agents to do it, and keeps the item doc with the user. There are no stages and nothing locks:
+//! the work goes back and forth as it needs to, and the doc's history covers that. Start opens the
+//! session and queues a short opening prompt ([`OPENING`]) the first time only; the worker's
+//! instructions are its system prompt. A restarted worker gets no opening prompt: it picks up from
+//! the doc and its tasks.
 //!
 //! # Comments
 //!
@@ -37,8 +38,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The agent every item session runs.
-pub const AGENT: &str = crate::agent::BUILD;
 pub const FLOW_FILE: &str = "flow.json";
 pub const COMMENTS_FILE: &str = "comments.json";
 pub const OUTBOX: &str = "outbox";
@@ -302,9 +301,9 @@ pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// What Start sends the session. What to do is the docket's [`AGENT`] agent's instructions, which
-/// the session runs with as its system prompt (see `agent.rs`); this only starts it.
-pub const OPENING: &str = "The user started work on this item. Begin as your instructions say.";
+/// What Start sends the worker. What to do is in its instructions and session context; this only
+/// starts it.
+pub const OPENING: &str = "The user started work on this item. Read the item and the item doc, and plan the work.";
 
 pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
     OPENING.to_string()

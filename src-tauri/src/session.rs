@@ -101,7 +101,7 @@ fn old_sessions(slug: &str) -> [(String, String); 2] {
 /// since the `dk-…` name says nothing: the item's slug and title, and the worker task, which today
 /// is the agent the session runs.
 pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
-    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::flow::AGENT)]
+    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec()
 }
@@ -234,8 +234,9 @@ pub fn stop_task(store: &Store, herdr: &dyn Herdr, slug: &str, id: &str) -> Resu
     })
 }
 
-/// Open (or attach to) the item's Claude session, in its docket. It runs the docket's
-/// `flow::AGENT` agent and keeps one conversation for the item's life (see `flow.rs`). The
+/// Open (or attach to) the item's Claude session, its worker (see `worker.rs`), in its docket. A
+/// worker that has gone is started again; it picks up from the item doc and its tasks, which keep
+/// running (see `flow.rs`). The
 /// docket's workspace plugins prepare the item's directories now (e.g. a git worktree). An item
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
@@ -332,9 +333,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        // The docket's agent for this session says what it may do (see `agent.rs`).
+        // The item's session is its worker (see `worker.rs`): no terminal, it runs agents.
         let docket = binding.as_ref().map(|b| b.name.as_str());
-        let agent = crate::agent::load(store, docket, crate::flow::AGENT).map_err(OpenError::Agent)?;
+        let agent = crate::worker::agent(store, docket).map_err(OpenError::Agent)?;
         let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
@@ -492,7 +493,7 @@ pub(crate) mod tests {
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         let want = |title: &str| {
-            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::flow::AGENT)]
+            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .to_vec()
         };
@@ -577,8 +578,8 @@ pub(crate) mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
-        assert!(calls[2].ends_with(" --agent build"), "runs as the docket's agent: {}", calls[2]);
-        assert!(calls[2].contains("--agents {\"build\":{"), "{}", calls[2]);
+        assert!(calls[2].ends_with(" --agent worker"), "runs as the item's worker: {}", calls[2]);
+        assert!(calls[2].contains("\"disallowedTools\":[\"Bash\",\"Edit\",\"Write\",\"NotebookEdit\"]"), "no terminal: {}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
@@ -794,6 +795,29 @@ pub(crate) mod tests {
         assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
         assert!(herdr.calls.lock().unwrap().iter().any(|c| c == &format!("close {slug}-t2")));
         assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Stopped);
+    }
+
+
+    #[test]
+    fn a_worker_that_has_gone_is_rebuilt_and_its_tasks_keep_running() {
+        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
+        start(&store, &herdr, slug, "plan").unwrap();
+        let worker = agent_name(slug);
+        // The worker's Claude exits (killed, or crashed); its task's session doesn't.
+        herdr.agents.lock().unwrap().retain(|a| a != &worker);
+        herdr.dead.lock().unwrap().push(worker.clone());
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        let calls = herdr.calls.lock().unwrap().clone();
+        let starts = |name: &str| calls.iter().filter(|c| c.starts_with(&format!("start {name} "))).count();
+        assert_eq!(starts(&worker), 2, "started again: {calls:?}");
+        assert_eq!(starts(&task_agent(slug, "t1")), 1, "the task wasn't restarted");
+        assert!(herdr.agent_alive(&task_agent(slug, "t1")), "{calls:?}");
+        let closes = calls.iter().filter(|c| *c == &format!("close {slug}-t1")).count();
+        assert_eq!(closes, 1, "only start_task cleared its workspace; reopening didn't");
+        // What it picks up from: the item doc and the task, unchanged.
+        assert_eq!(crate::tasks::read(&store, slug).tasks[0].state, crate::tasks::State::Running);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
+        assert!(v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "no terminal");
     }
 
 }

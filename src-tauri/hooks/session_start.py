@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Claude Code SessionStart hook: tell Claude which Docket item this session is for.
+"""Claude Code SessionStart hook: tell the item's worker which Docket item it is for, and where its
+work stands.
 
 Usage: session_start.py <Docket's item folder> [ignored]
 
-Reads item.json there and context.json (written by Docket when it opens the session: the item's
-data folder and what each workspace plugin prepared for it). Sessions from before one session per
-item pass a second argument (plan or build); it's ignored.
+Reads item.json there, context.json (written by Docket when it opens the session: the item's data
+folder and what each workspace plugin prepared for it) and tasks.json (the worker tasks started so
+far). The worker is stateless: a new or restarted worker picks up from the item doc and these tasks.
+Sessions from before one session per item pass a second argument (plan or build); it's ignored.
 """
 import json
 import os
@@ -20,20 +22,28 @@ def load(path):
         return {}
 
 
-SESSION_RULES = """You are this item's session: you research, plan and build it, working with the user through
-the item doc. The item doc is {doc}. You and the user share it for the item's whole life, and Docket keeps
-every version of it.
-- Read it with the docket `read_doc` tool (or the Read tool). Change it only with the docket `edit_doc` tool
-  (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change; you can't
-  edit the file itself. The user edits it and comments on it too, so read it again before changing it.
-- Write conclusions: what to build and the decisions behind it, then what was built and why, and what changed
-  from the plan. Not progress or step-by-step status.
-- Look for work already done on this item, such as open pull requests that reference it, and start the doc
-  with an "## Existing work" section. For each one: its link, branch (and fork owner, if any), author, last
-  update, what it already does and how far along it is, and its review and CI state. Then say where the work
-  picks up: continue on a PR's branch (name it), build on top of it, or start fresh, and why. If you found
-  none, say so and where you looked. To continue a pull request, check out its branch in the worktree first
-  (`gh pr checkout <number>`) and commit there; pushing asks the user.
+SESSION_RULES = """You are this item's worker: you plan the item's work and run agents to do it, and the user works
+with you through the item doc and this chat. The item doc is {doc}. You and the user share it for the item's whole
+life, and Docket keeps every version of it.
+- You have no terminal and change no code or files yourself. You research with Read, Grep, Glob, WebSearch and
+  WebFetch and the docket tools; agents do the work.
+- Read the doc with the docket `read_doc` tool (or the Read tool). Change it only with the docket `edit_doc` tool
+  (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change. The user edits
+  it and comments on it too, so read it again before changing it.
+- Plan the work as worker tasks: each a piece of work one agent can do, the agent that does it, and the item's
+  criteria it answers for. Write the plan in the doc, and wait for the user to agree before starting agents that
+  change code.
+- `list_agents` says which of the docket's agents you may start: on your own, or once the user approves (they are
+  asked when you call `start_agent`). Start each task with `start_agent`, with complete instructions: the agent
+  sees only those and the item. Follow them with `list_tasks` (each one's summary, state and session status),
+  send more instructions with `message_agent`, and end one with `stop_agent`. Ask agents for status and for
+  evidence for their criteria; they answer with `report_task`.
+- Keep the doc as the record, as conclusions: what to build and the decisions behind it, what each agent did,
+  the evidence for each criterion, and the next action. Not step-by-step status.
+- Have an agent look for work already done on this item first, such as open pull requests that reference it,
+  and start the doc with an "## Existing work" section: for each one its link, branch, author, last update, how
+  far along it is, and its review and CI state, and where the work picks up (continue on a PR's branch, build on
+  it, or start fresh) and why. If none was found, say so and where the agent looked.
 - Decide by default, and record each choice and why in the doc.
 - Ask only about real product or design preferences: a thread on the doc with the docket `add_comment` tool,
   kind="question", and `pick`: what you would choose and why. Then keep working on whatever doesn't depend
@@ -54,7 +64,7 @@ def existing_work(tags):
     if tags.get("issue"):
         n = tags["issue"]
         return "\n".join([
-            f"Existing work on issue #{n} in {repo}: open pull requests that already work on it can be found with",
+            f"Existing work on issue #{n} in {repo}: an agent can find open pull requests that already work on it with",
             f"- `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it)",
             f"- `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and "
             ".source.issue.pull_request) | .source.issue | {number, title, state, html_url}'` (PRs that mention it)",
@@ -65,11 +75,31 @@ def existing_work(tags):
     if tags.get("pr"):
         n = tags["pr"]
         return (
-            f"Existing work: this item is pull request #{n} in {repo}, and its worktree is on the PR's branch. Read it with "
+            f"Existing work: this item is pull request #{n} in {repo}, and its worktree is on the PR's branch. An agent reads it with "
             f"`gh pr view {n} -R {repo} --json title,headRefName,isDraft,reviewDecision,reviews,statusCheckRollup` "
             f"and `gh pr diff {n} -R {repo}`."
         )
     return None
+
+
+def tasks(item):
+    """The worker tasks started so far, from tasks.json, as lines."""
+    started = load(os.path.join(item, "tasks.json")).get("tasks") or []
+    if not started:
+        return ["You have started no worker tasks yet."]
+    out = [
+        "Worker tasks you started (you may have been restarted: pick up from these and the item doc; `list_tasks` "
+        "has their sessions' status now):"
+    ]
+    for t in started:
+        first = (t.get("instructions") or "").strip().splitlines()[:1]
+        line = f"- {t.get('id', '?')} ({t.get('agent', '?')}, {t.get('state', '?')}): {first[0] if first else ''}"
+        if t.get("criteria"):
+            line += " Criteria: " + "; ".join(t["criteria"]) + "."
+        if t.get("summary"):
+            line += f" Last report: {t['summary']}"
+        out.append(line)
+    return out
 
 
 def main():
@@ -90,7 +120,7 @@ def main():
         )
     lines += [
         f"The source's copy of the item is {os.path.join(data, 'item.md')}; read it for context.",
-        f"Put any write-ups, reviews or notes as Markdown files in {os.path.join(data, 'notes')}/ so they show up in Docket's viewer.",
+        f"Agents can put write-ups, reviews or notes as Markdown files in {os.path.join(data, 'notes')}/ so they show up in Docket's viewer; ask them to.",
     ]
     plugins = [p for p in ctx.get("plugins") or [] if p.get("dirs") or p.get("context")]
     if plugins:
@@ -119,6 +149,7 @@ def main():
     if found:
         lines.append(found)
     lines.append(SESSION_RULES.format(doc=os.path.join(data, "doc.md")))
+    lines += tasks(item)
     lines.append(THREAD_RULES)
     print("\n".join(lines))
 
