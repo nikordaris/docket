@@ -83,7 +83,8 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
 
 /** What a docket context's file tree shows: only what the user configures.
  * - A docket (`root` is `dockets/<name>`): `docket.json`, `sources.json`, the `items.json` index and
- *   `worker.md` and `agents/` (what its items' sessions are for and may do, for the user to edit).
+ *   `worker.md` and `agents/` (each agent's folder, `agents/<name>/` with `AGENTS.md` and `settings.json`:
+ *   what it's for and may do, for the user to edit).
  *   Its `items/` (each item has its own tree) and workspace plugin folders (clones, worktrees) are hidden.
  * - Every docket (`root` is the Docket folder): the plugin folders and each docket's files as above.
  *   Hidden: `.internal/` (Docket's hook scripts, session settings and plugin enable records), `items/`,
@@ -92,8 +93,8 @@ export function docketVisible(root: string, path: string, scope: "docket" | "all
   if (!path.startsWith(root + "/")) return false;
   let parts = path.slice(root.length + 1).split("/");
   const DOCKET_FILES = ["docket.json", "sources.json", "items.json", "worker.md"];
-  // In a docket's folder: its files, and `agents/` with what's in it.
-  const docketOwn = (p: string[]) => (p.length === 1 && (DOCKET_FILES.includes(p[0]) || p[0] === "agents")) || (p.length === 2 && p[0] === "agents");
+  // In a docket's folder: its files, and `agents/` with each agent's folder and its files.
+  const docketOwn = (p: string[]) => (p.length === 1 && (DOCKET_FILES.includes(p[0]) || p[0] === "agents")) || (p.length >= 2 && p.length <= 3 && p[0] === "agents");
   if (scope === "docket") return docketOwn(parts);
   if (parts[0] === "source-plugins" || parts[0] === "workspace-plugins") return true;
   if (parts[0] !== "dockets") return false;
