@@ -392,9 +392,9 @@ export default function App() {
       "Start this item over?\n\n" +
       "This ends its worker and agents, and deletes:\n" +
       "- the worker tasks and what each agent reported\n" +
-      "- the item doc (its History keeps every version)\n" +
+      "- the plan and the item doc (their History keeps every version)\n" +
       "- the item's notes\n" +
-      "- comments and replies on the doc\n\n" +
+      "- comments and replies on the docs\n\n" +
       (item.docket?.dirs.length ? `It also deletes the item's working folders:\n${item.docket.dirs.join("\n")}\n\n` : "") +
       "The item and its source text stay. Start then plans it afresh.";
     if (!(await ask(msg, "Start over"))) return;

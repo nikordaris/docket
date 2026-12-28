@@ -1,7 +1,7 @@
 //! Worker tasks: the worker plan for an item, the agent sessions its worker started, and where each
 //! one stands.
 //!
-//! `items/<slug>/tasks.json` is the record. With the item doc it is everything a worker needs to
+//! `items/<slug>/tasks.json` is the record. With the plan and the item doc it is everything a worker needs to
 //! pick up again after a restart (see `docs/design.md`, "the worker is stateless"):
 //!
 //! ```json
@@ -289,45 +289,11 @@ pub fn submit(store: &Store, slug: &str, plan: Vec<PlannedTask>, version: u32, a
     Ok((approve_locked(store, slug, t.plan.version)?, edited))
 }
 
-/// The planned tasks of `t`, as the plan holds them.
-pub fn planned(t: &Tasks) -> Vec<PlannedTask> {
-    t.tasks
-        .iter()
-        .filter(|x| x.state == State::Planned)
-        .map(|x| PlannedTask {
-            id: x.id.clone(),
-            agent: x.agent.clone(),
-            instructions: x.instructions.clone(),
-            criteria: x.criteria.clone(),
-            depends_on: x.depends_on.clone(),
-        })
-        .collect()
-}
-
-/// Record plan version `t.plan.version` in the item's history (`itemdoc::PLAN`), once it changed.
-pub fn record(tools: &crate::tools::Tools, store: &Store, slug: &str, t: &Tasks) -> Result<(), String> {
-    let by = t.plan.by.unwrap_or(Author::Claude);
-    let who = match by {
-        Author::You => "your edits",
-        Author::Claude => "proposed by the worker",
-    };
-    let text = serde_json::to_string_pretty(&planned(t)).unwrap() + "\n";
-    crate::itemdoc::record_plan(tools, store, slug, &text, by, &format!("Version {}: {who}", t.plan.version)).map(|_| ())
-}
-
-/// An earlier plan version from its history (`plan.json`), as your edit to propose again: tasks
-/// that have started since are left out, and so is waiting for them.
-pub fn from_record(text: &str, t: &Tasks) -> Result<Vec<PlannedTask>, String> {
-    let plan: Vec<PlannedTask> = serde_json::from_str(text).map_err(|e| format!("that plan version can't be read: {e}"))?;
-    let started: BTreeSet<&str> = t.tasks.iter().filter(|x| x.state != State::Planned).map(|x| x.id.as_str()).collect();
-    Ok(plan.into_iter().filter(|p| !started.contains(p.id.as_str())).collect())
-}
-
 /// What the worker is told when you approve the plan.
 pub fn approved_prompt(t: &Tasks, edited: bool) -> String {
     let mut p = format!("The user approved worker plan version {}", t.plan.version);
     p.push_str(if edited { ", with their edits: follow the plan as it is now, not as you proposed it.\n" } else { ".\n" });
-    p.push_str("Start each planned task with start_agent and its `task` id once the tasks it waits for are done, and keep the item doc up to date.\n");
+    p.push_str("Start each planned task with start_agent and its `task` id once the tasks it waits for are done, and keep the item doc up to date as the record of the work.\n");
     for x in t.tasks.iter().filter(|x| x.state == State::Planned) {
         p.push_str(&format!("\n- {} ({})", x.id, x.agent));
         if !x.depends_on.is_empty() {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ITEM_DOC, type HistoryDoc, type Version } from "./lib/api";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
@@ -14,10 +14,9 @@ export function when(at: number, now = Date.now() / 1000): string {
 }
 
 /**
- * One doc's history: every version of the item doc, the brief or the worker plan, newest first, with
- * who made it. Picking one shows it: a Markdown doc with what differs from the current one
- * highlighted, or the plan as `render` draws it. Restoring it adds it as a new version; nothing in the
- * history is ever lost.
+ * One doc's history: every version of the item doc, the plan or the brief, newest first, with who
+ * made it. Picking one shows it, with what differs from the current text highlighted. Restoring it
+ * adds it as a new version; nothing in the history is ever lost.
  */
 export function History(props: {
   slug: string;
@@ -25,10 +24,6 @@ export function History(props: {
   doc?: HistoryDoc;
   /** Its current text, to compare with (and to reload the list when it changes). */
   current: string | null;
-  /** How to show a version that isn't Markdown (the plan). */
-  render?: (text: string) => ReactNode;
-  /** What restoring does, said in the confirm. */
-  restoreNote?: string;
   onRestored: () => void;
 }) {
   const { slug } = props;
@@ -61,16 +56,12 @@ export function History(props: {
     };
   }, [slug, doc, picked]);
 
-  const html = useMemo(() => (props.render ? "" : renderMarkdownLines(text ?? "")), [text, props.render]);
-  const differs = useMemo(
-    () => (props.render || text === null || props.current === null ? new Set<number>() : changedLines(props.current, text)),
-    [text, props.current, props.render],
-  );
+  const html = useMemo(() => renderMarkdownLines(text ?? ""), [text]);
+  const differs = useMemo(() => (text === null || props.current === null ? new Set<number>() : changedLines(props.current, text)), [text, props.current]);
   const latest = versions?.[0]?.id;
 
   const restore = async (v: Version) => {
-    const note = props.restoreNote ?? "It becomes the doc's newest version; nothing is lost.";
-    if (!(await ask(`Restore the version from ${when(v.at)} ("${v.summary}")? ${note}`, "Restore"))) return;
+    if (!(await ask(`Restore the version from ${when(v.at)} ("${v.summary}")? It becomes the doc's newest version; nothing is lost.`, "Restore"))) return;
     try {
       await api.restoreDoc(slug, v.id, doc);
       props.onRestored();
@@ -108,7 +99,7 @@ export function History(props: {
       <div className="doc-main">
         {chosen && (
           <div className="doc-tools">
-            <span className="muted">{chosen.id === latest ? "The current version." : props.render ? "An earlier version." : "Highlighted: what differs from the current doc."}</span>
+            <span className="muted">{chosen.id === latest ? "The current version." : "Highlighted: what differs from the current doc."}</span>
             {chosen.id !== latest && (
               <button className="primary" onClick={() => restore(chosen)}>
                 Restore this version
@@ -118,8 +109,6 @@ export function History(props: {
         )}
         {text === null ? (
           <div className="doc-empty muted">Pick a version to see it.</div>
-        ) : props.render ? (
-          props.render(text)
         ) : (
           <div
             className="doc"

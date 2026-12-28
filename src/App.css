@@ -337,6 +337,19 @@ tr.reviewing td { background: var(--sel); }
 .sessions-menu > button { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .sessions-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); padding: 4px; }
 
+/* The plan: its doc (with threads), its worker tasks under it, and Submit plan above */
+.plan-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.plan-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
+.plan-bar .muted { flex: 1; min-width: 0; }
+.doc-main.scrolls { overflow: auto; }
+.doc-main.scrolls .doc { flex: none; overflow: visible; }
+.doc-main.scrolls .doc-empty { flex: none; }
+.plan-tasks { border-top: 1px solid var(--line); margin: 0 24px; padding: 12px 0 32px; }
+.plan-tasks > header { display: flex; align-items: center; gap: 8px; }
+.plan-tasks > header h3 { margin: 0; font-size: 14px; flex: 1; }
+.plan-tasks .plan-graph { flex: none; overflow-x: auto; overflow-y: visible; padding: 12px 0; }
+.plan-tasks .plan-editor { flex: none; overflow: visible; padding: 12px 0; }
+
 /* The worker plan: worker tasks in columns, arrows to the tasks that wait for them */
 .plan-graph { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; gap: 40px; padding: 16px; align-items: flex-start; }
 .plan-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }

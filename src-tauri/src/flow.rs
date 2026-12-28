@@ -1,9 +1,9 @@
-//! An item's work with its Claude session: the comment threads on the item doc, what you've seen
-//! of it, and getting comments and the opening prompt to the session.
+//! An item's work with its Claude session: the comment threads on the item doc and the plan, what
+//! you've seen of each, and getting comments and the opening prompt to the session.
 //!
-//! The item doc itself (`doc.md`, and its history) is `itemdoc.rs`. Docket's own state lives in
+//! The docs themselves (`doc.md`, `plan.md`, and their history) are `itemdoc.rs`. Docket's own state lives in
 //! `items/<slug>/`, which the item's session can't edit:
-//! - `flow.json`: whether the session was started, what of the doc you last saw, and the brief as
+//! - `flow.json`: whether the session was started, what of each doc you last saw, and the brief as
 //!   you last submitted it.
 //! - `comments.json`: the threads. Only Docket writes it.
 //! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
@@ -12,9 +12,10 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, its worker (see `worker.rs`): it plans the item's work, runs
-//! agents to do it, and keeps the item doc with the user. There are no stages and nothing locks:
-//! the work goes back and forth as it needs to, and the doc's history covers that. Submitting the
+//! Each item has one Claude session, its worker (see `worker.rs`): it writes the plan with the user,
+//! runs agents to do it, and keeps the item doc. Nothing here locks: the work goes back and forth as
+//! it needs to, and each doc's history covers that. (The item tab opens Review only once the plan
+//! runs; that's the UI's progress, not a rule here.) Submitting the
 //! brief (`brief.md`, see `itemdoc.rs`) starts the work ([`submit_brief`]): it opens the session
 //! and queues the whole brief as its opening prompt; the worker's instructions are its system
 //! prompt. Submitting again sends a running worker only what changed since the last submit, as a
@@ -26,7 +27,8 @@
 //!
 //! # Comments
 //!
-//! You comment on passages of the item doc. Comments queue until Submit, which writes one batch
+//! You comment on passages of the item doc or the plan (`plan.md`); each thread names its doc.
+//! Comments queue until Submit, which writes one batch
 //! to `outbox/`; see `delivery.rs` for how batches reach the session. Claude replies with
 //! `reply_comment` and asks with `add_comment`; only you resolve a thread.
 //!
@@ -37,7 +39,7 @@
 //! which points their threads at it and moves batches left in `outbox/plan` and `outbox/build` into
 //! `outbox/`. Threads made read-only when a plan locked stay read-only. An item that had a stage
 //! past reading counts as started.
-use crate::itemdoc::{BRIEF, DOC};
+use crate::itemdoc::{BRIEF, DOC, PLAN};
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -135,7 +137,8 @@ fn doc_name() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
-    /// Always the item doc (older threads named the plan or the Artifact; see [`migrate`]).
+    /// The item doc or the plan (`plan.md`). Threads of older items that named the plan or the
+    /// Artifact were moved to the item doc by [`migrate`], before today's plan existed.
     #[serde(default = "doc_name")]
     pub doc: String,
     /// The text it's attached to, and the heading above it.
@@ -210,6 +213,10 @@ pub struct FlowView {
     /// The brief's text, and the text you last submitted.
     pub brief: Option<String>,
     pub brief_submitted: Option<String>,
+    /// The plan's text (`plan.md`), what of it you last saw, and who wrote each line.
+    pub plan: Option<String>,
+    pub plan_seen: Option<String>,
+    pub plan_authors: Vec<Author>,
     /// The worker plan and tasks (`tasks.rs`), and the docket's agents with their start policy.
     pub tasks: crate::tasks::Tasks,
     pub agents: Vec<AgentStart>,
@@ -289,21 +296,34 @@ fn write_comments(store: &Store, slug: &str, c: &Comments) -> Result<(), String>
 }
 
 fn check_doc(doc: &str) -> Result<(), String> {
-    if doc == DOC {
+    if doc == DOC || doc == PLAN {
         Ok(())
     } else {
-        Err(format!("no doc `{doc}`: threads are on {DOC}"))
+        Err(format!("no doc `{doc}`: threads are on {DOC} or {PLAN}"))
+    }
+}
+
+/// What to call one of the docs threads are on, to the user and to Claude.
+pub fn doc_label(doc: &str) -> &'static str {
+    if doc == PLAN {
+        "the plan"
+    } else {
+        "the item doc"
     }
 }
 
 /// The doc, what you've seen of it, who wrote each line, and the threads. `doc` and `authors`
-/// come from `itemdoc` (read them first: see [`LOCK`]).
+/// come from `itemdoc` (read them first: see [`LOCK`]); so do `plan` and `plan_authors`, which
+/// the caller fills in.
 pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>, brief: Option<String>) -> FlowView {
     let _g = lock();
     let f = read(store, slug);
     FlowView {
         started: f.started(),
         seen: f.docs.get(DOC).map(|d| d.seen.clone()),
+        plan_seen: f.docs.get(PLAN).map(|d| d.seen.clone()),
+        plan: None,
+        plan_authors: vec![],
         doc,
         authors,
         threads: read_comments(store, slug).threads,
@@ -357,8 +377,9 @@ pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, Strin
 /// What a worker gets when the brief starts its work.
 pub fn brief_prompt(text: &str) -> String {
     format!(
-        "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item and the item doc, \
-         research what you need with agents that change nothing, and propose the worker plan with propose_plan.\n\n<brief>\n{}\n</brief>",
+        "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item, research what you \
+         need with agents that change nothing, then write the plan (write_doc with doc \"plan\") and propose its worker \
+         tasks with propose_plan.\n\n<brief>\n{}\n</brief>",
         text.trim_end()
     )
 }
@@ -415,9 +436,15 @@ pub fn reset(store: &Store, slug: &str) -> Result<(), String> {
 
 /// You looked at the doc: nothing in it is new any more. `text` is what you saw.
 pub fn mark_seen(store: &Store, slug: &str, text: &str) -> Result<(), String> {
+    mark_seen_doc(store, slug, DOC, text)
+}
+
+/// [`mark_seen`] for the item doc or the plan.
+pub fn mark_seen_doc(store: &Store, slug: &str, doc: &str, text: &str) -> Result<(), String> {
+    check_doc(doc)?;
     let _g = lock();
     let mut f = read(store, slug);
-    let d = f.docs.entry(DOC.into()).or_default();
+    let d = f.docs.entry(doc.into()).or_default();
     if d.seen == text {
         return Ok(());
     }
@@ -465,8 +492,8 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
             return Err("a question needs `pick`: what you would choose, and why".into());
         }
     }
-    if !doc_dir(store, slug).join(DOC).exists() {
-        return Err("there's no item doc yet".into());
+    if !doc_dir(store, slug).join(&c.doc).exists() {
+        return Err(format!("there's no {} yet", doc_label(&c.doc).trim_start_matches("the ")));
     }
     let _g = lock();
     let mut all = read_comments(store, slug);
@@ -660,12 +687,13 @@ pub fn render_batch(b: &Batch, dir: &Path) -> String {
     }
     if !b.threads.is_empty() {
         out.push_str(
-            "The user submitted comments on the item doc. Reply to each thread with the docket `reply_comment` \
-             tool (thread id below). Change the doc (with edit_doc or write_doc) or the code only if you agree, or the user asks.\n",
+            "The user submitted comments on the item doc or the plan. Reply to each thread with the docket `reply_comment` \
+             tool (thread id below). Change the doc it's on (with edit_doc or write_doc; `doc: \"plan\"` for the plan) or the \
+             code only if you agree, or the user asks.\n",
         );
     }
     for t in &b.threads {
-        out.push_str(&format!("\nThread {} on the item doc ({})", t.id, dir.join(&t.doc).display()));
+        out.push_str(&format!("\nThread {} on {} ({})", t.id, doc_label(&t.doc), dir.join(&t.doc).display()));
         if let Some(h) = &t.heading {
             out.push_str(&format!(", under \"{h}\""));
         }
@@ -803,7 +831,8 @@ mod tests {
     #[test]
     fn threads_queue_until_submit_and_go_to_the_session() {
         let (_t, store) = setup();
-        assert!(add_comment(&store, SLUG, NewComment { doc: "plan.md".into(), ..comment("x") }, Author::You).unwrap_err().contains("no doc"));
+        assert!(add_comment(&store, SLUG, NewComment { doc: "artifact.md".into(), ..comment("x") }, Author::You).unwrap_err().contains("no doc"));
+        assert!(add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("x") }, Author::You).unwrap_err().contains("no plan yet"));
         let t = add_comment(&store, SLUG, comment("use middleware instead"), Author::You).unwrap();
         assert_eq!((t.doc.as_str(), t.messages[0].state), (DOC, MsgState::Queued));
         reply(&store, SLUG, &t.id, "and log it", Author::You).unwrap();

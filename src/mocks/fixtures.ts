@@ -47,6 +47,9 @@ export const emptyFlow = (): Flow => ({
   doc: null,
   seen: null,
   authors: [],
+  plan: null,
+  planSeen: null,
+  planAuthors: [],
   threads: [],
   brief: null,
   briefSubmitted: null,
@@ -73,14 +76,6 @@ export const RATE_LIMIT_TASKS: Task[] = [
   task("t3", "build", "planned", "Let API keys raise their limit: read the key's tier and use its rate.", ["Keys on the partner tier get 600 a minute"], ["t1"]),
   task("t4", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"]),
 ];
-
-/** Planned tasks as `plan.json` records each plan version. */
-const planJson = (tasks: Task[]) =>
-  JSON.stringify(
-    tasks.filter((t) => t.state === "planned").map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: t.criteria, dependsOn: t.dependsOn ?? [] })),
-    null,
-    2,
-  ) + "\n";
 
 /** The checkout item's plan, approved and under way. */
 export const CHECKOUT_TASKS: Task[] = [
@@ -214,18 +209,20 @@ export function defaultState(): State {
   };
   for (const i of items) for (const d of docs[i.slug]) files[`${itemDir(i.slug)}/${d.name}`] = d.content;
 
-  // Checkout is being built (its doc has the plan and what was built so far, and a question from
-  // Claude); the rate-limit item is being planned (a draft and your comment on it).
+  // Checkout is being built (its plan approved, its item doc with what was built so far and a
+  // question from Claude); the rate-limit item is being planned (a plan draft and your comment on it).
   const planning = items[6];
-  const checkoutDoc = `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT}`;
   const rateLimitAuthors = RATE_LIMIT_PLAN.split("\n").map((l) => (l.startsWith("- **Use middleware") ? "you" : "claude") as "you" | "claude");
   const copy = (slug: string) => docs[slug]?.find((d) => d.name === "item.md")?.content ?? null;
   const flows: Record<string, Flow> = {
     [live.slug]: {
       started: true,
-      doc: checkoutDoc,
-      seen: `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT_SEEN}`,
+      doc: CHECKOUT_ARTIFACT,
+      seen: CHECKOUT_ARTIFACT_SEEN,
       authors: [],
+      plan: CHECKOUT_PLAN,
+      planSeen: CHECKOUT_PLAN,
+      planAuthors: [],
       threads: CHECKOUT_THREADS,
       brief: copy(live.slug),
       briefSubmitted: copy(live.slug),
@@ -234,10 +231,13 @@ export function defaultState(): State {
     },
     [planning.slug]: {
       started: true,
-      doc: RATE_LIMIT_PLAN,
+      doc: null,
+      seen: null,
+      authors: [],
+      plan: RATE_LIMIT_PLAN,
       // Claude added the API-key line since you looked; the middleware line is yours.
-      seen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
-      authors: rateLimitAuthors,
+      planSeen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
+      planAuthors: rateLimitAuthors,
       threads: [RATE_LIMIT_THREAD],
       brief: copy(planning.slug),
       briefSubmitted: copy(planning.slug),
@@ -251,19 +251,15 @@ export function defaultState(): State {
   });
   const versions: Record<string, { version: Version; text: string }[]> = {
     [live.slug]: [
-      v("c3a1f0e9b2d4c6a8e0f1a2b3c4d5e6f708192a3b", "claude", 4, "Recorded the cart restore and the expired-token notice", checkoutDoc),
-      v("b2f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a392", "claude", 38, "Started the build notes", `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT_SEEN}`),
-      v("a1e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281", "claude", 70, "Wrote the plan", CHECKOUT_PLAN),
+      v("c3a1f0e9b2d4c6a8e0f1a2b3c4d5e6f708192a3b", "claude", 4, "Recorded the cart restore and the expired-token notice", CHECKOUT_ARTIFACT),
+      v("b2f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a392", "claude", 38, "Started the build notes", CHECKOUT_ARTIFACT_SEEN),
     ],
-    [planning.slug]: [
+    [`${live.slug}:plan.md`]: [v("a1e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281", "claude", 70, "Wrote the plan", CHECKOUT_PLAN)],
+    // The plan's versions: you added the middleware decision, then the worker the API-key limit.
+    [`${planning.slug}:plan.md`]: [
       v("f6d5c4b3a2918071f6e5d4c3b2a1908f7e6d5c4b", "claude", 3, "Added per-key limits", RATE_LIMIT_PLAN),
-      v("e5c4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a", "you", 12, "Edited the doc", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "")),
+      v("e5c4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a", "you", 12, "Edited the plan", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "")),
       v("d4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a29", "claude", 25, "Wrote the plan", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "").replace(/^- \*\*Use middleware.*\n/m, "")),
-    ],
-    // The plan's versions (`plan.json`): the worker added the API-key task in version 2.
-    [`${planning.slug}:plan.json`]: [
-      v("0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e", "claude", 2, "Version 2: proposed by the worker", planJson(RATE_LIMIT_TASKS)),
-      v("0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d", "claude", 20, "Version 1: proposed by the worker", planJson(RATE_LIMIT_TASKS.filter((t) => t.id !== "t3").map((t) => ({ ...t, dependsOn: t.dependsOn?.filter((d) => d !== "t3") })))),
     ],
     [`${live.slug}:brief.md`]: [
       v("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d", "you", 80, "Started the brief from the item", copy(live.slug) ?? ""),
@@ -368,7 +364,7 @@ const CHECKOUT_QUESTION: Thread = {
 };
 
 // Threads in every state: Claude's question, your unsent comment, an answered one you accepted, one
-// whose passage was rewritten, and a plan thread left open at the lock (read-only now).
+// whose passage was rewritten, and one on the plan, answered and accepted.
 const CHECKOUT_THREADS: Thread[] = [
   CHECKOUT_QUESTION,
   {
@@ -412,14 +408,17 @@ const CHECKOUT_THREADS: Thread[] = [
   },
   {
     id: "t5",
-    doc: "doc.md",
+    doc: "plan.md",
     quote: "No server change is needed, and the cart is small.",
     heading: "Decisions",
     by: "you",
     kind: "comment",
-    resolved: false,
-    readonly: true,
-    messages: [{ id: "m7", author: "you", body: "Do we hit the localStorage quota with big carts?", at: NOW / 1000 - 50 * 60, state: "delivered" }],
+    resolved: true,
+    readonly: false,
+    messages: [
+      { id: "m7", author: "you", body: "Do we hit the localStorage quota with big carts?", at: NOW / 1000 - 50 * 60, state: "delivered" },
+      { id: "m8", author: "claude", body: "No: a 50-item cart is about 6 KB, far under the 5 MB quota.", at: NOW / 1000 - 49 * 60, state: "delivered" },
+    ],
   },
 ];
 
@@ -446,7 +445,7 @@ ${RATE_LIMIT_KEYS}
 
 const RATE_LIMIT_THREAD: Thread = {
   id: "t1",
-  doc: "doc.md",
+  doc: "plan.md",
   quote: "60 requests a minute, burst of 20.",
   heading: "Decisions",
   by: "you",

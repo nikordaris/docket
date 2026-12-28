@@ -93,14 +93,6 @@ function addDocVersion(s: State, slug: string, doc: string, text: string, author
   list.unshift({ version: { id: (++nextId).toString(16).padStart(40, "0"), author, at: nowSecs(), summary }, text });
 }
 
-/** The planned tasks, as `plan.json` records them. */
-const planRecord = (f: Flow) =>
-  JSON.stringify(
-    f.tasks.tasks.filter((t) => t.state === "planned").map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: t.criteria, dependsOn: t.dependsOn ?? [] })),
-    null,
-    2,
-  ) + "\n";
-
 /** End the item's session, as `session::close_item`. */
 function closeSession(s: State, slug: string): string[] {
   const i = item(s, slug);
@@ -177,7 +169,6 @@ export const handlers = {
     if (JSON.stringify(planned) !== before) {
       t.tasks = [...t.tasks.filter((x) => x.state !== "planned"), ...planned];
       t.plan = { ...t.plan, version: t.plan.version + 1, by: "you" };
-      addDocVersion(s, slug, PLAN_DOC, planRecord(flowOf(s, slug)), "you", `Version ${t.plan.version}: your edits`);
     }
     t.plan.approved = t.plan.version;
     changed("items-changed");
@@ -201,14 +192,21 @@ export const handlers = {
     flowOf(s, slug).started = true;
     return startSession(s, slug);
   },
-  saveDoc: ({ slug, text }, s) => {
-    addVersion(s, slug, text, "you", "Edited the doc");
-    flowOf(s, slug).seen = text;
+  saveDoc: ({ slug, text, doc }, s) => {
+    if (doc === PLAN_DOC) {
+      const f = flowOf(s, slug);
+      f.plan = f.planSeen = text;
+      addDocVersion(s, slug, PLAN_DOC, text, "you", "Edited the plan");
+    } else {
+      addVersion(s, slug, text, "you", "Edited the doc");
+      flowOf(s, slug).seen = text;
+    }
     changed("items-changed");
   },
-  markSeen: ({ slug }, s) => {
+  markSeen: ({ slug, doc }, s) => {
     const f = flowOf(s, slug);
-    f.seen = f.doc;
+    if (doc === PLAN_DOC) f.planSeen = f.plan;
+    else f.seen = f.doc;
   },
   docHistory: ({ slug, doc }, s) => structuredClone((s.versions[versionsKey(slug, doc)] ?? []).map((v) => v.version)),
   docVersion: ({ slug, id, doc }, s) => {
@@ -224,14 +222,8 @@ export const handlers = {
       f.brief = v.text;
       addDocVersion(s, slug, BRIEF_DOC, v.text, "you", "Edited the brief");
     } else if (doc === PLAN_DOC) {
-      const started = new Set(f.tasks.tasks.filter((t) => t.state !== "planned").map((t) => t.id));
-      const plan: PlannedTask[] = JSON.parse(v.text);
-      f.tasks.tasks = [
-        ...f.tasks.tasks.filter((t) => t.state !== "planned"),
-        ...plan.filter((p) => !started.has(p.id)).map((p): Task => ({ ...p, state: "planned", summary: "", startedAt: 0 })),
-      ];
-      f.tasks.plan = { ...f.tasks.plan, version: f.tasks.plan.version + 1, by: "you" };
-      addDocVersion(s, slug, PLAN_DOC, planRecord(f), "you", `Version ${f.tasks.plan.version}: your edits`);
+      f.plan = f.planSeen = v.text;
+      addDocVersion(s, slug, PLAN_DOC, v.text, "you", `Restored version ${id.slice(0, 7)}`);
     } else {
       addVersion(s, slug, v.text, "you", `Restored version ${id.slice(0, 7)}`);
       f.seen = v.text;
@@ -241,7 +233,7 @@ export const handlers = {
   addComment: ({ slug, comment }, s) => {
     const t: Thread = {
       id: `t${++nextId}`,
-      doc: ITEM_DOC,
+      doc: comment.doc ?? ITEM_DOC,
       quote: comment.quote,
       heading: comment.heading ?? undefined,
       by: "you",

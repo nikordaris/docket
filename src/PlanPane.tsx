@@ -1,13 +1,16 @@
-// The worker plan: the item's worker tasks as a graph, in columns by what each one waits for
-// (`lib/plangraph.ts`), with every task's agent and its start policy, instructions, criteria and
-// state. The worker proposes the plan (`propose_plan`); you check it shows the worker understood the
-// brief, can edit it, and approve it with Submit plan. Agents that change the workspace start only
-// as tasks of the plan you approved (see `src-tauri/src/tasks.rs`); a new proposal waits for you again.
-// The full map is always shown.
+// The plan: the worker's Markdown plan for the item's work (`plan.md`), which you edit and comment on
+// to refine it with the worker (`DocPane.tsx`, its threads go to the worker like the item doc's), and
+// under it the worker tasks that carry it out as a graph, in columns by what each one waits for
+// (`lib/plangraph.ts`), with every task's agent and its start policy, instructions, criteria and state.
+// The worker writes the plan and proposes the tasks (`propose_plan`); you can edit both, and approve
+// with Submit plan. Agents that change the workspace start only as tasks of the plan you approved
+// (see `src-tauri/src/tasks.rs`); a new proposal waits for you again. The full map is always shown.
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { api, type AgentStart, type Flow, type PlannedTask, type Task } from "./lib/api";
+import { api, PLAN_DOC, type AgentStart, type Flow, type PlannedTask, type Task } from "./lib/api";
 import { awaitingApproval, editable, layout, nextId, removeTask } from "./lib/plangraph";
+import { DocPane } from "./DocPane";
+import { docThreads, queued } from "./lib/flow";
 
 const START_TEXT: Record<AgentStart["start"], string> = { auto: "starts on its own", approve: "asks you first", "not-allowed": "not allowed" };
 
@@ -35,25 +38,18 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
 
   const state =
     plan.version === 0
-      ? "No worker plan yet: the worker proposes one once it has looked into the brief."
+      ? flow.plan === null
+        ? "No plan yet: the worker writes one once it has looked into the brief."
+        : "The worker is planning. Comment on the plan to refine it with the worker; its tasks come next."
       : waiting
         ? `Version ${plan.version}${plan.by ? `, by ${plan.by === "you" ? "you" : "the worker"},` : ""} is waiting for you. Agents that change the workspace start only once you submit it.`
         : `You approved version ${plan.version}.`;
 
   return (
-    <div className="doc-pane plan-pane">
-      <div className="doc-tools">
-        <span className="muted">{draft ? "Editing the planned tasks. Submitting approves the plan as you leave it." : state}</span>
+    <div className="plan-pane">
+      <div className="plan-bar">
+        <span className="muted">{draft ? "Editing the worker tasks. Submitting approves the plan as you leave it." : state}</span>
         {error && <span className="error">{error}</span>}
-        {draft === null ? (
-          <button onClick={() => setDraft(editable(tasks))} title="Change the planned tasks: their agents, instructions, criteria and order">
-            Edit
-          </button>
-        ) : (
-          <button onClick={() => setDraft(null)} disabled={busy}>
-            Cancel
-          </button>
-        )}
         <button
           className="primary"
           onClick={submit}
@@ -63,13 +59,46 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
           {busy ? "Submitting…" : "Submit plan"}
         </button>
       </div>
-      {draft ? (
-        <PlanEditor draft={draft} started={tasks.filter((t) => t.state !== "planned")} agents={flow.agents} onChange={setDraft} />
-      ) : tasks.length === 0 ? (
-        <div className="doc-empty muted">The worker plan shows here: each worker task, the agent that runs it, and what it waits for.</div>
-      ) : (
-        <PlanGraph tasks={tasks} agents={flow.agents} />
-      )}
+      <DocPane
+        key={slug}
+        slug={slug}
+        doc={PLAN_DOC}
+        text={flow.plan}
+        empty={
+          flow.started
+            ? "The worker writes the plan here once it has looked into the brief: the approach, the criteria and the decisions behind them. Select text to comment on it; the worker refines the plan with you."
+            : "The plan shows here once you submit the brief: the worker researches it and writes how the work will be done, for you to refine and approve."
+        }
+        seen={flow.planSeen}
+        authors={flow.planAuthors}
+        threads={docThreads(flow, PLAN_DOC)}
+        queued={queued(flow)}
+        after={
+          <section className="plan-tasks" aria-label="Worker tasks">
+            <header>
+              <h3>Worker tasks</h3>
+              {draft === null ? (
+                tasks.length > 0 && (
+                  <button onClick={() => setDraft(editable(tasks))} title="Change the planned tasks: their agents, instructions, criteria and order">
+                    Edit tasks
+                  </button>
+                )
+              ) : (
+                <button onClick={() => setDraft(null)} disabled={busy}>
+                  Cancel
+                </button>
+              )}
+            </header>
+            {draft ? (
+              <PlanEditor draft={draft} started={tasks.filter((t) => t.state !== "planned")} agents={flow.agents} onChange={setDraft} />
+            ) : tasks.length === 0 ? (
+              <p className="muted">The worker proposes the tasks that carry out the plan: each one, the agent that runs it, and what it waits for.</p>
+            ) : (
+              <PlanGraph tasks={tasks} agents={flow.agents} />
+            )}
+          </section>
+        }
+      />
     </div>
   );
 }

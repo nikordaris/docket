@@ -19,16 +19,17 @@ The app has one orchestrator AI, and the human talks to it about the app, every 
 
 ## Docs and the submit flow
 
-Three kinds of doc, all versioned.
+Four kinds of doc, all versioned. An item's own three are its progress: Brief → Plan → Review.
 
-- **Item doc.** Shared by the human and the item's worker. It starts as a plan, becomes the active work state, and is one doc throughout: status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
+- **Plan.** Written by the worker after researching the brief: the approach, the acceptance criteria and the decisions behind them, in Markdown, with the worker plan's tasks under it. The human edits it and comments on it, and the worker refines it with them, handing comments to its planning agent when they need more research. Submitting it is approval (see Worker plan).
+- **Item doc.** Shared by the human and the item's worker once the plan runs: the active work state, and what the human reviews. Status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
 - **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it starts the work, and the human then talks the item over with the worker in its chat. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
 - **Agent memory doc.** Written by an agent. The human can only comment. Comments queue and are delivered at the agent's next checkpoint, each marked pending or delivered. The raw log is kept separately.
 
 How changes work:
 
 - Changes are bundled. Each side edits a draft and submits it as one change, authored by a human or an AI. Reverting restores an old version as a new change.
-- No prescribed lifecycle stages. Work can be messy, with many iterations and returns to earlier ideas; version history covers that.
+- Progress, not stages. The item moves Brief → Plan → Review, and Review opens once the approved plan runs. The brief and the plan can always be opened, edited and submitted again: work can be messy, with many iterations and returns to earlier ideas, and version history covers that.
 - **Submit is approval.** It shows the changes since the last submit and any open threads. Resolved threads count as accepted; submitting with open threads needs confirmation. Approval authorizes the stated next action within the permissions of the agents it uses. Closing an item is proposed as a next action and approved the same way.
 - Concurrent edits to the item doc are resolved at submit with a three-way merge and a visible notice.
 
@@ -42,11 +43,11 @@ How changes work:
 
 ## Worker plan
 
-Submitting an item's brief to its worker produces a worker plan, shown as a graph of worker tasks and how they depend on each other.
+Submitting an item's brief to its worker produces the plan doc and a worker plan, shown under it as a graph of worker tasks and how they depend on each other.
 
 - Each node is a worker task: it shows the agent that runs it, its instructions, and the criteria it is responsible for.
 - The graph shows how the worker tasks map to the plan the human had in mind, so the human can check that the worker understood the brief before any agent starts.
-- The human can edit the plan and resubmit, and approval follows the same submit flow as the item doc.
+- The human can comment on the plan, edit it and the tasks, and resubmit, and approval follows the same submit flow as the item doc. Agents that change anything start only as tasks of the approved plan.
 - For now the full map is always shown. Once there is confidence in how workers run agents, the detail can be hidden behind a summary.
 
 * Each worker task is shown on the item with its status.

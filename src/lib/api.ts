@@ -125,11 +125,14 @@ export type Page =
 export type Author = "you" | "claude";
 /** The item doc: one versioned doc per item, shared by you and the item's session. */
 export const ITEM_DOC = "doc.md";
-/** The brief, and the record of the worker plan's versions: each has its own history, like the item doc. */
+/** The plan: the worker's Markdown plan for the item's work, which you comment on and approve. */
+export const PLAN_DOC = "plan.md";
+/** The brief: what you want from the item. Each doc has its own history. */
 export const BRIEF_DOC = "brief.md";
-export const PLAN_DOC = "plan.json";
 /** One of the docs with a history. */
 export type HistoryDoc = typeof ITEM_DOC | typeof BRIEF_DOC | typeof PLAN_DOC;
+/** The docs you and Claude both write and comment on. */
+export type SharedDoc = typeof ITEM_DOC | typeof PLAN_DOC;
 
 export interface Message {
   id: string;
@@ -140,10 +143,10 @@ export interface Message {
   state: "queued" | "submitted" | "delivered";
 }
 
-/** A comment thread on the item doc, attached to a passage of it. */
+/** A comment thread on the item doc or the plan, attached to a passage of it. */
 export interface Thread {
   id: string;
-  doc: string;
+  doc: SharedDoc;
   quote: string;
   heading?: string;
   by: Author;
@@ -168,6 +171,11 @@ export interface Flow {
   seen: string | null;
   /** Who wrote each line of `doc`. */
   authors: Author[];
+  /** The plan (`plan.md`), once the worker writes it; what of it you last saw; who wrote each line. */
+  plan: string | null;
+  planSeen: string | null;
+  planAuthors: Author[];
+  /** The threads on the item doc and the plan (each names its `doc`). */
   threads: Thread[];
   /** The brief (`brief.md`): what you want from the item. It starts as the source's copy of the item. */
   brief: string | null;
@@ -234,6 +242,8 @@ export interface Version {
 }
 
 export interface NewComment {
+  /** The item doc when left out. */
+  doc?: SharedDoc;
   quote: string;
   heading?: string | null;
   body: string;
@@ -330,16 +340,15 @@ export const api = {
   /** Submit the worker plan you looked at (`version`), with your edits: it's approved, and the worker is
    * told to start its tasks. Refused when the worker changed the plan since. */
   submitPlan: (slug: string, tasks: PlannedTask[], version: number) => invoke<void>("submit_plan", { slug, tasks, version }),
-  /** Save your edit of the item doc as a new version. */
-  saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
-  /** You've looked at the item doc: nothing in it is new any more. */
-  markSeen: (slug: string) => invoke<void>("mark_seen", { slug }),
+  /** Save your edit of the item doc (or the plan) as a new version. */
+  saveDoc: (slug: string, text: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("save_doc", { slug, text, doc }),
+  /** You've looked at the item doc (or the plan): nothing in it is new any more. */
+  markSeen: (slug: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("mark_seen", { slug, doc }),
   /** Every version of one of the item's docs (the item doc by default), newest first. */
   docHistory: (slug: string, doc: HistoryDoc = ITEM_DOC) => invoke<Version[]>("doc_history", { slug, doc }),
   /** One of the item's docs at a version. */
   docVersion: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<string>("doc_version", { slug, id, doc }),
-  /** Restore an earlier version of one of the item's docs, as a new version by you. A plan version comes back
-   * as your edit of the plan, waiting for your approval. */
+  /** Restore an earlier version of one of the item's docs, as a new version by you. */
   restoreDoc: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<void>("restore_doc", { slug, id, doc }),
   addComment: (slug: string, comment: NewComment) => invoke<Thread>("add_comment", { slug, comment }),
   replyComment: (slug: string, thread: string, body: string) => invoke<Thread>("reply_comment", { slug, thread, body }),

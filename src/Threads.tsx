@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, threadOpen, type Thread } from "./lib/api";
+import { api, ITEM_DOC, threadOpen, type SharedDoc, type Thread } from "./lib/api";
 
 /** Where a new comment goes: the passage you selected. */
 export interface Draft {
@@ -8,11 +8,13 @@ export interface Draft {
 }
 
 /**
- * The item doc's comment threads, beside it. Your comments and replies queue until Submit (one way to send);
+ * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue until Submit (one way to send);
  * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same.
  */
 export function Threads(props: {
   slug: string;
+  /** The doc new threads go on. */
+  doc?: SharedDoc;
   threads: Thread[];
   /** Threads whose quoted text is no longer in the doc. */
   missing: Set<string>;
@@ -72,7 +74,7 @@ export function Threads(props: {
           placeholder="Comment on this passage…"
           onCancel={props.onDraftDone}
           onSend={async (body) => {
-            const ok = await run(() => api.addComment(slug, { quote: props.draft!.quote, heading: props.draft!.heading, body }));
+            const ok = await run(() => api.addComment(slug, { doc: props.doc ?? ITEM_DOC, quote: props.draft!.quote, heading: props.draft!.heading, body }));
             if (ok) props.onDraftDone();
           }}
         />

@@ -34,8 +34,9 @@
 //!   and `message_item` and `ask_settings_session`, which type a message into the item's session
 //!   or the Settings session. It has no item doc or comment tools: item work isn't its job.
 //! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
-//!   `edit_doc` and `write_doc` for its item doc, each change a version by Claude (see `itemdoc.rs`);
-//!   and `reply_comment` and `add_comment` on the doc's threads. It can't resolve threads; the user
+//!   `edit_doc` and `write_doc` for its item doc and, with `doc: "plan"`, its plan (`plan.md`), each
+//!   change a version by Claude (see `itemdoc.rs`); and `reply_comment` and `add_comment` on their
+//!   threads. It can't resolve threads; the user
 //!   does. As the item's worker: `list_agents` (the docket's agents and their start policy),
 //!   `propose_plan` (the worker plan, which waits for the user's approval; see `tasks.rs`),
 //!   `start_agent` (a task of the approved plan by its id, or research outside it, checked against
@@ -131,14 +132,15 @@ impl Caller {
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
-                 Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. item.md is the \
-                 source's copy; agents keep notes in notes/. Answer the user's comment threads on the item doc with \
-                 reply_comment, and ask with add_comment; comments.json is Docket's. Propose the worker plan with \
-                 propose_plan; once the user approves it, start its tasks with start_agent (list_agents says which agents \
+                 Change the plan (plan.md, doc \"plan\") and the item doc (doc.md) only with edit_doc or write_doc: each \
+                 change is a version. item.md is the source's copy; agents keep notes in notes/. Answer the user's comment \
+                 threads with reply_comment, and ask with add_comment; comments.json is Docket's. Write the plan, then \
+                 propose its worker tasks with propose_plan; once the user approves it, start them with start_agent (list_agents says which agents \
                  the docket has), and follow them with list_tasks, message_agent and stop_agent."
             }
             Caller::Task(..) => {
-                "You run one worker task of a Docket item. Read the item with get_item and its item doc with read_doc. \
+                "You run one worker task of a Docket item. Read the item with get_item, and its plan and item doc with \
+                 read_doc (doc \"plan\" for the plan). \
                  Report on your task with report_task: a short summary when something changes, and state done when \
                  you finish."
             }
@@ -192,15 +194,18 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             tool("set_item_status", "Set this item's Docket status.", obj(json!({ "status": status }), &["status"])),
             tool(
                 "read_doc",
-                "The item doc as it is now: its text, and the id of its latest version. You and the user share it.",
-                obj(json!({}), &[]),
+                "The item doc, or the plan with `doc: \"plan\"`, as it is now: its text, and the id of its latest \
+                 version. You and the user share both.",
+                obj(json!({ "doc": doc_prop() }), &[]),
             ),
             tool(
                 "edit_doc",
-                "Replace a passage of the item doc. `old` must be the exact text, found once unless `all` is set; read the \
-                 doc again first, since the user edits it too. The change is recorded as a version by you, with `summary`.",
+                "Replace a passage of the item doc (or the plan, `doc: \"plan\"`). `old` must be the exact text, found once \
+                 unless `all` is set; read the doc again first, since the user edits it too. The change is recorded as a \
+                 version by you, with `summary`.",
                 obj(
                     json!({
+                        "doc": doc_prop(),
                         "old": { "type": "string", "description": "The exact text to replace." },
                         "new": { "type": "string", "description": "What replaces it." },
                         "all": { "type": "boolean", "description": "Replace every occurrence." },
@@ -211,27 +216,28 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             ),
             tool(
                 "write_doc",
-                "Replace the whole item doc with `text`. Prefer edit_doc for a change to part of it. The change is recorded \
-                 as a version by you, with `summary`.",
+                "Replace the whole item doc (or the plan, `doc: \"plan\"`) with `text`. Prefer edit_doc for a change to part \
+                 of it. The change is recorded as a version by you, with `summary`.",
                 obj(
-                    json!({ "text": { "type": "string" }, "summary": { "type": "string", "description": "What changed, in a few words." } }),
+                    json!({ "doc": doc_prop(), "text": { "type": "string" }, "summary": { "type": "string", "description": "What changed, in a few words." } }),
                     &["text", "summary"],
                 ),
             ),
             tool(
                 "reply_comment",
-                "Reply in one of the user's comment threads on the item doc (the thread id comes with their comments). \
+                "Reply in one of the user's comment threads on the item doc or the plan (the thread id comes with their comments). \
                  Always reply, even when you change nothing; change the doc or the code only if you agree or the user \
                  asks. You can't resolve threads; the user does.",
                 obj(json!({ "thread": { "type": "string" }, "body": { "type": "string" } }), &["thread", "body"]),
             ),
             tool(
                 "add_comment",
-                "Start a thread on the item doc, attached to a passage of it. Use kind `question` only for a real product \
+                "Start a thread on the item doc (or the plan, `doc: \"plan\"`), attached to a passage of it. Use kind `question` only for a real product \
                  or design preference, with `pick`: what you would choose and why. Then keep working on whatever doesn't \
                  depend on the answer.",
                 obj(
                     json!({
+                        "doc": doc_prop(),
                         "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
                         "heading": { "type": "string", "description": "The heading above the passage." },
                         "body": { "type": "string" },
@@ -253,7 +259,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 "Propose the worker plan: the worker tasks that do the item's work, each with the agent that runs it, \
                  complete instructions (the agent sees only these and the item), the item's criteria it answers for, and \
                  the tasks it waits for. It replaces the tasks planned so far (started ones stay) and waits for the user, \
-                 who sees it in Docket as a graph, may edit it, and approves it by submitting it.",
+                 who sees it in Docket as a graph under the plan doc (write_doc with doc \"plan\"), may edit it, and \
+                 approves it by submitting the plan.",
                 obj(
                     json!({
                         "tasks": {
@@ -635,15 +642,25 @@ pub fn agent_names(store: &Store, slug: &str) -> Result<Vec<String>, String> {
     })
 }
 
+/// The `doc` a doc tool works on: the item doc (the default) or the plan.
+fn doc_arg(args: &Value) -> Result<&'static str, String> {
+    match args.get("doc").and_then(Value::as_str) {
+        None | Some("item") => Ok(crate::itemdoc::DOC),
+        Some("plan") => Ok(crate::itemdoc::PLAN),
+        Some(d) => Err(format!("no doc `{d}`: \"item\" or \"plan\"")),
+    }
+}
+
+fn doc_prop() -> Value {
+    json!({ "type": "string", "enum": ["item", "plan"], "description": "The item doc (the default) or the plan." })
+}
+
 /// The worker proposes its plan: it replaces the planned tasks, as a new version by Claude that
 /// waits for the user's approval (see `tasks.rs`).
-pub fn propose_plan(tools: &crate::tools::Tools, store: &Store, slug: &str, args: &Value) -> Result<Value, String> {
+pub fn propose_plan(store: &Store, slug: &str, args: &Value) -> Result<Value, String> {
     let plan: Vec<crate::tasks::PlannedTask> =
         serde_json::from_value(args.get("tasks").cloned().unwrap_or(Value::Null)).map_err(|e| format!("`tasks`: {e}"))?;
     let t = crate::tasks::set_plan(store, slug, plan, crate::flow::Author::Claude, &agent_names(store, slug)?)?;
-    if let Err(e) = crate::tasks::record(tools, store, slug, &t) {
-        eprintln!("docket: plan history of {slug}: {e}");
-    }
     Ok(json!({
         "plan": t.plan,
         "note": if t.plan.is_approved() {
@@ -778,7 +795,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let t = crate::session::start_task(&inner.store, &inner.tools(), &inner.herdr(), &slug()?, start_arg(args)?, now).map_err(|e| e.to_string())?;
             to_value(t)
         }
-        "propose_plan" => propose_plan(&inner.tools(), &inner.store, &slug()?, args),
+        "propose_plan" => propose_plan(&inner.store, &slug()?, args),
         "list_tasks" => list_tasks(&inner.store, &inner.herdr(), &slug()?),
         "message_agent" => {
             let (slug, id) = (slug()?, str_arg(args, "task")?);
@@ -837,18 +854,19 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
         "read_doc" => {
-            let slug = slug()?;
+            let (slug, doc) = (slug()?, doc_arg(args)?);
             let tools = inner.tools();
             crate::itemdoc::ensure(&tools, &inner.store, &slug)?;
-            let version = crate::itemdoc::history(&tools, &inner.store, &slug)?.into_iter().next().map(|v| v.id);
-            Ok(json!({ "text": crate::itemdoc::read(&inner.store, &slug).unwrap_or_default(), "version": version }))
+            let version = crate::itemdoc::versions(&tools, &inner.store, &slug, doc)?.into_iter().next().map(|v| v.id);
+            Ok(json!({ "text": crate::itemdoc::read_file(&inner.store, &slug, doc).unwrap_or_default(), "version": version }))
         }
         "edit_doc" => {
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
-            let v = crate::itemdoc::edit(
+            let v = crate::itemdoc::edit_file(
                 &inner.tools(),
                 &inner.store,
                 &slug()?,
+                doc_arg(args)?,
                 &str_arg(args, "old")?,
                 &str_arg(args, "new")?,
                 all,
@@ -858,10 +876,11 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         }
         "write_doc" => {
             let text = str_arg(args, "text")?;
-            let v = crate::itemdoc::write(
+            let v = crate::itemdoc::write_file(
                 &inner.tools(),
                 &inner.store,
                 &slug()?,
+                doc_arg(args)?,
                 &text,
                 crate::flow::Author::Claude,
                 &str_arg(args, "summary").unwrap_or_default(),
@@ -873,7 +892,8 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             to_value(crate::flow::reply(&inner.store, &slug, &thread, &str_arg(args, "body")?, crate::flow::Author::Claude)?)
         }
         "add_comment" => {
-            let c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            let mut c: crate::flow::NewComment = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            c.doc = doc_arg(args)?.into();
             to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
         "add_workspace_plugin" => {
@@ -1604,44 +1624,64 @@ mod tests {
     }
 
     #[test]
-    fn each_plan_version_is_kept_and_an_old_one_comes_back_as_your_edit() {
-        use crate::itemdoc::{versions, PLAN};
+    fn the_worker_writes_the_plan_doc_and_the_user_comments_on_it() {
+        use crate::itemdoc::{versions, DOC, PLAN};
         let (_t, inner) = setup();
         let slug = "manual-aaaaaaaaaaaa";
         let me = Caller::Item(slug.into());
         let tools = inner.tools();
-        let v1 = json!({ "tasks": [{ "id": "t1", "agent": "plan", "instructions": "Look." }, { "id": "t2", "agent": "build", "instructions": "Build.", "dependsOn": ["t1"] }] });
-        call(&inner, &me, "propose_plan", &v1).unwrap();
-        call(&inner, &me, "propose_plan", &v1).unwrap();
-        call(&inner, &me, "propose_plan", &json!({ "tasks": [{ "id": "t1", "agent": "plan", "instructions": "Look harder." }] })).unwrap();
-        let h = versions(&tools, &inner.store, slug, PLAN).unwrap();
-        assert_eq!(h.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>(), ["Version 2: proposed by the worker", "Version 1: proposed by the worker"], "the same plan again is no version");
-        assert_eq!(h[0].author, crate::flow::Author::Claude);
-        assert!(versions(&tools, &inner.store, slug, crate::itemdoc::DOC).unwrap().is_empty(), "the doc's history has none of it");
-        assert!(versions(&tools, &inner.store, slug, "tasks.json").is_err());
+        let quote = json!({ "doc": "plan", "quote": "a queue", "body": "Why?" });
+        assert!(call(&inner, &me, "add_comment", &quote).unwrap_err().contains("no plan yet"));
+        call(&inner, &me, "write_doc", &json!({ "doc": "plan", "text": "# Plan\n\nUse a queue.\n", "summary": "Wrote the plan" })).unwrap();
+        call(&inner, &me, "edit_doc", &json!({ "doc": "plan", "old": "a queue", "new": "a bounded queue", "summary": "Bounded" })).unwrap();
+        let r = call(&inner, &me, "read_doc", &json!({ "doc": "plan" })).unwrap();
+        assert_eq!(r["text"], "# Plan\n\nUse a bounded queue.\n");
+        assert_eq!(r["version"], json!(versions(&tools, &inner.store, slug, PLAN).unwrap()[0].id));
+        assert_eq!(call(&inner, &me, "read_doc", &json!({})).unwrap()["text"], "", "the item doc is apart");
+        assert!(versions(&tools, &inner.store, slug, DOC).unwrap().is_empty());
+        assert!(call(&inner, &me, "read_doc", &json!({ "doc": "brief" })).unwrap_err().contains("no doc `brief`"));
 
-        // t1 starts; restoring version 1 brings back t2 as your edit, without t1, which started.
-        let v = crate::tasks::approve(&inner.store, slug, 2).unwrap().plan.version;
-        crate::tasks::start_planned(&inner.store, slug, "t1", 9).unwrap();
-        crate::app::restore_version(&tools, &inner.store, slug, PLAN, &h[1].id).unwrap();
-        let t = crate::tasks::read(&inner.store, slug);
-        assert_eq!((t.plan.version, t.plan.by, t.plan.is_approved()), (v + 1, Some(crate::flow::Author::You), false), "it waits for approval again");
-        assert_eq!(crate::tasks::planned(&t).iter().map(|p| (p.id.as_str(), p.instructions.as_str())).collect::<Vec<_>>(), [("t2", "Build.")]);
-        assert_eq!(t.tasks[0].state, crate::tasks::State::Running);
-        assert_eq!(versions(&tools, &inner.store, slug, PLAN).unwrap()[0].summary, "Version 3: your edits");
+        let t = call(&inner, &me, "add_comment", &json!({ "doc": "plan", "quote": "a bounded queue", "body": "Sized how?" })).unwrap();
+        assert_eq!(t["doc"], PLAN);
+        let mine = crate::flow::add_comment(&inner.store, slug, crate::flow::NewComment { doc: PLAN.into(), quote: "Plan".into(), body: "And retries?".into(), ..Default::default() }, crate::flow::Author::You).unwrap();
+        crate::flow::submit(&inner.store, slug).unwrap();
+        let b = crate::flow::claim(&inner.store, slug).unwrap();
+        let text = crate::flow::render_batch(&b, &crate::flow::doc_dir(&inner.store, slug));
+        assert!(text.contains(&format!("Thread {} on the plan (", mine.id)) && text.contains("plan.md"), "{text}");
     }
 
     #[test]
-    fn the_brief_has_its_own_history_to_restore_from() {
+    fn approving_after_your_plan_edit_says_to_read_it_again() {
+        use crate::itemdoc::{write_file, PLAN};
         let (_t, inner) = setup();
         let slug = "manual-aaaaaaaaaaaa";
         let tools = inner.tools();
-        crate::itemdoc::write_brief(&tools, &inner.store, slug, "# One\n").unwrap();
-        crate::itemdoc::write_brief(&tools, &inner.store, slug, "# Two\n").unwrap();
-        let h = crate::itemdoc::versions(&tools, &inner.store, slug, crate::itemdoc::BRIEF).unwrap();
-        assert_eq!(crate::itemdoc::file_at(&tools, &inner.store, slug, crate::itemdoc::BRIEF, &h[1].id).unwrap(), "# One\n");
-        crate::app::restore_version(&tools, &inner.store, slug, crate::itemdoc::BRIEF, &h[1].id).unwrap();
+        let t = crate::tasks::read(&inner.store, slug);
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan\n", crate::flow::Author::Claude, "Wrote the plan").unwrap();
+        assert!(!crate::app::approval_prompt(&tools, &inner.store, slug, &t, false).unwrap().contains("read it again"));
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan\n\nMine.\n", crate::flow::Author::You, "Edited the plan").unwrap();
+        assert!(crate::app::approval_prompt(&tools, &inner.store, slug, &t, false).unwrap().contains("The user edited the plan (plan.md)"));
+    }
+
+    #[test]
+    fn each_doc_has_its_own_history_to_restore_from() {
+        use crate::itemdoc::{file_at, read_file, versions, write_brief, write_file, BRIEF, PLAN};
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        let tools = inner.tools();
+        write_brief(&tools, &inner.store, slug, "# One\n").unwrap();
+        write_brief(&tools, &inner.store, slug, "# Two\n").unwrap();
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan one\n", crate::flow::Author::Claude, "").unwrap();
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan two\n", crate::flow::Author::Claude, "").unwrap();
+        let h = versions(&tools, &inner.store, slug, BRIEF).unwrap();
+        assert_eq!(file_at(&tools, &inner.store, slug, BRIEF, &h[1].id).unwrap(), "# One\n");
+        crate::app::restore_version(&tools, &inner.store, slug, BRIEF, &h[1].id).unwrap();
         assert_eq!(crate::itemdoc::read_brief(&inner.store, slug).unwrap(), "# One\n");
+        let p = versions(&tools, &inner.store, slug, PLAN).unwrap();
+        crate::app::restore_version(&tools, &inner.store, slug, PLAN, &p[1].id).unwrap();
+        assert_eq!(read_file(&inner.store, slug, PLAN).unwrap(), "# Plan one\n");
+        assert_eq!(versions(&tools, &inner.store, slug, PLAN).unwrap()[0].author, crate::flow::Author::You);
+        assert_eq!(crate::flow::read(&inner.store, slug).docs[PLAN].seen, "# Plan one\n", "what you restored you've seen");
         assert!(crate::itemdoc::read(&inner.store, slug).is_none(), "the item doc is untouched");
     }
 

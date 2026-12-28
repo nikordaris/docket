@@ -302,28 +302,42 @@ export const ItemBriefChanged: Story = {
   },
 };
 
-/** The worker plan, waiting for you: research done, two builds after it and a review after both, each
- * with its agent, start policy, instructions and criteria. Submit plan approves it. */
+/** The plan, waiting for you: the worker's Markdown plan, with Claude's new line marked and your
+ * thread on it, and under it the worker tasks as a graph (research done, two builds after it and a
+ * review after both, each with its agent, start policy, instructions and criteria). Submit plan
+ * approves it; Review stays locked until the plan runs. */
 export const ItemPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
     await c.findByText(/is waiting for you/);
+    await c.findByText("Plan: rate-limit the public search endpoint");
     await c.findByRole("region", { name: "Task t4" });
   },
 };
 
-/** Editing the worker plan: each planned task's agent, instructions, criteria and what it waits for. */
+/** The plan's worker tasks, scrolled to under the plan doc. */
+export const ItemPlanTasks: Story = {
+  parameters: ItemPlan.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    (await c.findByRole("region", { name: "Worker tasks" })).scrollIntoView({ block: "start" });
+  },
+};
+
+/** Editing the plan's worker tasks: each planned task's agent, instructions, criteria and what it waits for. */
 export const ItemPlanEditing: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
-    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
+    await userEvent.click(await c.findByRole("button", { name: "Edit tasks" }));
     const t3 = await c.findByRole("region", { name: "Edit task t3" });
     await userEvent.clear(within(t3).getByLabelText("Instructions"));
     await userEvent.type(within(t3).getByLabelText("Instructions"), "Let API keys raise their limit, per tier.");
+    t3.scrollIntoView({ block: "center" });
   },
 };
 
@@ -334,17 +348,7 @@ export const ItemPlanRunning: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await c.findByText("You approved version 1.");
-  },
-};
-
-/** Planning: the item doc with the plan draft, Claude's new line marked, Edit, and a thread on it. */
-export const ItemDocPlanning: Story = {
-  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "review" }) } }),
-  play: async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
-    await c.findByText("Plan: rate-limit the public search endpoint");
-    await c.findByRole("button", { name: "Edit" });
+    (await c.findByRole("region", { name: "Worker tasks" })).scrollIntoView({ block: "start" });
   },
 };
 
@@ -366,20 +370,20 @@ export const ItemDocHistory: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await userEvent.click(await c.findByRole("button", { name: "History" }));
-    await userEvent.click(await c.findByText("Wrote the plan"));
+    await userEvent.click(await c.findByText("Started the build notes"));
     await c.findByRole("button", { name: "Restore this version" });
   },
 };
 
-/** The plan has its own history: each version the worker proposed or you edited, shown as its graph,
- * restorable as your edit. */
+/** The plan doc has its own history: each version the worker wrote or you edited, shown against the
+ * current plan, ready to restore. */
 export const ItemPlanHistory: Story = {
   parameters: ItemPlanEditing.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
     await userEvent.click(await c.findByRole("button", { name: "History" }));
-    await userEvent.click(await c.findByText(/Version 1/));
+    await userEvent.click(await c.findByText("Edited the plan"));
     await c.findByRole("button", { name: "Restore this version" });
   },
 };
