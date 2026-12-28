@@ -8,8 +8,7 @@
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
 //! - [`orchestrator`], [`settings_session`]: the app-wide chat, and the plugin-writing session.
-//! - [`agent`], [`worker`], [`tasks`]: a docket's agents, which of them an item's worker may start,
-//!   and the worker tasks it started.
+//! - [`agent`]: a docket's agents; the item session runs its `build` agent.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`app`]: Tauri commands and background work.
@@ -31,10 +30,8 @@ pub mod shellenv;
 pub mod source;
 pub mod store;
 pub mod sync;
-pub mod tasks;
 pub mod toolconfig;
 pub mod tools;
-pub mod worker;
 pub mod docket;
 
 use std::sync::mpsc;
@@ -131,6 +128,7 @@ pub fn run() {
             app::save_brief,
             app::submit_brief,
             app::submit_plan,
+            app::keep_planning,
             app::save_doc,
             app::doc_history,
             app::doc_version,

@@ -1,6 +1,6 @@
 //! The item doc: one versioned Markdown doc per item, `doc.md` in the item's data folder.
 //!
-//! The user and the item's worker share it once the work runs: it's the record of the work, beside
+//! The user and the item's session share it once the plan is approved: it's the record of the work, beside
 //! the plan (`plan.md`) that came before it. It's free-form Markdown for people and AI to read; Docket
 //! doesn't parse it. Anything the app needs as data (status, criteria, evidence) comes through
 //! Docket's MCP tools instead.
@@ -33,16 +33,16 @@
 //!
 //! `brief.md` is the user's doc for starting the item's work: intent and context. It starts as
 //! the source's copy of the item (`item.md`, see [`ensure_brief`]), and the user edits it from
-//! there. Submitting it (`flow::submit_brief`) is what sends it to the worker. Only you write it:
+//! there. Submitting it (`flow::submit_brief`) is what sends it to the session. Only you write it:
 //! the app's editor ([`write_brief`]) or any other editor, which the watcher records as yours. No
 //! session edits it (`hooks.rs`), and no MCP tool writes it.
 //!
 //! # The plan
 //!
-//! `plan.md` is the worker's plan for the item's work, in Markdown: approach, criteria, decisions.
-//! The worker writes it after researching the brief, and the user edits it and comments on it (its
-//! threads are in `flow.rs`) until they approve it. The worker tasks that carry it out, and the
-//! approval itself, are data in `tasks.json` (`tasks.rs`), not in this file.
+//! `plan.md` is the session's plan for the item's work, in Markdown: approach, criteria, decisions.
+//! The session presents it in Claude's plan mode after researching the brief (`plan_hook.py` saves
+//! it here, as a version by Claude), and the user edits it and comments on it (its threads are in
+//! `flow.rs`) until they approve it. The approval is `flow::Flow::mode`, not in this file.
 //!
 //! # Migration
 //!
@@ -63,6 +63,9 @@ pub const DOC: &str = "doc.md";
 pub const BRIEF: &str = "brief.md";
 /// The plan's file name, beside the item doc.
 pub const PLAN: &str = "plan.md";
+/// Where `plan_hook.py` leaves the plan Claude presented, beside `plan.md`, for
+/// [`record_external`] to record as Claude's version of the plan.
+pub const PRESENTED: &str = ".presented-plan.md";
 
 /// Whether `file` is one of the docs this history keeps.
 pub fn check_file(file: &str) -> Result<(), String> {
@@ -300,16 +303,24 @@ pub fn edit_file(tools: &Tools, store: &Store, slug: &str, file: &str, old: &str
 }
 
 /// The file changed on disk: if it isn't the latest version, it was someone outside Docket's own
-/// writes, which is you (sessions can't edit it). Returns whether a version was recorded.
+/// writes, which is you (sessions can't edit it). A plan Claude presented ([`PRESENTED`]) is
+/// Claude's. Returns whether a version was recorded.
 pub fn record_external(tools: &Tools, store: &Store, slug: &str) -> Result<bool, String> {
     let _g = lock();
     if !history_dir(store, slug).join("HEAD").exists() {
         return Ok(false);
     }
     let doc = path(store, slug).exists() && commit(tools, store, slug, Author::You, "Edited the doc")?.is_some();
+    let presented = file_path(store, slug, PLAN).with_file_name(PRESENTED);
+    let mut claude = false;
+    if let Ok(text) = std::fs::read_to_string(&presented) {
+        write_atomic(&file_path(store, slug, PLAN), text.as_bytes()).map_err(|e| e.to_string())?;
+        claude = commit_file(tools, store, slug, PLAN, Author::Claude, "Presented the plan")?.is_some();
+        let _ = std::fs::remove_file(&presented);
+    }
     let plan = file_path(store, slug, PLAN).exists() && commit_file(tools, store, slug, PLAN, Author::You, "Edited the plan")?.is_some();
     let brief = brief_path(store, slug).exists() && commit_file(tools, store, slug, BRIEF, Author::You, "Edited the brief")?.is_some();
-    Ok(doc || plan || brief)
+    Ok(doc || claude || plan || brief)
 }
 
 /// Every version, newest first.
@@ -517,6 +528,25 @@ mod tests {
         std::fs::write(brief_path(&store, slug), "# Fix login\n\nA month.\n").unwrap();
         assert!(record_external(&tools, &store, slug).unwrap());
         assert_eq!(brief_history(&tools, &store, slug).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_plan_claude_presented_is_recorded_as_claudes() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write(&tools, &store, slug, "# Notes\n", Author::Claude, "Wrote the doc").unwrap();
+        let presented = file_path(&store, slug, PLAN).with_file_name(PRESENTED);
+        std::fs::write(&presented, "# Plan\n\nDo it.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert!(!presented.exists(), "taken");
+        assert_eq!(std::fs::read_to_string(file_path(&store, slug, PLAN)).unwrap(), "# Plan\n\nDo it.\n");
+        let v = versions(&tools, &store, slug, PLAN).unwrap();
+        assert_eq!((v[0].author, v[0].summary.as_str()), (Author::Claude, "Presented the plan"));
+        // Then you edit it: yours.
+        std::fs::write(file_path(&store, slug, PLAN), "# Plan\n\nDo it well.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert_eq!(versions(&tools, &store, slug, PLAN).unwrap()[0].author, Author::You);
     }
 
     #[test]

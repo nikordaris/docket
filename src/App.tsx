@@ -24,7 +24,7 @@ import { back as histBack, canBack, canForward, current as currentNav, forward a
 import "./App.css";
 
 /** The orchestrator, the app-wide Claude chat, in the Claude panel. It stays mounted (hidden while the
- * panel shows an item's worker or one of its agents), so moving between dockets, items and Settings never restarts it;
+ * panel shows an item's session), so moving between dockets, items and Settings never restarts it;
  * the app tells it what's shown with `setFocus`. */
 function OrchestratorChat() {
   const s = useAgentSession(true, api.openOrchestrator);
@@ -130,11 +130,11 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
-  /** The item's worker, which the Claude panel shows while the item is selected. */
+  /** The item's session, which the Claude panel shows while the item is selected. */
   const [chat, setChat] = useState<Chat>({ state: "none" });
   /** What the Claude panel shows (see `lib/panel.ts`). */
   const [panel, setPanel] = useState<PanelTarget>(ORCHESTRATOR);
-  /** A session under the worker shown read-only (Watch, the default) instead of typed into. */
+  /** A legacy agent session under it, shown read-only (Watch, the default) instead of typed into. */
   const [watching, setWatching] = useState(true);
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
@@ -312,7 +312,7 @@ export default function App() {
     api.setFocus(focusDocket, focusItem).catch(() => {});
   }, [focusDocket, focusItem]);
 
-  // Selecting an item shows its worker in the Claude panel; leaving it, the orchestrator.
+  // Selecting an item shows its session in the Claude panel; leaving it, the orchestrator.
   const panelSlug = inItem ? slug : null;
   useEffect(() => {
     setPanel(panelSlug ? { kind: "worker", slug: panelSlug } : ORCHESTRATOR);
@@ -381,17 +381,17 @@ export default function App() {
       setChat({ state: "error", msg: String(e) });
     }
     loadItems();
-    // Ending the worker brings Start back (the flow's `started` is cleared).
+    // Ending the session brings Start back (the flow's `started` is cleared).
     loadItem();
   };
 
-  // End the session and forget the worker's work, so the next Start plans from the item alone.
+  // End the session and forget its work, so the next Start plans from the item alone.
   const startOver = async () => {
     if (!item) return;
     const msg =
       "Start this item over?\n\n" +
-      "This ends its worker and agents, and deletes:\n" +
-      "- the worker tasks and what each agent reported\n" +
+      "This ends its session, and deletes:\n" +
+      "- your approval of the plan\n" +
       "- the plan and the item doc (their History keeps every version)\n" +
       "- the item's notes\n" +
       "- comments and replies on the docs\n\n" +
@@ -420,12 +420,12 @@ export default function App() {
       <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} onExit={() => setChat({ state: "ended" })} />
     ) : (
       <div className="chat-empty">
-        {c.state === "opening" && <p>Starting the item's worker…</p>}
+        {c.state === "opening" && <p>Starting the item's session…</p>}
         {c.state === "error" && <p className="error">{c.msg}</p>}
-        {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
+        {c.state === "ended" && <p>The view detached or the item's session ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's worker plans the work and runs agents to do it, and keeps the item doc. Submit the item's brief to start its work, or open it
+            The item's Claude session plans the work in plan mode, builds it once you approve, and keeps the item doc. Submit the item's brief to start its work, or open it
             here and talk to it. Docket, above, goes back to the orchestrator.
           </p>
         )}
@@ -486,12 +486,12 @@ export default function App() {
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
           {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
-            <button className="end-session" onClick={endSession} title="End the item's worker and delete its working folders">
+            <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
               End session
             </button>
           )}
           {chat.state !== "opening" && (flow?.started || flow?.doc != null || chat.state === "live" || !!item.session) && (
-            <button className="end-session" onClick={startOver} title="End the worker and forget its tasks, doc, notes and comments, to plan the item afresh">
+            <button className="end-session" onClick={startOver} title="End the session and forget its plan, doc, notes and comments, to plan the item afresh">
               Start over
             </button>
           )}
@@ -513,7 +513,7 @@ export default function App() {
     </div>
   );
 
-  /** The item's worker in the panel: a chat about the item, with the highlight that goes with your next message. */
+  /** The item's session in the panel: a chat about the item, with the highlight that goes with your next message. */
   const workerPane = item && (
     <>
       {selection && (
@@ -521,7 +521,7 @@ export default function App() {
           <span>
             Highlight
             {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
-            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's worker
+            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's session
           </span>
           <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
             ×

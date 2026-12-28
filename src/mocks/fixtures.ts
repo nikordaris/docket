@@ -1,14 +1,13 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Task, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
-// The agents and worker config every docket starts with (the app's own defaults).
+// The agents every docket starts with (the app's own defaults).
 import PLAN_AGENT from "../../src-tauri/defaults/agents/plan/AGENTS.md?raw";
 import BUILD_AGENT from "../../src-tauri/defaults/agents/build/AGENTS.md?raw";
 import PLAN_SETTINGS from "../../src-tauri/defaults/agents/plan/settings.json?raw";
 import BUILD_SETTINGS from "../../src-tauri/defaults/agents/build/settings.json?raw";
-import WORKER from "../../src-tauri/defaults/worker.md?raw";
 import gitManifest from "../../workspace-plugins/git/plugin.json";
 
 /** Where the fake store lives; only used to build paths. */
@@ -53,37 +52,8 @@ export const emptyFlow = (): Flow => ({
   threads: [],
   brief: null,
   briefSubmitted: null,
-  tasks: { plan: { version: 0, approved: 0 }, tasks: [] },
-  agents: [],
+  mode: null,
 });
-
-/** A worker task for the fixtures; one without a title is research the worker ran outside the plan. */
-const task = (id: string, title: string, agent: string, state: Task["state"], instructions: string, criteria: string[], dependsOn: string[] = [], summary = "", description = ""): Task => ({
-  id,
-  ...(title ? { title, description } : { adHoc: true }),
-  agent,
-  instructions,
-  criteria,
-  dependsOn,
-  state,
-  summary,
-  startedAt: state === "planned" ? 0 : Math.floor(NOW / 1000) - 600,
-});
-
-/** The rate-limit item's plan, waiting for you: research done, two builds after it, a review after both. */
-export const RATE_LIMIT_TASKS: Task[] = [
-  task("t1", "", "plan", "done", "Find how the search endpoint is served today and where a limiter fits.", [], [], "The endpoint is an Express route behind the API gateway; middleware fits before the handler."),
-  task("t2", "Limit /search per client", "build", "planned", "Add a per-client token-bucket limiter as Express middleware on /search: 60 requests a minute, 429 with Retry-After past it.", ["Clients past 60 requests a minute get 429 with Retry-After"], ["t1"], "", "Stops one client from flooding search: a token bucket in front of the route, so others keep fast responses."),
-  task("t3", "Higher limits for partner keys", "build", "planned", "Let API keys raise their limit: read the key's tier and use its rate.", ["Keys on the partner tier get 600 a minute"], ["t1"], "", "Partners call search from their servers, so their API keys get a higher limit than browsers."),
-  task("t4", "Review and load-test", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"], "", "Checks both changes against the criteria and proves the limiter holds under twice the allowed load."),
-];
-
-/** The checkout item's plan, approved and under way. */
-export const CHECKOUT_TASKS: Task[] = [
-  task("t1", "", "plan", "done", "Look for work already done on this PR, and how the cart is stored.", [], [], "The PR saves the cart; restore and the expired-token path are missing."),
-  task("t2", "Restore the cart after re-login", "build", "running", "Restore the cart after re-login, from localStorage keyed by user.", ["The cart survives an expired session"], ["t1"], "Restore works; writing the test.", "Saves the cart per user so signing in again after the session expires brings it back."),
-  task("t3", "Notice when the cart is restored", "build", "planned", "Show a notice when the cart was restored.", ["People see why the cart is back"], ["t2"], "", "A short notice so people know why their old cart reappeared."),
-];
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -125,13 +95,12 @@ const fields = (config: ManifestField[]): ConfigField[] =>
   }));
 
 const docketDir = (name: string) => `${HOME}/dockets/${name}`;
-/** A docket's `agents/` and `worker.md`, as a new docket gets them. */
+/** A docket's `agents/`, as a new docket gets them. */
 export const agentFiles = (name: string) => ({
   [`${docketDir(name)}/agents/plan/AGENTS.md`]: PLAN_AGENT,
   [`${docketDir(name)}/agents/build/AGENTS.md`]: BUILD_AGENT,
   [`${docketDir(name)}/agents/plan/settings.json`]: PLAN_SETTINGS,
   [`${docketDir(name)}/agents/build/settings.json`]: BUILD_SETTINGS,
-  [`${docketDir(name)}/worker.md`]: WORKER,
 });
 export const itemDir = (slug: string) => `${HOME}/items/${slug}`;
 
@@ -227,8 +196,7 @@ export function defaultState(): State {
       threads: CHECKOUT_THREADS,
       brief: copy(live.slug),
       briefSubmitted: copy(live.slug),
-      tasks: { plan: { version: 1, approved: 1, by: "claude" }, tasks: CHECKOUT_TASKS },
-      agents: [],
+      mode: "acceptEdits",
     },
     [planning.slug]: {
       started: true,
@@ -242,8 +210,7 @@ export function defaultState(): State {
       threads: [RATE_LIMIT_THREAD],
       brief: copy(planning.slug),
       briefSubmitted: copy(planning.slug),
-      tasks: { plan: { version: 2, approved: 0, by: "claude" }, tasks: RATE_LIMIT_TASKS },
-      agents: [],
+      mode: null,
     },
   };
   const v = (id: string, author: "you" | "claude", minutes: number, summary: string, text: string) => ({
@@ -256,7 +223,7 @@ export function defaultState(): State {
       v("b2f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a392", "claude", 38, "Started the build notes", CHECKOUT_ARTIFACT_SEEN),
     ],
     [`${live.slug}:plan.md`]: [v("a1e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281", "claude", 70, "Wrote the plan", CHECKOUT_PLAN)],
-    // The plan's versions: you added the middleware decision, then the worker the API-key limit.
+    // The plan's versions: you added the middleware decision, then Claude the API-key limit.
     [`${planning.slug}:plan.md`]: [
       v("f6d5c4b3a2918071f6e5d4c3b2a1908f7e6d5c4b", "claude", 3, "Added per-key limits", RATE_LIMIT_PLAN),
       v("e5c4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a", "you", 12, "Edited the plan", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "")),

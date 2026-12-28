@@ -4,11 +4,9 @@
 //! and an optional `settings.json` in Claude's `settings.json` format. Docket ships `plan`
 //! (researches and plans, changes no code) and `build` (works on the item end to end), in
 //! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. An item's
-//! worker starts them as worker tasks (`session::start_task`). The user can add more. When a default changes, the old
+//! session runs `build` (see `session.rs`). The user can add more. When a default changes, the old
 //! text (its `AGENTS.md`, or `<name>-settings-<n>.json`) goes in `defaults/agents/previous/`, so dockets that never
 //! edited it get the new one.
-//! Which agents an item's worker may start, and which need the user's approval, is `worker.md`
-//! (see `worker.rs`).
 //!
 //! # Format
 //!
@@ -33,8 +31,7 @@
 //! `sandbox.credentials.envVars`, `hooks`, `env`. With no file, the agent gets no network and
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
 //! `api.github.com` reachable: Docket's hook still asks before any `gh api` call that writes.
-//! `permissions.defaultMode` is the agent's [`Mode`]: `"dontAsk"` refuses whatever would stop to
-//! ask the user, and the agent tries another way; anything else is Claude's default, which asks.
+//! `permissions.defaultMode` is ignored: the session's mode is the item's (see `hooks.rs`).
 //! `gh` (like other Go tools) also needs `"sandbox": {"enableWeakerNetworkIsolation": true}`, or
 //! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`). A session reads only the item's
 //! folders (see `hooks.rs`), so a toolchain in the home folder goes in
@@ -51,7 +48,7 @@
 //! `hooks.rs` merges a session's settings from the agent's plus a baseline no agent turns off: the
 //! sandbox (required, no unsandboxed retries, strict network list), `~/.ssh` and `~/.aws`,
 //! `GITHUB_TOKEN` and `GH_TOKEN` hidden unless the agent's `credentials.envVars` lists them, the
-//! files Docket owns (including the docket's `agents/` and `worker.md`, so a session can't widen its
+//! files Docket owns (including the docket's `agents/`, so a session can't widen its
 //! own agent), and these outputs ([`Output::rules`]): merging and publishing always ask, even for an
 //! agent that allows them, and pushing, opening PRs and commenting ask unless the agent's rules name
 //! them. Claude Code applies deny before ask before allow, so the baseline wins.
@@ -89,6 +86,7 @@ const PREVIOUS: &[(&str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/previous/plan-2.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-2.md")),
     (PLAN, include_str!("../defaults/agents/previous/plan-3.md")),
+    (BUILD, include_str!("../defaults/agents/previous/build-3.md")),
 ];
 /// Earlier versions of the defaults' `settings.json`, word for word. A docket's that still equals
 /// one was never edited, so it becomes the current default.
@@ -148,27 +146,6 @@ pub struct Rules {
     pub allow: Vec<String>,
     pub ask: Vec<String>,
     pub deny: Vec<String>,
-}
-
-/// What an agent's session does with a call that would stop to ask the user. Only these two:
-/// `acceptEdits`, `auto` and `bypassPermissions` would let an agent widen what Docket allows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Claude's `default`: it asks, and the session waits for the user.
-    Ask,
-    /// Claude's `dontAsk`: it's refused, Claude is told so, and the agent works another way. Rules
-    /// that always ask (merging, publishing, `gh api` writes) are refused too.
-    DontAsk,
-}
-
-impl Mode {
-    /// Claude's `permissions.defaultMode` for it.
-    pub fn claude(self) -> &'static str {
-        match self {
-            Mode::Ask => "default",
-            Mode::DontAsk => "dontAsk",
-        }
-    }
 }
 
 /// The rules for a session that produces no outputs and runs no agent: the orchestrator and
@@ -249,14 +226,6 @@ impl Agent {
             return own;
         }
         builtin(&self.name).map(|d| crate::flow::strip_comments(&d.prompt).trim().to_string()).unwrap_or_default()
-    }
-
-    /// How its session treats a call that would ask the user: `permissions.defaultMode`.
-    pub fn mode(&self) -> Mode {
-        match self.settings["permissions"]["defaultMode"].as_str() {
-            Some("dontAsk") => Mode::DontAsk,
-            _ => Mode::Ask,
-        }
     }
 
     /// Whether it may change the item's workspace: it has `Edit` or `Write`.

@@ -53,9 +53,9 @@ the hc session (default: hc's `default` session). `npm run tauri dev` runs witho
 - Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
   Opening an item starts its Claude sessions in Herdr, which run in Claude Code's sandbox.
 - The **orchestrator** is the app-wide chat in the Claude panel. It sees every docket, knows what's shown, and
-  hands item work to the item's worker and plugin writing to the Settings session
+  hands item work to the item's session and plugin writing to the Settings session
   ([`orchestrator.rs`](src-tauri/src/orchestrator.rs)). Selecting an item switches the panel to the item's
-  **worker**, a chat about that item; the panel's breadcrumb goes back to Docket, and Sessions in the panel header
+  **session**, a chat about that item; the panel's breadcrumb goes back to Docket, and Sessions in the panel header
   lists the item's sessions as a tree ([`lib/panel.ts`](src/lib/panel.ts)). Sessions change Docket through its MCP tools,
   not by editing its files.
 
@@ -70,14 +70,14 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
 | `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
 | `workspace-plugins/` | The bundled git plugin, and the workspace plugin contract | [`workspace-plugins/README.md`](workspace-plugins/README.md) |
-| `src-tauri/defaults/` | Each docket's default agents and worker config | [`agent.rs`](src-tauri/src/agent.rs), [`worker.rs`](src-tauri/src/worker.rs) |
+| `src-tauri/defaults/` | Each docket's default agents | [`agent.rs`](src-tauri/src/agent.rs) |
 | `docs/design.md` | Where the product is heading | |
 
 Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
 - The item doc, the plan, the brief and their history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs).
-- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs). Worker tasks and the worker plan: [`tasks.rs`](src-tauri/src/tasks.rs).
+- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
@@ -92,10 +92,10 @@ Some topics:
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
    docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
-   then Submit brief to start the item's worker. Its worker plan shows in the Plan view, and work that changes code
-   starts once you submit the plan. The worker opens in its docket; PR items get a worktree on the PR branch, and
+   then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; Submit plan
+   approves it with Claude's own choices, and the session builds it. The session opens in its docket; PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
-   panel, which shows the item's worker.
+   panel, which shows the item's session.
 
 ## License
 

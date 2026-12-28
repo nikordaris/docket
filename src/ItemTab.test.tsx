@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { AgentState, Flow, Item, Task, Version } from "./lib/api";
+import type { AgentState, Flow, Item, Version } from "./lib/api";
 import type { View } from "./lib/flow";
 import { ORCHESTRATOR, type PanelTarget } from "./lib/panel";
 
@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   submitBrief: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   saveBrief: vi.fn(async () => {}),
   submitPlan: vi.fn(async () => {}),
+  keepPlanning: vi.fn(async () => {}),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
   docHistory: vi.fn(async (): Promise<Version[]> => []),
@@ -54,8 +55,7 @@ const flow = (o: Partial<Flow> = {}): Flow => ({
   threads: [],
   brief: "# Fix login redirect\n\nUsers land on /home.\n",
   briefSubmitted: null,
-  tasks: { plan: { version: 0, approved: 0 }, tasks: [] },
-  agents: [{ name: "build", start: "approve" }, { name: "plan", start: "auto" }],
+  mode: null,
   ...o,
 });
 
@@ -78,14 +78,14 @@ afterEach(() => {
 });
 
 describe("ItemTab", () => {
-  it("tracks Brief → Plan → Review, opening on the brief until the worker starts", () => {
+  it("tracks Brief → Plan → Review, opening on the brief until the session starts", () => {
     tab(flow());
-    expect(screen.getByRole("navigation", { name: "Item progress" }).textContent).toBe("1BriefDraft2PlanNot yet3ReviewOnce the plan runsHistory");
+    expect(screen.getByRole("navigation", { name: "Item progress" }).textContent).toBe("1BriefDraft2PlanNot yet3ReviewOnce you approve the planHistory");
     expect((viewButton(/Review/) as HTMLButtonElement).disabled).toBe(true);
     expect(viewButton(/Brief/).getAttribute("aria-current")).toBe("page");
     expect(viewButton(/Brief/).closest("li")?.className).toContain("current");
     expect(screen.getByText("Users land on /home.")).toBeTruthy();
-    expect(screen.getByText(/the worker starts when you submit the brief/)).toBeTruthy();
+    expect(screen.getByText(/Claude starts planning when you submit the brief/)).toBeTruthy();
     expect(screen.queryByText(/Claude is/)).toBeNull();
   });
 
@@ -107,7 +107,7 @@ describe("ItemTab", () => {
   it("once submitted, sends only a changed brief, and marks the change", async () => {
     const submitted = "# Fix login redirect\n\nUsers land on /home.\n";
     tab(flow({ started: true, briefSubmitted: submitted }), "brief");
-    expect(screen.getByText("Submitted to the worker.")).toBeTruthy();
+    expect(screen.getByText("Submitted to Claude.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Submit brief" }) as HTMLButtonElement).disabled).toBe(true);
     cleanup();
     tab(flow({ started: true, briefSubmitted: submitted, brief: submitted + "\nKeep the query string.\n" }), "brief");
@@ -147,111 +147,68 @@ describe("ItemTab", () => {
     expect(screen.getByText("New line.")).toBeTruthy();
   });
 
-  const task = (id: string, agent: string, state: Task["state"], dependsOn: string[] = []): Task => ({
-    id,
-    agent,
-    instructions: `${agent} ${id}: do the work.`,
-    criteria: [`criterion of ${id}`],
-    dependsOn,
-    state,
-    summary: "",
-    startedAt: 0,
-  });
-  const planned = flow({
-    started: true,
-    tasks: {
-      plan: { version: 2, approved: 1, by: "claude" },
-      tasks: [task("t1", "plan", "done"), task("t2", "build", "planned", ["t1"]), task("t3", "build", "planned", ["t1"])],
-    },
-  });
+  const planned = flow({ started: true, briefSubmitted: "# Fix login redirect\n\nUsers land on /home.\n", plan: "# Plan\n\nUse middleware.\n", planSeen: "# Plan\n\nUse middleware.\n" });
 
-  it("shows the worker plan as an outline: title, agent and start policy, details on a click", () => {
-    tab(planned, "plan");
-    expect(viewButton(/Plan/).textContent).toContain("Waiting for you");
-    expect(viewButton(/Plan/).closest("li")?.className).toContain("current");
-    expect(screen.getByText(/Version 2, by the worker, is waiting for you/)).toBeTruthy();
-    const t2 = screen.getByRole("region", { name: "Task t2" });
-    expect(t2.textContent).toContain("build");
-    expect(t2.textContent).toContain("asks you first");
-    expect(t2.textContent).toContain("build t2: do the work.");
-    expect(t2.textContent).not.toContain("criterion of t2");
-    fireEvent.click(within(t2).getByRole("button", { expanded: false }));
-    expect(t2.textContent).toContain("criterion of t2");
-    expect(screen.getByRole("region", { name: "Task t1" }).closest("li")?.contains(t2), "t2 sits under the task it waits for").toBe(true);
-  });
-
-  it("leaves research the worker ran outside the plan out of the tree", () => {
-    tab({ ...planned, tasks: { ...planned.tasks, tasks: planned.tasks.tasks.map((x) => (x.id === "t1" ? { ...x, adHoc: true } : x)) } }, "plan");
-    expect(screen.queryByRole("region", { name: "Task t1" })).toBeNull();
-    fireEvent.click(within(screen.getByRole("region", { name: "Task t2" })).getByRole("button", { expanded: false }));
-    expect(screen.getByRole("region", { name: "Task t2" }).closest("ul")?.parentElement?.className, "t2 is a root once t1 is hidden").toBe("plan-graph");
-  });
-
-  it("shows the plan doc with its own threads, the worker tasks under it", () => {
+  it("shows the plan Claude presented, waiting for you, with its own threads", () => {
     const thread = (id: string, doc: "plan.md" | "doc.md", quote: string) => ({ id, doc, quote, by: "you" as const, kind: "comment" as const, resolved: false, readonly: false, messages: [] });
     const text = "# Plan\n\nUse middleware.\n\nA token bucket.\n";
     tab({ ...planned, plan: text, planSeen: "# Plan\n", threads: [thread("t8", "plan.md", "A token bucket."), thread("t9", "doc.md", "Elsewhere")] }, "plan");
+    expect(viewButton(/Plan/).textContent).toContain("Waiting for you");
+    expect(viewButton(/Plan/).closest("li")?.className).toContain("current");
+    expect(screen.getByText(/Claude's plan is waiting for you/)).toBeTruthy();
     expect(screen.getByText("Use middleware.").closest(".changed")).not.toBeNull();
     expect(viewButton(/Plan/).textContent).toContain("💬1");
     expect(within(screen.getByRole("complementary", { name: "Comments" })).getByText(/A token bucket/)).toBeTruthy();
     expect(screen.queryByText(/Elsewhere/), "the item doc's threads stay with it").toBeNull();
-    expect(screen.getByRole("region", { name: "Worker tasks" }).contains(screen.getByRole("region", { name: "Task t2" }))).toBe(true);
     expect(api.markSeen).toHaveBeenCalledWith("s-1", "plan.md");
-    expect(viewButton(/Plan/).textContent).toContain("Waiting for you");
   });
 
-  it("keeps Review locked until the approved plan runs", () => {
-    tab({ ...planned, tasks: { ...planned.tasks, plan: { version: 2, approved: 0, by: "claude" } } }, "review");
+  it("keeps Review locked until you approve the plan", () => {
+    tab(planned, "review");
     expect(viewButton(/Plan/).getAttribute("aria-current")).toBe("page");
     const review = viewButton(/Review/) as HTMLButtonElement;
     expect(review.disabled).toBe(true);
-    expect(review.textContent).toContain("Once the plan runs");
+    expect(review.textContent).toContain("Once you approve the plan");
     cleanup();
-    const approved = { ...planned.tasks, plan: { version: 1, approved: 1 }, tasks: [planned.tasks.tasks[0], { ...planned.tasks.tasks[1], state: "planned" as const }] };
-    tab({ ...planned, tasks: approved }, "review");
-    expect((viewButton(/Review/) as HTMLButtonElement).disabled, "approved, but only research ran before").toBe(false);
-    cleanup();
-    tab({ ...planned, tasks: { ...approved, tasks: [{ ...planned.tasks.tasks[1], state: "running" as const }] } }, "review");
+    tab({ ...planned, mode: "acceptEdits" }, "review");
     expect(viewButton(/Review/).getAttribute("aria-current")).toBe("page");
     expect(viewButton(/Review/).textContent).toContain("Not yet");
   });
 
-  it("Submit plan approves the plan as shown", async () => {
+  it("Submit plan approves in one click with Claude's first choice", async () => {
     const { onChanged } = tab(planned, "plan");
     fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
-    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
-      { id: "t2", title: "", description: "", agent: "build", instructions: "build t2: do the work.", criteria: ["criterion of t2"], dependsOn: ["t1"] },
-      { id: "t3", title: "", description: "", agent: "build", instructions: "build t3: do the work.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
-    ], 2));
+    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "accept-edits"));
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("edits the plan and submits the edits", async () => {
+  it("offers Claude's other choices, in its words, and keep planning with what to change", async () => {
     tab(planned, "plan");
-    fireEvent.click(screen.getByRole("button", { name: "Edit tasks" }));
-    const t3 = screen.getByRole("region", { name: "Edit task t3" });
-    fireEvent.change(within(t3).getByLabelText("Instructions"), { target: { value: "Only the API keys." } });
-    fireEvent.click(within(t3).getByLabelText("t2"));
-    fireEvent.change(within(t3).getByLabelText("Agent"), { target: { value: "plan" } });
-    fireEvent.click(within(screen.getByRole("region", { name: "Edit task t2" })).getByRole("button", { name: "Remove" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add task" }));
-    fireEvent.change(within(screen.getByRole("region", { name: "Edit task t4" })).getByLabelText("Instructions"), { target: { value: "Review." } });
-    fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
-    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
-      { id: "t3", title: "", description: "", agent: "plan", instructions: "Only the API keys.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
-      { id: "t4", title: "", description: "", agent: "build", instructions: "Review.", criteria: [], dependsOn: [] },
-    ], 2));
+    fireEvent.click(screen.getByRole("button", { name: "More ways to submit the plan" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.querySelector(".split-label")?.textContent)).toEqual([
+      "Yes, auto-accept edits",
+      "Yes, manually approve edits",
+      "Yes, clear context and auto-accept edits",
+      "No, keep planning",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: /manually approve edits/ }));
+    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "manual-edits"));
+    fireEvent.click(screen.getByRole("button", { name: "More ways to submit the plan" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /No, keep planning/ }));
+    fireEvent.change(screen.getByLabelText("What to change"), { target: { value: "Split it in two." } });
+    fireEvent.click(screen.getByRole("button", { name: "Keep planning" }));
+    await waitFor(() => expect(api.keepPlanning).toHaveBeenCalledWith("s-1", "Split it in two."));
   });
 
-  it("has nothing to submit once the plan as it is is approved, or before there is one", () => {
-    tab(flow({ started: true, tasks: { plan: { version: 1, approved: 1 }, tasks: [task("t1", "build", "running")] } }), "plan");
-    expect(screen.getByText("You approved version 1.")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Submit plan" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(viewButton(/Plan/).textContent).toBe("✓PlanApproved v1");
+  it("has nothing to submit once the plan is approved, or before there is one", () => {
+    tab({ ...planned, mode: "default" }, "plan");
+    expect(screen.getByText(/You approved the plan: Claude builds it and asks before each edit/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Submit plan" })).toBeNull();
+    expect(viewButton(/Plan/).textContent).toBe("✓PlanApproved");
     cleanup();
     tab(flow({ started: true }), "plan");
-    expect(screen.getByText(/No plan yet/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Submit plan" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Claude is planning/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Submit plan" })).toBeNull();
   });
 
   it("lists the item's sessions in the Claude panel's switcher, and shows the one picked", () => {
@@ -280,7 +237,7 @@ describe("ItemTab", () => {
     render(<SessionsMenu item={item} states={[]} shown={ORCHESTRATOR} onShow={onShow} />);
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
     expect(screen.getByText("No Claude session is running for this item.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Open the worker in the Claude panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the session in the Claude panel" }));
     expect(onShow).toHaveBeenCalledWith(WORKER);
   });
 

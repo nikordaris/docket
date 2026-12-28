@@ -8,11 +8,11 @@ Docket gets the human out of the chat and into the workflow: people align with a
 
 ## Core model
 
-The app has one orchestrator AI, and the human talks to it about the app, every docket list and every item on them. Each item has its own worker AI, which plans the item's work and runs agents to do it. An item is an entry in the docket list. Inside an item, the plan's criteria are handed to worker tasks: each worker task is run by one agent session, using one of the docket's agents, and is responsible for one or more of the item's criteria. Agents run in parallel, each scoped to what its agent declaration allows.
+The app has one orchestrator AI, and the human talks to it about the app, every docket list and every item on them. Each item has its own Claude Code session, which plans the item's work and builds it. An item is an entry in the docket list. Docket associates the session with the item and its source, and makes the item's docs, rather than the chat, the place where the human and the session meet. Docket uses Claude Code's own features (plan mode, permission modes, settings and hooks) instead of building its own constructs on top of them. The session runs one of the docket's agents, scoped to what its declaration allows.
 
 - **Docket list as shell.** A queue filled by source plugins. Every item carries an attention status.
-- **One orchestrator for the app.** The front-line AI and the app-wide chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's worker, and the worker runs agents to get the work done.
-- **Worker per item.** Plans the item's work and runs agents to do it. It turns the brief into a worker plan, starts an agent for each worker task, fetches from and sends commands to their sessions, and draws dependency chains and summaries of what each agent is doing. It has no terminal: it researches and works through the Docket MCP server. It is stateless: it can be restarted from the item doc plus worker task states.
+- **One orchestrator for the app.** The front-line AI and the app-wide chat. It sees the app's settings and every docket. Through the Docket MCP server it knows which docket is active and which item is selected, so it has that context when acting for the human. It drives the app: app settings, creating a docket, creating a plugin. It does no item work itself: it talks to the selected item's session, which does the work.
+- **Session per item.** A Claude Code session in the item's workspace. It starts in plan mode, researches the brief and presents a plan; once the human approves it, the same session builds it, in the permission mode the human chose. It can be restarted from the plan and the item doc.
 - **Attention status** is derived from the doc and agent events, not set by hand: running, needs you, blocked externally, ready to verify, done.
 - **One flow for every item.** Every item starts with a brief. Execution produces a plan with criteria and concludes with evidence for each one. A criterion can be software behavior or a question answered with gathered evidence. Items differ only in what the agents can do, which each agent's permissions define.
 - **Items nest and wait.** An item can spawn child items, and can pause and resume on a schedule or a signal, for example to check a metric after shipping.
@@ -21,15 +21,15 @@ The app has one orchestrator AI, and the human talks to it about the app, every 
 
 Four kinds of doc, all versioned. An item's own three are its progress: Brief → Plan → Review.
 
-- **Plan.** Written by the worker after researching the brief: the approach, the acceptance criteria and the decisions behind them, in Markdown, with the worker plan's tasks under it. The human edits it and comments on it, and the worker refines it with them, handing comments to its planning agent when they need more research. Submitting it is approval (see Worker plan).
-- **Item doc.** Shared by the human and the item's worker once the plan runs: the active work state, and what the human reviews. Status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
-- **Brief.** The doc the human writes to start an item's work with its worker, holding intent and context. Submitting it starts the work, and the human then talks the item over with the worker in its chat. The human does not instruct agents directly: the worker gives each agent its instructions, based on the item doc and how it plans out the worker tasks. To iterate, edit the brief and submit again.
+- **Plan.** What the item's session presents in plan mode after researching the brief: the approach, the acceptance criteria and the decisions behind them, in Markdown. The human edits it and comments on it, and the session refines it with them. Submitting it is approval (see Plan approval).
+- **Item doc.** Shared by the human and the item's session once the plan is approved: the active work state, and what the human reviews. Status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
+- **Brief.** The doc the human writes to start an item's work with its session, holding intent and context. Submitting it starts the session planning, and the human then works with it through the plan, the item doc and its chat. To iterate, edit the brief and submit again.
 - **Agent memory doc.** Written by an agent. The human can only comment. Comments queue and are delivered at the agent's next checkpoint, each marked pending or delivered. The raw log is kept separately.
 
 How changes work:
 
 - Changes are bundled. Each side edits a draft and submits it as one change, authored by a human or an AI. Reverting restores an old version as a new change.
-- Progress, not stages. The item moves Brief → Plan → Review, and Review opens once the approved plan runs. The brief and the plan can always be opened, edited and submitted again: work can be messy, with many iterations and returns to earlier ideas, and version history covers that.
+- Progress, not stages. The item moves Brief → Plan → Review, and Review opens once the plan is approved. The brief and the plan can always be opened, edited and submitted again: work can be messy, with many iterations and returns to earlier ideas, and version history covers that.
 - **Submit is approval.** It shows the changes since the last submit and any open threads. Resolved threads count as accepted; submitting with open threads needs confirmation. Approval authorizes the stated next action within the permissions of the agents it uses. Closing an item is proposed as a next action and approved the same way.
 - Concurrent edits to the item doc are resolved at submit with a three-way merge and a visible notice.
 
@@ -37,31 +37,28 @@ How changes work:
 
 - **Agents are declared config, per docket:** a prompt saying what the agent is for, and what it may do: tools, filesystem scope, network, secrets, and what outputs are allowed (for example, open a PR but not merge). The harness enforces it, and an agent cannot widen its own declaration. Agents are per docket because what an agent may do depends on what the docket's work needs.
 - Docket ships default agents (planning research, building in a sandbox) and the user defines their own as files.
-- **The worker's config says which agents it may start, and how.** Starting an agent is the authorization moment. Each agent has its own start policy, so how much a human is in the loop is set per agent rather than built into the flow. For now there are two: on its own, or only after human confirmation. By default low-risk agents start on their own and anything touching production or external systems needs confirmation. Later, as trust grows, more of the flow runs on its own and humans audit a sample of what agents did; that is a new policy, not a new model.
-- The worker and the orchestrator are held to declared limits too. The worker has no terminal; it researches and acts through the Docket MCP server.
+- **Approving the plan is the authorization moment.** Until then the session is in Claude's plan mode and changes nothing. The human approves with Claude's own choices, which set the permission mode the session builds in. Within that mode, the agent's permission rules decide what still asks. Later, as trust grows, more of the flow runs on its own and humans audit a sample of what agents did; that is a new policy, not a new model.
+- The orchestrator is held to declared limits too.
 - Risky actions such as merging or publishing need their own explicit action, even after a doc approval, and even for an agent allowed to do them.
 
-## Worker plan
+## Plan approval
 
-Submitting an item's brief to its worker produces the plan doc and a worker plan, shown under it as a graph of worker tasks and how they depend on each other.
+Submitting an item's brief starts its session in Claude's plan mode. When Claude presents its plan, Docket saves it as the item's plan doc instead of asking in the terminal.
 
-- Each node is a worker task: it shows the agent that runs it, its instructions, and the criteria it is responsible for.
-- The graph shows how the worker tasks map to the plan the human had in mind, so the human can check that the worker understood the brief before any agent starts.
-- The human can comment on the plan, edit it and the tasks, and resubmit, and approval follows the same submit flow as the item doc. Agents that change anything start only as tasks of the approved plan.
-- For now the full map is always shown. Once there is confidence in how workers run agents, the detail can be hidden behind a summary.
+- The human comments on the plan and edits it, and the session revises it and presents it again.
+- Submit plan approves it in one click, with Claude Code's own approval choices, in its words: auto-accept edits (the default), manually approve edits, or clear context and auto-accept edits. "No, keep planning" sends the session what to change.
+- Approving restarts the session in the chosen permission mode, and it builds the plan, keeping the item doc as the record.
 
-* Each worker task is shown on the item with its status.
-* Each item lists its running sessions as a tree: the worker at the root, the agent sessions it runs under it, each with its status.
-* All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's worker › an agent session. Selecting an item switches the panel to its worker; the breadcrumb goes back to the orchestrator, and picking a session in the item's tree shows it there.
-* The human types to two sessions: the orchestrator, about the app and across dockets, and an item's worker, about that item. Working on an item happens in its worker's chat, which the app leads to when an item is selected. That keeps each session's history about its own scope: the orchestrator's isn't filled with one item's back-and-forth.
-* The orchestrator can still pass a message to an item's worker when the human asks, so one chat can manage many items at once. The worker passes messages to its agents the same way. The human stays in the worker's chat and opens an agent's session only when they choose to.
-* An agent session shown in the panel is read-only, using the terminal observer that Herdr and herdr-core provide, which streams the terminal and cannot type, resize or take over. The human types into it only to answer a dialog.
+* Each item lists its running sessions in the Claude panel's Sessions switcher.
+* All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's session. Selecting an item switches the panel to its session; the breadcrumb goes back to the orchestrator.
+* The human types to two sessions: the orchestrator, about the app and across dockets, and an item's session, about that item. That keeps each session's history about its own scope: the orchestrator's isn't filled with one item's back-and-forth.
+* The orchestrator can still pass a message to an item's session when the human asks, so one chat can manage many items at once.
 
 ## Agents, PRs and review
 
 - Docket does not know about PR slices. To satisfy a criterion, an agent may fan one plan out into a stack of PRs, review each, and restack them (`gh stack` does this). That is the agent's own decision and stays inside its session.
 - Docket tracks criteria. Each criterion has one status and one evidence link that cover the whole body of work, so "merged" means the agent's entire stack merged.
-- The worker asks the agent for evidence and status. The agent answers from what it knows about its PR stack.
+- The item's session reports evidence and status from what it knows about its PR stack.
 - Docket does not inspect code. It links to the PRs the agent reports, and code feedback goes through PR comments. A GitHub pending review serves as the queue of comments until submitted.
 - Docket comments ask whether it is the right thing; PR comments ask whether the code is right. Both reach the same agent.
 - The agent receives PR comments by webhook or polling and replies under a clearly labeled identity.
@@ -71,8 +68,8 @@ Submitting an item's brief to its worker produces the plan doc and a worker plan
 
 The bridge between PM and engineer work is one chain: acceptance criterion, agent output, evidence.
 
-- Criteria are first-class objects written so a person can check them. Each has a status: unchecked, agent-verified, human-verified or failed. Each criterion is assigned to a worker task, and one worker task can cover several criteria.
-- Evidence is screenshots, recordings and test output. The worker asks each agent for its criteria's evidence and status, and the agent answers from what it knows of its PRs. Docket shows one status and one evidence link per criterion.
+- Criteria are first-class objects written so a person can check them. Each has a status: unchecked, agent-verified, human-verified or failed. Each criterion is in the plan.
+- Evidence is screenshots, recordings and test output. The item's session reports each criterion's evidence and status from what it knows of its PRs. Docket shows one status and one evidence link per criterion.
 - The human tests the integrated result in a preview environment.
 - The default view speaks behavior ("4 of 6 criteria verified, 1 failed") with one-click paths to the PR, CI run, test or recording.
 - Two gates: the code is approved on GitHub, and behavior is approved in Docket.
@@ -84,7 +81,7 @@ Agents report criteria and evidence through the Docket MCP server over sockets, 
 - A criterion is a structured object: an id, a status, a markdown description of the criterion, and links to its evidence docs.
 - Evidence is markdown the agent builds. Links inside it appear through the markdown evidence view.
 
-Existing spec-driven development tools (GitHub Spec Kit, AWS Kiro, OpenSpec, BMAD) are built around writing specs for code, and their verification is limited. Spec Kit's converge step has an agent reread the code against the spec, Kiro derives property-based tests from its requirements inside the IDE, and OpenSpec checks structure without running scenarios. One vendor comparison says only its own product runs executable scenarios and a browser-driving QA agent. That comparison does not describe any of the tools handling non-software work or keeping per-criterion status and evidence for a worker to rely on, which is the gap Docket targets. This rests on one vendor-written comparison, not on each tool's own docs.
+Existing spec-driven development tools (GitHub Spec Kit, AWS Kiro, OpenSpec, BMAD) are built around writing specs for code, and their verification is limited. Spec Kit's converge step has an agent reread the code against the spec, Kiro derives property-based tests from its requirements inside the IDE, and OpenSpec checks structure without running scenarios. One vendor comparison says only its own product runs executable scenarios and a browser-driving QA agent. That comparison does not describe any of the tools handling non-software work or keeping per-criterion status and evidence for a session to rely on, which is the gap Docket targets. This rests on one vendor-written comparison, not on each tool's own docs.
 
 ## Knowledge layers and longevity
 
@@ -106,19 +103,18 @@ Each doc has one home, chosen by who needs it and how long it should live.
 
 Herdr owns where and how agents run: machines, sessions, terminals and agent state. Docket owns what is being done and why.
 
-- Docket stores a mapping from each worker task to its Herdr session and machine, and subscribes to Herdr's state events (blocked, done) to update attention status.
-- The worker starts agents through Docket, which checks each start against the docket's rules and spawns the session through Herdr's socket API. Placement is a Docket decision: the Mac mini, a VPS or a sandbox.
+- Docket stores a mapping from each item to its Herdr session and machine, and subscribes to Herdr's state events (blocked, done) to update attention status.
+- Docket starts each item's session through Herdr's socket API, with the settings its agent and the item's permission mode give it. Placement is a Docket decision: the Mac mini, a VPS or a sandbox.
 - Docket is built as its own client on herdr-core, not as a layout inside the Herdr desktop app. Herdr plugins add actions, hooks and terminal panes, which do not cover Docket's non-terminal surfaces.
 - Risk: multi-machine connectivity is where Herdr says it will focus, and it may become the paid layer. The core is Apache-2.0 today.
 - Hedge: a thin adapter on the documented API, Docket state kept in its own files, a pinned core version, and a check that the remote features Docket needs live in herdr-core.
 
 ## Open questions
 
-- [x] In what consistent format does an agent report status and evidence per criterion, so the worker can rely on it?
-- [x] Which agents may the worker start on its own? Those its docket's worker config marks as automatic.
+- [x] In what consistent format does an agent report status and evidence per criterion, so Docket can rely on it?
 - [x] What can Herdr or Claude expose as a read-only view of an agent session?
 - [x] How does the criteria-to-evidence chain differ from existing spec-driven development tools? Not yet researched.
-- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, drives the app, and passes a message to an item's worker when asked. The human chats about an item with that item's worker, which plans the item and runs its agents.
+- [x] Is there a docket-level chat? No: one orchestrator for the whole app. It knows the active docket and selected item, drives the app, and passes a message to an item's session when asked. The human works on an item with that item's session, which plans and builds it.
 - [ ] Exact Docket MCP tool names and criterion fields (#66).
 
 ## Sources

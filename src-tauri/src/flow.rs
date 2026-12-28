@@ -3,8 +3,8 @@
 //!
 //! The docs themselves (`doc.md`, `plan.md`, and their history) are `itemdoc.rs`. Docket's own state lives in
 //! `items/<slug>/`, which the item's session can't edit:
-//! - `flow.json`: whether the session was started, what of each doc you last saw, and the brief as
-//!   you last submitted it.
+//! - `flow.json`: whether the session was started, what of each doc you last saw, the brief as
+//!   you last submitted it, and the permission mode you approved the plan with.
 //! - `comments.json`: the threads. Only Docket writes it.
 //! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
@@ -12,16 +12,17 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, its worker (see `worker.rs`): it writes the plan with the user,
-//! runs agents to do it, and keeps the item doc. Nothing here locks: the work goes back and forth as
-//! it needs to, and each doc's history covers that. (The item tab opens Review only once the plan
-//! runs; that's the UI's progress, not a rule here.) Submitting the
+//! Each item has one Claude session, running the docket's `build` agent. It starts in Claude's plan
+//! mode: it researches and writes the plan, and presents it with `ExitPlanMode`, which Docket's hook
+//! turns into the item's Plan doc (`plan.md`, see `hooks.rs`) instead of Claude's dialog. You comment
+//! on it, and approve it with one of Claude's own choices ([`Approval`]): the session then runs in
+//! that permission mode ([`approve`], `app::submit_plan`) and builds the plan, keeping the item doc.
+//! Until then [`Flow::mode`] is `None` and the session plans. Submitting the
 //! brief (`brief.md`, see `itemdoc.rs`) starts the work ([`submit_brief`]): it opens the session
-//! and queues the whole brief as its opening prompt; the worker's instructions are its system
-//! prompt. Submitting again sends a running worker only what changed since the last submit, as a
-//! diff. Opening a worker that has gone (Open session, or attaching) sends no opening prompt: it
-//! picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to the
-//! start: the next submit sends a new worker the whole brief. Start over
+//! and queues the whole brief as its opening prompt. Submitting again sends a running session only
+//! what changed since the last submit, as a diff. Opening a session that has gone (Open session, or
+//! attaching) sends no opening prompt: it picks up from the docs. Ending the session ([`end`]) is
+//! the way back to the start: the next submit sends a new session the whole brief. Start over
 //! (`session::start_over`) also forgets the threads, the outbox and what you submitted
 //! ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
 //!
@@ -87,9 +88,13 @@ pub struct Flow {
     pub started: bool,
     #[serde(default)]
     pub docs: BTreeMap<String, DocState>,
-    /// The brief as you last submitted it; what changed since goes to the worker at the next submit.
+    /// The brief as you last submitted it; what changed since goes to the session at the next submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The Claude permission mode you approved the plan with (`acceptEdits` or `default`); `None`
+    /// while the session plans (Claude's `plan` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// The stage items had before (`read`, `plan` or `build`); read once, never written.
     #[serde(default, skip_serializing)]
     stage: Option<String>,
@@ -219,16 +224,60 @@ pub struct FlowView {
     pub plan: Option<String>,
     pub plan_seen: Option<String>,
     pub plan_authors: Vec<Author>,
-    /// The worker plan and tasks (`tasks.rs`), and the docket's agents with their start policy.
-    pub tasks: crate::tasks::Tasks,
-    pub agents: Vec<AgentStart>,
+    /// The permission mode you approved the plan with; `None` while the session plans.
+    pub mode: Option<String>,
 }
 
-/// One of the docket's agents, and whether the worker may start it (`worker.md`).
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentStart {
-    pub name: String,
-    pub start: crate::worker::Start,
+/// How you approve the plan: Claude's own choices when a plan is ready, in its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Approval {
+    /// "Yes, auto-accept edits": `acceptEdits`, keeping the session's context.
+    AcceptEdits,
+    /// "Yes, manually approve edits": `default`, keeping the context.
+    ManualEdits,
+    /// "Yes, clear context and auto-accept edits": `acceptEdits` in a new session that starts
+    /// from the plan.
+    ClearAcceptEdits,
+}
+
+impl Approval {
+    /// The permission mode the session runs in after this approval.
+    pub fn mode(self) -> &'static str {
+        match self {
+            Approval::AcceptEdits | Approval::ClearAcceptEdits => "acceptEdits",
+            Approval::ManualEdits => "default",
+        }
+    }
+    /// Whether the session keeps its context (`--continue`).
+    pub fn keeps_context(self) -> bool {
+        self != Approval::ClearAcceptEdits
+    }
+}
+
+/// You approved the plan: the session runs in `a`'s mode from now on.
+pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
+    let _g = lock();
+    let mut f = read(store, slug);
+    f.mode = Some(a.mode().to_string());
+    write_flow(store, slug, &f)
+}
+
+/// What the session is told when it starts again after your approval.
+pub fn approved_prompt(plan: &Path, a: Approval) -> String {
+    let how = if a.keeps_context() { "" } else { " This is a new session: the plan is all you start from." };
+    format!(
+        "The user approved the plan ({}), and this session now runs with {} edits.{how} Read the plan again first: it may \
+         include their edits. Then build it, and keep the item doc as the record of what was built and why, including \
+         what changed from the plan.",
+        plan.display(),
+        if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" }
+    )
+}
+
+/// What the session is told when you choose "No, keep planning", with what to change.
+pub fn keep_planning_prompt(feedback: &str) -> String {
+    format!("The user chose to keep planning. What they want changed:\n\n{}\n\nRevise the plan, then present it again with ExitPlanMode.", feedback.trim())
 }
 
 /// A new thread's first message.
@@ -331,8 +380,7 @@ pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::
         threads: read_comments(store, slug).threads,
         brief,
         brief_submitted: f.brief,
-        tasks: crate::tasks::read(store, slug),
-        agents: vec![],
+        mode: f.mode,
     }
 }
 
@@ -349,7 +397,7 @@ pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// What Start sends the worker. What to do is in its instructions and session context; this only
+/// What Start sends the session. What to do is in its instructions and session context; this only
 /// starts it.
 pub const OPENING: &str = "The user started work on this item. Read the item and the item doc, and plan the work.";
 
@@ -357,10 +405,10 @@ pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
     OPENING.to_string()
 }
 
-/// Submit the brief (`text`, as saved in `brief.md`) to the item's worker. A worker that hasn't
+/// Submit the brief (`text`, as saved in `brief.md`) to the item's session. A session that hasn't
 /// started, or never had a brief, gets the whole brief as its opening prompt and starts work; a
 /// running one gets what changed since the last submit. Returns whether anything was queued: a
-/// running worker that already has this text gets nothing.
+/// running session that already has this text gets nothing.
 pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, String> {
     let _g = lock();
     let mut f = read(store, slug);
@@ -376,17 +424,17 @@ pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, Strin
     Ok(true)
 }
 
-/// What a worker gets when the brief starts its work.
+/// What the session gets when the brief starts its work.
 pub fn brief_prompt(text: &str) -> String {
     format!(
         "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item, research what you \
-         need with agents that change nothing, then write the plan (write_doc with doc \"plan\") and propose its worker \
-         tasks with propose_plan.\n\n<brief>\n{}\n</brief>",
+         need, and plan the work. When the plan is ready, present it with ExitPlanMode: Docket shows it to the user as \
+         the item's Plan doc, where they comment on it and approve it.\n\n<brief>\n{}\n</brief>",
         text.trim_end()
     )
 }
 
-/// What a running worker gets when the brief changes: the change as a unified diff.
+/// What a running session gets when the brief changes: the change as a unified diff.
 pub fn brief_changed_prompt(old: &str, new: &str) -> String {
     let diff = similar::TextDiff::from_lines(old, new).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string();
     format!(
@@ -396,9 +444,9 @@ pub fn brief_changed_prompt(old: &str, new: &str) -> String {
     )
 }
 
-/// The user ended the item's worker: Start shows again, and starting sends a new worker the opening
-/// prompt. An opening prompt it never took is dropped, so the next worker gets one, not two;
-/// comments waiting in the outbox stay for the next worker. The doc, threads and tasks stay too.
+/// The user ended the item's session: Start shows again, and starting sends a new session the opening
+/// prompt. An opening prompt it never took is dropped, so the next session gets one, not two;
+/// comments waiting in the outbox stay for the next session. The doc, threads and plan stay too.
 pub fn end(store: &Store, slug: &str) -> Result<(), String> {
     let _g = lock();
     let mut f = read(store, slug);
@@ -774,16 +822,16 @@ mod tests {
     }
 
     #[test]
-    fn ending_the_worker_brings_start_back() {
+    fn ending_the_session_brings_start_back() {
         let (_t, store) = setup();
         assert!(start(&store, SLUG).unwrap());
-        // Ended before the worker took its opening prompt: that prompt goes with it.
+        // Ended before the session took its opening prompt: that prompt goes with it.
         end(&store, SLUG).unwrap();
         assert!(!read(&store, SLUG).started(), "Start shows again");
         assert!(claim(&store, SLUG).is_none(), "no stale opening prompt");
         assert!(start(&store, SLUG).unwrap(), "and starts afresh");
         assert_eq!(claim(&store, SLUG).unwrap().prompt.as_deref(), Some(OPENING));
-        // Comments you submitted still reach the next worker.
+        // Comments you submitted still reach the next session.
         claim(&store, SLUG);
         enqueue(&store, SLUG, &Batch { id: "9-c".into(), message_ids: vec!["m1".into()], ..Default::default() }).unwrap();
         let mut f = read(&store, SLUG);
@@ -806,10 +854,10 @@ mod tests {
     }
 
     #[test]
-    fn submitting_the_brief_starts_the_worker_then_sends_what_changed() {
+    fn submitting_the_brief_starts_the_session_then_sends_what_changed() {
         let (_t, store) = setup();
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap());
-        assert!(read(&store, SLUG).started(), "the worker starts");
+        assert!(read(&store, SLUG).started(), "the session starts");
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
         assert!(p.contains("submitted the brief") && p.contains("<brief>\n# Login\n\nKeep sessions.\n</brief>"), "{p}");
         assert!(!submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap(), "no change, nothing sent");
@@ -823,14 +871,14 @@ mod tests {
         let v = view(&store, SLUG, None, vec![], Some("x".into()));
         assert_eq!((v.brief.as_deref(), v.brief_submitted.as_deref()), (Some("x"), Some("# Login\n\nKeep sessions for a week.\n")));
 
-        // A new worker after End session gets the whole brief again, changed or not.
+        // A new session after End session gets the whole brief again, changed or not.
         end(&store, SLUG).unwrap();
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
         assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>"));
     }
 
     #[test]
-    fn a_worker_started_before_briefs_gets_the_whole_brief() {
+    fn a_session_started_before_briefs_gets_the_whole_brief() {
         let (_t, store) = setup();
         start(&store, SLUG).unwrap();
         claim(&store, SLUG);

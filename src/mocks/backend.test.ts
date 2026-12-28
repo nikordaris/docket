@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readDir, readFile, stat } from "@tauri-apps/plugin-fs";
 import { Channel } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { api } from "../lib/api";
+import { api, PLAN_DOC } from "../lib/api";
 import { installBackend } from "./backend";
 import { defaultState, slugOf } from "./fixtures";
 import { progress } from "./term";
@@ -37,7 +37,11 @@ describe("mock backend", () => {
       startItem: () => api.startItem(slug),
       saveBrief: () => api.saveBrief(slug, "# Brief\n"),
       submitBrief: () => api.submitBrief(slug, "# Brief\n"),
-      submitPlan: async () => api.submitPlan(slug, [{ id: "t9", title: "Look", description: "", agent: "plan", instructions: "Look.", criteria: [], dependsOn: [] }], (await api.readFlow(slug)).tasks.plan.version),
+      submitPlan: async () => {
+        await api.saveDoc(slug, "# Plan\n", PLAN_DOC);
+        return api.submitPlan(slug, "accept-edits");
+      },
+      keepPlanning: () => api.keepPlanning(slug, "Split it in two."),
       saveDoc: () => api.saveDoc(slug, "# Plan\n"),
       markSeen: () => api.markSeen(slug),
       docHistory: () => api.docHistory(slug),

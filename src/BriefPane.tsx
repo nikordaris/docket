@@ -1,7 +1,7 @@
-// The brief: the doc you write to start an item's work with its worker, holding intent and
+// The brief: the doc you write to start an item's work with its Claude session, holding intent and
 // context (see `brief.md` in `src-tauri/src/itemdoc.rs`). It starts as the source's copy of the item.
-// You edit it here, saved as versions, and Submit brief sends it to the worker. The first submit starts
-// the worker with the whole brief; later ones send what changed since the last submit, which is
+// You edit it here, saved as versions, and Submit brief sends it to the session. The first submit starts
+// the session with the whole brief; later ones send what changed since the last submit, which is
 // highlighted here until you submit it.
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -59,12 +59,12 @@ export function BriefPane(props: {
 
   const pending = draft !== null ? draft !== flow.briefSubmitted : briefChanged(flow) || !flow.started;
   const state = !flow.started
-    ? "Not submitted: the worker starts when you submit the brief."
+    ? "Not submitted: Claude starts planning when you submit the brief."
     : flow.briefSubmitted === null
       ? "Not submitted yet."
       : briefChanged(flow)
         ? "Changed since you submitted it."
-        : "Submitted to the worker.";
+        : "Submitted to Claude.";
   const tab: FileTab | null =
     draft === null ? null : { path: "brief.md", label: "brief.md", content: draft, saved: text, readOnly: false, diskChanged: null, problem: null };
 
@@ -93,8 +93,8 @@ export function BriefPane(props: {
           disabled={busy || !pending || !(draft ?? text).trim()}
           title={
             flow.started
-              ? "Send the worker what changed in the brief since you last submitted it"
-              : "Start the item's worker with this brief: it plans the work and runs agents to do it"
+              ? "Send Claude what changed in the brief since you last submitted it"
+              : "Start the item's Claude session with this brief: it plans the work in plan mode for you to approve"
           }
         >
           {busy ? "Submitting…" : "Submit brief"}

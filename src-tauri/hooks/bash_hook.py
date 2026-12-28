@@ -15,7 +15,7 @@ Ask: an agent may allow `Bash(gh api:*)` so reading issues, PRs and checks needs
 A command it can't parse, or whose commands it can't all see, that may call `gh api` asks too.
 Here-document bodies are data (`cat > notes.md <<'EOF'`), so they're left out of the parse.
 
-Docket installs it in every item and worker task session (see `hooks.rs`); the agent can't turn
+Docket installs it in every item session (see `hooks.rs`); the agent can't turn
 it off.
 """
 import json

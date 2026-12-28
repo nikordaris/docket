@@ -163,7 +163,7 @@ export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
 
 /** The item doc and its threads. */
 export interface Flow {
-  /** The worker was started: by submitting the brief, or Start before there were briefs. */
+  /** The session was started: by submitting the brief, or Start before there were briefs. */
   started: boolean;
   /** The item doc's text, once it has one. */
   doc: string | null;
@@ -171,7 +171,7 @@ export interface Flow {
   seen: string | null;
   /** Who wrote each line of `doc`. */
   authors: Author[];
-  /** The plan (`plan.md`), once the worker writes it; what of it you last saw; who wrote each line. */
+  /** The plan (`plan.md`), once the session presents it; what of it you last saw; who wrote each line. */
   plan: string | null;
   planSeen: string | null;
   planAuthors: Author[];
@@ -179,66 +179,21 @@ export interface Flow {
   threads: Thread[];
   /** The brief (`brief.md`): what you want from the item. It starts as the source's copy of the item. */
   brief: string | null;
-  /** The brief as you last submitted it to the worker; none before the first submit. */
+  /** The brief as you last submitted it to the session; none before the first submit. */
   briefSubmitted: string | null;
-  /** The worker plan and the item's worker tasks (`src-tauri/src/tasks.rs`). */
-  tasks: Tasks;
-  /** The docket's agents, with whether the worker may start each one (`worker.md`). */
-  agents: AgentStart[];
+  /** The permission mode you approved the plan with (`acceptEdits` or `default`); null while the session plans. */
+  mode: string | null;
 }
 
-/** A worker task's state: `planned` is in the worker plan, waiting to start. */
-export type TaskState = "planned" | "running" | "done" | "stopped";
+/** How you approve the plan: Claude's own choices when a plan is ready (`PLAN_APPROVALS`). */
+export type Approval = "accept-edits" | "manual-edits" | "clear-accept-edits";
 
-/** A worker task: one agent session's piece of the item's work, or a task in the plan waiting to start. */
-export interface Task {
-  id: string;
-  /** A few words saying what the task does, for its card. */
-  title?: string;
-  /** A sentence or two on what the task does and why; the instructions are the detail. */
-  description?: string;
-  agent: string;
-  instructions: string;
-  criteria: string[];
-  /** The tasks this one waits for. */
-  dependsOn?: string[];
-  state: TaskState;
-  /** The agent's latest word on what it's doing or did. */
-  summary: string;
-  /** Unix seconds; 0 while planned. */
-  startedAt: number;
-  /** Started outside the plan, for research: not part of the plan you approve. */
-  adHoc?: boolean;
-}
-
-/** The worker plan's current version, the one you approved (0: none), and who wrote it. */
-export interface PlanMeta {
-  version: number;
-  approved: number;
-  by?: Author;
-}
-
-export interface Tasks {
-  plan: PlanMeta;
-  tasks: Task[];
-}
-
-/** A task as you edit it in the plan. */
-export interface PlannedTask {
-  id: string;
-  title: string;
-  description: string;
-  agent: string;
-  instructions: string;
-  criteria: string[];
-  dependsOn: string[];
-}
-
-/** One of the docket's agents: on its own (`auto`), only once you confirm (`approve`), or not at all. */
-export interface AgentStart {
-  name: string;
-  start: "auto" | "approve" | "not-allowed";
-}
+/** Claude Code's plan approval choices, in its words, the default first. */
+export const PLAN_APPROVALS: { approval: Approval; label: string; detail: string }[] = [
+  { approval: "accept-edits", label: "Yes, auto-accept edits", detail: "Claude builds the plan in this session, and edits files without asking." },
+  { approval: "manual-edits", label: "Yes, manually approve edits", detail: "Claude builds the plan in this session, and asks before each edit." },
+  { approval: "clear-accept-edits", label: "Yes, clear context and auto-accept edits", detail: "A fresh session builds the plan from the plan doc, and edits files without asking." },
+];
 
 /** One version of the item doc. Every change is one; restoring an old one adds another. */
 export interface Version {
@@ -342,12 +297,14 @@ export const api = {
   startItem: (slug: string) => invoke<Session>("start_item", { slug }),
   /** Save your edit of the brief as a new version; it isn't sent until you submit it. */
   saveBrief: (slug: string, text: string) => invoke<void>("save_brief", { slug, text }),
-  /** Save the brief and submit it to the item's worker: the first submit starts the worker with the whole
-   * brief, later ones send what changed. Opens the worker. */
+  /** Save the brief and submit it to the item's session: the first submit starts it with the whole
+   * brief, later ones send what changed. Opens the session. */
   submitBrief: (slug: string, text: string) => invoke<Session>("submit_brief", { slug, text }),
-  /** Submit the worker plan you looked at (`version`), with your edits: it's approved, and the worker is
-   * told to start its tasks. Refused when the worker changed the plan since. */
-  submitPlan: (slug: string, tasks: PlannedTask[], version: number) => invoke<void>("submit_plan", { slug, tasks, version }),
+  /** Approve the plan with one of Claude's choices: the session starts again in that permission mode
+   * and builds the plan. */
+  submitPlan: (slug: string, approval: Approval) => invoke<void>("submit_plan", { slug, approval }),
+  /** "No, keep planning": send the session what to change in the plan. */
+  keepPlanning: (slug: string, feedback: string) => invoke<void>("keep_planning", { slug, feedback }),
   /** Save your edit of the item doc (or the plan) as a new version. */
   saveDoc: (slug: string, text: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("save_doc", { slug, text, doc }),
   /** You've looked at the item doc (or the plan): nothing in it is new any more. */

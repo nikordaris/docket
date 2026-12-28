@@ -15,7 +15,7 @@ import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
-import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type PlannedTask, type Task, type Thread, type Version } from "../lib/api";
+import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -151,27 +151,16 @@ export const handlers = {
     // Like Docket, the brief starts as the source's copy of the item.
     const f = flowOf(s, slug);
     f.brief ??= (s.docs[slug] ?? []).find((d) => d.name === "item.md")?.content || `# ${item(s, slug).title}\n`;
-    // The default worker.md: both default agents start on their own.
-    if (!f.agents.length) f.agents = [{ name: "build", start: "auto" }, { name: "plan", start: "auto" }];
     return structuredClone(f);
   },
-  submitPlan: ({ slug, tasks, version }, s) => {
-    const t = flowOf(s, slug).tasks;
-    if (t.plan.version !== version) throw new Error(`the worker changed the plan since you looked (now version ${t.plan.version})`);
-    const planned: Task[] = (tasks as PlannedTask[]).map((p) => ({
-      ...p,
-      criteria: p.criteria.map((c) => c.trim()).filter(Boolean),
-      state: "planned",
-      summary: "",
-      startedAt: 0,
-    }));
-    const before = JSON.stringify(t.tasks.filter((x) => x.state === "planned"));
-    if (JSON.stringify(planned) !== before) {
-      t.tasks = [...t.tasks.filter((x) => x.state !== "planned"), ...planned];
-      t.plan = { ...t.plan, version: t.plan.version + 1, by: "you" };
-    }
-    t.plan.approved = t.plan.version;
+  submitPlan: ({ slug, approval }, s) => {
+    const f = flowOf(s, slug);
+    if (f.plan === null) throw new Error("there's no plan to approve yet");
+    f.mode = approval === "manual-edits" ? "default" : "acceptEdits";
     changed("items-changed");
+  },
+  keepPlanning: ({ feedback }) => {
+    if (!String(feedback ?? "").trim()) throw new Error("say what to change");
   },
   saveBrief: ({ slug, text }, s) => {
     flowOf(s, slug).brief = text;

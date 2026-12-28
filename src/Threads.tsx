@@ -9,7 +9,7 @@ export interface Draft {
 
 /**
  * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue until Submit (one way to send);
- * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same, and tells the worker.
+ * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same, and tells the session.
  */
 export function Threads(props: {
   slug: string;
@@ -43,7 +43,7 @@ export function Threads(props: {
   const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
   const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
   const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
-  const session = "item's worker";
+  const session = "item's session";
 
   return (
     <aside className="threads" aria-label="Comments">

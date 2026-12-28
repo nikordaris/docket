@@ -1,12 +1,11 @@
 // An item's tab: a progress tracker through its three docs, Brief → Plan → Review (`lib/flow.ts`).
-// The brief is what you want (`BriefPane.tsx`); submitting it starts the item's worker. The plan is
-// the worker's Markdown plan, which you comment on to refine it with the worker, with its worker tasks
-// as a graph under it (`PlanPane.tsx`); you approve it. Review is the item doc (`DocPane.tsx`): what
-// was built, the decisions and the evidence, with comment threads. It opens once the approved plan
-// runs; the brief and the plan can always be opened again, since work goes back and forth. The tracker
+// The brief is what you want (`BriefPane.tsx`); submitting it starts the item's Claude session in
+// plan mode. The plan is what Claude presents, which you comment on to refine it and approve with
+// Claude's own choices (`PlanPane.tsx`). Review is the item doc (`DocPane.tsx`): what was built, the
+// decisions and the evidence, with comment threads. It opens once you approve the plan; the brief and the plan can always be opened again, since work goes back and forth. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. The source's copy of the item is its own viewer tab, and the item's sessions are in
-// the Claude panel (its Sessions switcher). A worker waiting on a dialog shows as "Answer" in the
+// the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
 // header, which brings it up in the panel.
 
 import { useEffect, useRef, useState } from "react";
@@ -22,7 +21,7 @@ import { sameTarget, type PanelTarget } from "./lib/panel";
 const WRITING_MS = 20_000;
 
 /**
- * The item's pinned tab. Submitting the brief opens the item's worker and starts its work the first
+ * The item's pinned tab. Submitting the brief opens the item's session and starts its work the first
  * time. Only you switch the step.
  */
 export function ItemTab(props: {
@@ -79,7 +78,7 @@ export function ItemTab(props: {
           </span>
         )}
         {status === "blocked" && !sameTarget(props.shown, worker) && (
-          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's worker is waiting on a dialog: show it in the Claude panel">
+          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's session is waiting on a dialog: show it in the Claude panel">
             Answer
           </button>
         )}
@@ -99,7 +98,7 @@ export function ItemTab(props: {
                   className={shown === v ? "on" : ""}
                   onClick={() => open(v)}
                   disabled={locked}
-                  title={locked ? "Review opens once the plan runs: approve it, and the worker starts its tasks" : undefined}
+                  title={locked ? "Review opens once you approve the plan, and Claude builds it" : undefined}
                 >
                   <span className="track-dot" aria-hidden>
                     {st.done ? "✓" : i + 1}
@@ -120,7 +119,7 @@ export function ItemTab(props: {
         </ol>
         <span className="step-action">
           {flow && !flow.started && shown !== "brief" && (
-            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's worker with the brief: it plans the work and runs agents to do it. After End session, submitting starts a new worker">
+            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's Claude session with the brief: it plans the work in plan mode for you to approve. After End session, submitting starts a new session">
               {busy ? "Submitting…" : "Submit brief"}
             </button>
           )}
@@ -152,8 +151,8 @@ function Step({ step, item, flow, onChanged }: { step: View; item: Item; flow: F
       text={flow.doc}
       empty={
         flow.started
-          ? "Review: what the worker built, the decisions behind it and the evidence for each criterion, as it works."
-          : "Review: what the worker built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
+          ? "Review: what Claude built, the decisions behind it and the evidence for each criterion, as it works."
+          : "Review: what Claude built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
       }
       seen={flow.seen}
       authors={flow.authors}
