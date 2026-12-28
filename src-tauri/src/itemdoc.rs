@@ -8,7 +8,9 @@
 //! # History
 //!
 //! Every change is a version: a commit in a bare git repo in Docket's state,
-//! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only `doc.md`.
+//! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only `doc.md`
+//! and the brief, `brief.md`. Each commit holds one of the two, and each one's history is its own
+//! (`git log -- <file>`).
 //! Each commit's author is who made the change ([`Author`]: `You` or `Claude`), so `git blame`
 //! says who wrote each line. Reverting restores an old version's text as a new version; history
 //! is never rewritten. git runs with no user or system config, so signing or hooks the user set up
@@ -25,6 +27,14 @@
 //! Writes and the watcher take one lock, so a change is recorded under the right author even when
 //! the watcher sees the file before its commit.
 //!
+//! # The brief
+//!
+//! `brief.md` is the user's doc for starting the item's work: intent and context. It starts as
+//! the source's copy of the item (`item.md`, see [`ensure_brief`]), and the user edits it from
+//! there. Submitting it (`flow::submit_brief`) is what sends it to the worker. Only you write it:
+//! the app's editor ([`write_brief`]) or any other editor, which the watcher records as yours. No
+//! session edits it (`hooks.rs`), and no MCP tool writes it.
+//!
 //! # Migration
 //!
 //! Items from before had `plan.md` and `artifact.md`. [`ensure`] moves them into `doc.md` once,
@@ -39,6 +49,8 @@ use std::process::Command;
 
 /// The item doc's file name, in the item's data folder.
 pub const DOC: &str = "doc.md";
+/// The brief's file name, beside the item doc.
+pub const BRIEF: &str = "brief.md";
 /// The doc's history, in Docket's item folder.
 pub const HISTORY: &str = "history.git";
 /// What items had before the item doc.
@@ -157,8 +169,13 @@ fn head(tools: &Tools, store: &Store, slug: &str) -> Option<String> {
 
 /// Record the doc as it is on disk as a version by `author`. No change, no version.
 fn commit(tools: &Tools, store: &Store, slug: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    commit_file(tools, store, slug, DOC, author, summary)
+}
+
+/// Record `file` (the doc or the brief) as it is on disk as a version by `author`.
+fn commit_file(tools: &Tools, store: &Store, slug: &str, file: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
     let mut add = git(tools, store, slug);
-    add.args(["add", "-A", "--", DOC]);
+    add.args(["add", "-A", "--", file]);
     run(add)?;
     let mut changed = git(tools, store, slug);
     changed.args(["diff", "--cached", "--quiet"]);
@@ -172,7 +189,7 @@ fn commit(tools: &Tools, store: &Store, slug: &str, author: Author, summary: &st
         .arg(format!("--author={} <{}@docket>", author_name(author), author_name(author).to_lowercase()))
         .args(["-m", summary]);
     run(c)?;
-    Ok(history_locked(tools, store, slug)?.into_iter().next())
+    Ok(log(tools, store, slug, file)?.into_iter().next())
 }
 
 /// Write the doc as `author` and record it as a version. Returns the version, or `None` when the
@@ -224,10 +241,12 @@ pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all:
 /// writes, which is you (sessions can't edit it). Returns whether a version was recorded.
 pub fn record_external(tools: &Tools, store: &Store, slug: &str) -> Result<bool, String> {
     let _g = lock();
-    if !history_dir(store, slug).join("HEAD").exists() || !path(store, slug).exists() {
+    if !history_dir(store, slug).join("HEAD").exists() {
         return Ok(false);
     }
-    Ok(commit(tools, store, slug, Author::You, "Edited the doc")?.is_some())
+    let doc = path(store, slug).exists() && commit(tools, store, slug, Author::You, "Edited the doc")?.is_some();
+    let brief = brief_path(store, slug).exists() && commit_file(tools, store, slug, BRIEF, Author::You, "Edited the brief")?.is_some();
+    Ok(doc || brief)
 }
 
 /// Every version, newest first.
@@ -240,11 +259,16 @@ pub fn history(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>,
 }
 
 fn history_locked(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>, String> {
+    log(tools, store, slug, DOC)
+}
+
+/// The versions of `file`, newest first.
+fn log(tools: &Tools, store: &Store, slug: &str, file: &str) -> Result<Vec<Version>, String> {
     if head(tools, store, slug).is_none() {
         return Ok(vec![]);
     }
     let mut c = git(tools, store, slug);
-    c.args(["log", "--format=%H%x1f%an%x1f%at%x1f%s", "--", DOC]);
+    c.args(["log", "--format=%H%x1f%an%x1f%at%x1f%s", "--", file]);
     Ok(run(c)?
         .lines()
         .filter_map(|l| {
@@ -295,6 +319,54 @@ pub fn authors(tools: &Tools, store: &Store, slug: &str) -> Vec<Author> {
         .unwrap_or_default()
 }
 
+/// The brief's path: beside the doc.
+pub fn brief_path(store: &Store, slug: &str) -> PathBuf {
+    crate::flow::doc_dir(store, slug).join(BRIEF)
+}
+
+/// The brief's text, if it has one.
+pub fn read_brief(store: &Store, slug: &str) -> Option<String> {
+    std::fs::read_to_string(brief_path(store, slug)).ok()
+}
+
+/// Start the brief from the source's copy of the item (`item.md`) when it has none, as your
+/// version. An item with no copy starts from its title.
+pub fn ensure_brief(tools: &Tools, store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    let p = brief_path(store, slug);
+    if p.exists() {
+        return Ok(());
+    }
+    let copy = std::fs::read_to_string(store.item_dir(slug).join(crate::store::SOURCE_COPY)).unwrap_or_default();
+    let text = if copy.trim().is_empty() {
+        let title = store.read_item(slug).ok().flatten().map(|i| i.title).unwrap_or_default();
+        format!("# {title}\n")
+    } else {
+        copy
+    };
+    write_atomic(&p, text.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, BRIEF, Author::You, "Started the brief from the item")?;
+    Ok(())
+}
+
+/// Write the brief as you, as a version. `None` when the text didn't change.
+pub fn write_brief(tools: &Tools, store: &Store, slug: &str, text: &str) -> Result<Option<Version>, String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    write_atomic(&brief_path(store, slug), text.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, BRIEF, Author::You, "Edited the brief")
+}
+
+/// Every version of the brief, newest first.
+pub fn brief_history(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>, String> {
+    let _g = lock();
+    if !history_dir(store, slug).join("HEAD").exists() {
+        return Ok(vec![]);
+    }
+    log(tools, store, slug, BRIEF)
+}
+
 /// Whether `p` is an item doc's history (for the watcher, which ignores it).
 pub fn in_history(p: &Path) -> bool {
     p.components().any(|c| c.as_os_str() == HISTORY)
@@ -332,6 +404,40 @@ mod tests {
         assert!(record_external(&tools, &store, slug).unwrap());
         assert!(!record_external(&tools, &store, slug).unwrap(), "already recorded");
         assert_eq!(authors(&tools, &store, slug), [Author::Claude, Author::Claude, Author::Claude, Author::You]);
+    }
+
+    #[test]
+    fn the_brief_starts_from_the_item_and_has_its_own_history() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        std::fs::write(store.item_dir(slug).join(crate::store::SOURCE_COPY), "# Fix login\n\nUsers get logged out.\n").unwrap();
+        ensure_brief(&tools, &store, slug).unwrap();
+        assert_eq!(read_brief(&store, slug).unwrap(), "# Fix login\n\nUsers get logged out.\n");
+        ensure_brief(&tools, &store, slug).unwrap();
+        let v = write_brief(&tools, &store, slug, "# Fix login\n\nKeep sessions for a week.\n").unwrap().unwrap();
+        assert_eq!(v.author, Author::You);
+        assert!(write_brief(&tools, &store, slug, "# Fix login\n\nKeep sessions for a week.\n").unwrap().is_none());
+        write(&tools, &store, slug, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
+        let b: Vec<_> = brief_history(&tools, &store, slug).unwrap().into_iter().map(|v| v.summary).collect();
+        assert_eq!(b, ["Edited the brief", "Started the brief from the item"]);
+        let d: Vec<_> = history(&tools, &store, slug).unwrap().into_iter().map(|v| v.summary).collect();
+        assert_eq!(d, ["Wrote the plan"], "the doc's history has no brief versions");
+        assert_eq!(authors(&tools, &store, slug), [Author::Claude]);
+
+        // Edited elsewhere: recorded as yours, like the doc.
+        std::fs::write(brief_path(&store, slug), "# Fix login\n\nA month.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert_eq!(brief_history(&tools, &store, slug).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn an_item_with_no_copy_starts_its_brief_from_its_title() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        ensure_brief(&Tools::current(), &store, slug).unwrap();
+        let title = store.read_item(slug).unwrap().unwrap().title;
+        assert_eq!(read_brief(&store, slug).unwrap(), format!("# {title}\n"));
     }
 
     #[test]

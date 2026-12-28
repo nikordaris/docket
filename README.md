@@ -75,7 +75,7 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 
 Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
-- The item doc and its history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
+- The item doc, the brief and their history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs). Worker tasks: [`tasks.rs`](src-tauri/src/tasks.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
@@ -91,7 +91,8 @@ Some topics:
 3. On the docket's page, Add source: a name, `owner/name`, and what becomes a work
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
    docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
-4. Pick an item → Start Claude session. It opens in its docket; PR items get a worktree on the PR branch, and
+4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
+   then Submit brief to start the item's worker. It opens in its docket; PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
    panel, which shows the item's worker.
 

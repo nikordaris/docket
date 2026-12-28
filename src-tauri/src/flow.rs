@@ -3,7 +3,8 @@
 //!
 //! The item doc itself (`doc.md`, and its history) is `itemdoc.rs`. Docket's own state lives in
 //! `items/<slug>/`, which the item's session can't edit:
-//! - `flow.json`: whether the session was started, and what of the doc you last saw.
+//! - `flow.json`: whether the session was started, what of the doc you last saw, and the brief as
+//!   you last submitted it.
 //! - `comments.json`: the threads. Only Docket writes it.
 //! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
@@ -13,12 +14,15 @@
 //!
 //! Each item has one Claude session, its worker (see `worker.rs`): it plans the item's work, runs
 //! agents to do it, and keeps the item doc with the user. There are no stages and nothing locks:
-//! the work goes back and forth as it needs to, and the doc's history covers that. Start opens the
-//! session and queues a short opening prompt ([`OPENING`]); the worker's instructions are its
-//! system prompt. Opening a worker that has gone (Open session, or attaching) sends no opening
-//! prompt: it picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to
-//! the start: Start shows again and sends the next worker the opening prompt. Start over
-//! (`session::start_over`) also forgets the threads and the outbox ([`reset`]).
+//! the work goes back and forth as it needs to, and the doc's history covers that. Submitting the
+//! brief (`brief.md`, see `itemdoc.rs`) starts the work ([`submit_brief`]): it opens the session
+//! and queues the whole brief as its opening prompt; the worker's instructions are its system
+//! prompt. Submitting again sends a running worker only what changed since the last submit, as a
+//! diff. Opening a worker that has gone (Open session, or attaching) sends no opening prompt: it
+//! picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to the
+//! start: the next submit sends a new worker the whole brief. Start over
+//! (`session::start_over`) also forgets the threads, the outbox and what you submitted
+//! ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
 //!
 //! # Comments
 //!
@@ -33,7 +37,7 @@
 //! which points their threads at it and moves batches left in `outbox/plan` and `outbox/build` into
 //! `outbox/`. Threads made read-only when a plan locked stay read-only. An item that had a stage
 //! past reading counts as started.
-use crate::itemdoc::DOC;
+use crate::itemdoc::{BRIEF, DOC};
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -79,6 +83,9 @@ pub struct Flow {
     pub started: bool,
     #[serde(default)]
     pub docs: BTreeMap<String, DocState>,
+    /// The brief as you last submitted it; what changed since goes to the worker at the next submit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     /// The stage items had before (`read`, `plan` or `build`); read once, never written.
     #[serde(default, skip_serializing)]
     stage: Option<String>,
@@ -200,6 +207,9 @@ pub struct FlowView {
     /// Who wrote each line of it.
     pub authors: Vec<Author>,
     pub threads: Vec<Thread>,
+    /// The brief's text, and the text you last submitted.
+    pub brief: Option<String>,
+    pub brief_submitted: Option<String>,
 }
 
 /// A new thread's first message.
@@ -278,7 +288,7 @@ fn check_doc(doc: &str) -> Result<(), String> {
 
 /// The doc, what you've seen of it, who wrote each line, and the threads. `doc` and `authors`
 /// come from `itemdoc` (read them first: see [`LOCK`]).
-pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>) -> FlowView {
+pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>, brief: Option<String>) -> FlowView {
     let _g = lock();
     let f = read(store, slug);
     FlowView {
@@ -287,6 +297,8 @@ pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::
         doc,
         authors,
         threads: read_comments(store, slug).threads,
+        brief,
+        brief_submitted: f.brief,
     }
 }
 
@@ -309,6 +321,44 @@ pub const OPENING: &str = "The user started work on this item. Read the item and
 
 pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
     OPENING.to_string()
+}
+
+/// Submit the brief (`text`, as saved in `brief.md`) to the item's worker. A worker that hasn't
+/// started, or never had a brief, gets the whole brief as its opening prompt and starts work; a
+/// running one gets what changed since the last submit. Returns whether anything was queued: a
+/// running worker that already has this text gets nothing.
+pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, String> {
+    let _g = lock();
+    let mut f = read(store, slug);
+    let prompt = match (&f.brief, f.started()) {
+        (Some(old), true) if old == text => return Ok(false),
+        (Some(old), true) => brief_changed_prompt(old, text),
+        _ => brief_prompt(text),
+    };
+    f.started = true;
+    f.brief = Some(text.to_string());
+    write_flow(store, slug, &f)?;
+    enqueue_prompt(store, slug, prompt)?;
+    Ok(true)
+}
+
+/// What a worker gets when the brief starts its work.
+pub fn brief_prompt(text: &str) -> String {
+    format!(
+        "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item and the item doc, \
+         and plan the work.\n\n<brief>\n{}\n</brief>",
+        text.trim_end()
+    )
+}
+
+/// What a running worker gets when the brief changes: the change as a unified diff.
+pub fn brief_changed_prompt(old: &str, new: &str) -> String {
+    let diff = similar::TextDiff::from_lines(old, new).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string();
+    format!(
+        "The user changed the brief ({BRIEF}) and submitted it again. Take the change into the plan and the work, \
+         and say in this chat what it changes.\n\n```diff\n{}```",
+        diff
+    )
 }
 
 /// The user ended the item's worker: Start shows again, and starting sends a new worker the opening
@@ -698,11 +748,44 @@ mod tests {
     }
 
     #[test]
+    fn submitting_the_brief_starts_the_worker_then_sends_what_changed() {
+        let (_t, store) = setup();
+        assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap());
+        assert!(read(&store, SLUG).started(), "the worker starts");
+        let p = claim(&store, SLUG).unwrap().prompt.unwrap();
+        assert!(p.contains("submitted the brief") && p.contains("<brief>\n# Login\n\nKeep sessions.\n</brief>"), "{p}");
+        assert!(!submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap(), "no change, nothing sent");
+        assert!(claim(&store, SLUG).is_none());
+
+        assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
+        let p = claim(&store, SLUG).unwrap().prompt.unwrap();
+        assert!(p.contains("changed the brief"), "{p}");
+        assert!(p.contains("-Keep sessions.\n+Keep sessions for a week.\n"), "{p}");
+        assert!(!p.contains("<brief>"), "only the change");
+        let v = view(&store, SLUG, None, vec![], Some("x".into()));
+        assert_eq!((v.brief.as_deref(), v.brief_submitted.as_deref()), (Some("x"), Some("# Login\n\nKeep sessions for a week.\n")));
+
+        // A new worker after End session gets the whole brief again, changed or not.
+        end(&store, SLUG).unwrap();
+        assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
+        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>"));
+    }
+
+    #[test]
+    fn a_worker_started_before_briefs_gets_the_whole_brief() {
+        let (_t, store) = setup();
+        start(&store, SLUG).unwrap();
+        claim(&store, SLUG);
+        assert!(submit_brief(&store, SLUG, "# Login\n").unwrap());
+        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>\n# Login\n</brief>"));
+    }
+
+    #[test]
     fn seen_follows_what_you_looked_at() {
         let (_t, store) = setup();
-        assert_eq!(view(&store, SLUG, None, vec![]).seen, None);
+        assert_eq!(view(&store, SLUG, None, vec![], None).seen, None);
         mark_seen(&store, SLUG, "v1").unwrap();
-        assert_eq!(view(&store, SLUG, None, vec![]).seen.as_deref(), Some("v1"));
+        assert_eq!(view(&store, SLUG, None, vec![], None).seen.as_deref(), Some("v1"));
     }
 
     #[test]

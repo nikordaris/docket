@@ -1,5 +1,6 @@
-// An item's tab: the item doc, the source's copy of the item, the doc's history, and the item's
-// Claude sessions, with Start for its worker. There are no stages and nothing locks: the doc is
+// An item's tab: the brief, the item doc, the source's copy of the item, the doc's history, and the
+// item's Claude sessions. Submitting the brief starts the item's worker (`BriefPane.tsx`); until
+// then the tab opens on the brief, and the header offers Submit brief. There are no stages and nothing locks: the doc is
 // one versioned doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). Chats happen in the
 // Claude panel, which shows the item's worker when the item is selected; the Session view lists the
 // item's sessions as a tree (`SessionTree.tsx`) and picks which one the panel shows. A worker
@@ -10,8 +11,9 @@ import { api, type AgentState, type DocTab, type Flow, type Item } from "./lib/a
 import type { Selection } from "./lib/selection";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
+import { BriefPane } from "./BriefPane";
 import { History } from "./History";
-import { openQuestions, openThreads, queued, shownView, sourceKind, stateFor, statusText, unread, VIEWS, type View } from "./lib/flow";
+import { briefChanged, openQuestions, openThreads, queued, shownView, sourceKind, stateFor, statusText, unread, VIEWS, type View } from "./lib/flow";
 import { sameTarget, type PanelTarget } from "./lib/panel";
 import { SessionTree } from "./SessionTree";
 
@@ -19,7 +21,7 @@ import { SessionTree } from "./SessionTree";
 const WRITING_MS = 20_000;
 
 /**
- * The item's pinned tab. Start opens the item's worker and sends it its opening prompt the first
+ * The item's pinned tab. Submitting the brief opens the item's worker and starts its work the first
  * time. Only you switch the view.
  */
 export function ItemTab(props: {
@@ -44,12 +46,13 @@ export function ItemTab(props: {
   const status = stateFor(props.states, item);
   const writing = useWriting(flow?.doc ?? null) && status === "working";
 
-  const start = async () => {
+  const submit = async () => {
+    if (!flow?.brief) return;
     setBusy(true);
     setError(null);
     try {
-      await api.startItem(item.slug);
-      props.onView("doc");
+      await api.submitBrief(item.slug, flow.brief);
+      props.onChanged();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -57,7 +60,7 @@ export function ItemTab(props: {
     }
   };
 
-  const label = (v: View) => (v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
+  const label = (v: View) => (v === "brief" ? "Brief" : v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
   const worker: PanelTarget = { kind: "worker", slug: item.slug };
 
   return (
@@ -83,6 +86,7 @@ export function ItemTab(props: {
           <span key={v} className="step-wrap">
             <button className={`step ${shown === v ? "on" : ""}`} aria-current={shown === v ? "page" : undefined} onClick={() => props.onView(v)}>
               {label(v)}
+              {v === "brief" && flow && briefChanged(flow) && <span className="unread" aria-label="Changed since you submitted it" />}
               {v === "doc" && flow && (
                 <>
                   {writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
@@ -95,16 +99,18 @@ export function ItemTab(props: {
           </span>
         ))}
         <span className="step-action">
-          {flow && !flow.started && (
-            <button className="primary" onClick={start} disabled={busy} title="Start the item's worker: it plans the work in the doc and runs agents to do it. After End session, Start begins again">
-              {busy ? "Starting…" : "Start"}
+          {flow && !flow.started && shown !== "brief" && (
+            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's worker with the brief: it plans the work and runs agents to do it. After End session, submitting starts a new worker">
+              {busy ? "Submitting…" : "Submit brief"}
             </button>
           )}
         </span>
       </nav>
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">
-        {shown === "session" ? (
+        {shown === "brief" ? (
+          flow ? <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={props.onChanged} /> : null
+        ) : shown === "session" ? (
           <SessionTree item={item} states={props.states} shown={props.shown} onShow={props.onShow} />
         ) : shown === "item" ? (
           props.doc ? (
@@ -130,7 +136,7 @@ export function ItemTab(props: {
             empty={
               flow.started
                 ? "Claude is writing the plan here…"
-                : "The item doc: the plan, then what was built and why, shared by you and Claude. Press Start, or write it yourself."
+                : "The item doc: the plan, then what was built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
             }
             seen={flow.seen}
             authors={flow.authors}

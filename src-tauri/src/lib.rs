@@ -128,6 +128,8 @@ pub fn run() {
             app::read_flow,
             app::agent_statuses,
             app::start_item,
+            app::save_brief,
+            app::submit_brief,
             app::save_doc,
             app::doc_history,
             app::doc_version,

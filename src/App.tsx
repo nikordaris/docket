@@ -424,7 +424,7 @@ export default function App() {
         {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's worker plans the work and runs agents to do it, and keeps the item doc. Press Start to send it its first prompt, or open it
+            The item's worker plans the work and runs agents to do it, and keeps the item doc. Submit the item's brief to start its work, or open it
             here and talk to it. Docket, above, goes back to the orchestrator.
           </p>
         )}

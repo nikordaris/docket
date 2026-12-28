@@ -11,6 +11,8 @@ const versions: Version[] = [
 ];
 const api = vi.hoisted(() => ({
   startItem: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
+  submitBrief: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
+  saveBrief: vi.fn(async () => {}),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
   docHistory: vi.fn(async (): Promise<Version[]> => []),
@@ -39,7 +41,16 @@ const item: Item = {
   session: null,
   docket: { name: "web", cwd: "/d", dirs: [] },
 };
-const flow = (o: Partial<Flow> = {}): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [], ...o });
+const flow = (o: Partial<Flow> = {}): Flow => ({
+  started: false,
+  doc: null,
+  seen: null,
+  authors: [],
+  threads: [],
+  brief: "# Fix login redirect\n\nUsers land on /home.\n",
+  briefSubmitted: null,
+  ...o,
+});
 
 function tab(f: Flow | null, view?: View, states: AgentState[] = [], shown: PanelTarget = ORCHESTRATOR) {
   const onView = vi.fn();
@@ -60,24 +71,54 @@ afterEach(() => {
 });
 
 describe("ItemTab", () => {
-  it("shows the PR until there's a doc, and offers Start", () => {
+  it("opens on the brief until the worker starts", () => {
     tab(flow());
-    expect(screen.getByText("source doc: the PR")).toBeTruthy();
-    expect(viewButton(/^PR/).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
+    expect(viewButton(/^Brief/).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("Users land on /home.")).toBeTruthy();
+    expect(screen.getByText(/the worker starts when you submit the brief/)).toBeTruthy();
     expect(screen.queryByText(/Claude is/)).toBeNull();
   });
 
-  it("Start starts the item's session and shows the doc", async () => {
-    const { onView } = tab(flow());
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(api.startItem).toHaveBeenCalledWith("s-1"));
-    expect(onView).toHaveBeenCalledWith("doc");
+  it("Submit brief starts the item's worker with the brief", async () => {
+    const { onChanged } = tab(flow());
+    expect(screen.getAllByRole("button", { name: "Submit brief" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Submit brief" }));
+    await waitFor(() => expect(api.submitBrief).toHaveBeenCalledWith("s-1", "# Fix login redirect\n\nUsers land on /home.\n"));
+    expect(onChanged).toHaveBeenCalled();
   });
 
-  it("once started, says what the session is doing and offers no Start", () => {
+  it("offers Submit brief from the other views before the worker starts", async () => {
+    tab(flow(), "item");
+    expect(screen.getByText("source doc: the PR")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Submit brief" }));
+    await waitFor(() => expect(api.submitBrief).toHaveBeenCalledWith("s-1", "# Fix login redirect\n\nUsers land on /home.\n"));
+  });
+
+  it("once submitted, sends only a changed brief, and marks the change", async () => {
+    const submitted = "# Fix login redirect\n\nUsers land on /home.\n";
+    tab(flow({ started: true, briefSubmitted: submitted }), "brief");
+    expect(screen.getByText("Submitted to the worker.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Submit brief" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    tab(flow({ started: true, briefSubmitted: submitted, brief: submitted + "\nKeep the query string.\n" }), "brief");
+    expect(screen.getByText("Changed since you submitted it.")).toBeTruthy();
+    expect(viewButton(/^Brief/).querySelector(".unread")).not.toBeNull();
+    expect(screen.getByText("Keep the query string.").closest(".changed")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Submit brief" }));
+    await waitFor(() => expect(api.submitBrief).toHaveBeenCalled());
+  });
+
+  it("edits the brief in an editor, with nothing to save until it changes", () => {
+    tab(flow(), "brief");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Users land on /home.")).toBeTruthy();
+  });
+
+  it("once started, says what the session is doing and offers no Submit in the header", () => {
     tab(flow({ started: true }), "doc", [{ agent: "dk-1", slug: "s-1", status: "working" }]);
-    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit brief" })).toBeNull();
     expect(screen.getByText("Claude is working")).toBeTruthy();
     expect(screen.getByText("Claude is writing the plan here…")).toBeTruthy();
   });
