@@ -346,7 +346,7 @@ pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, Strin
 pub fn brief_prompt(text: &str) -> String {
     format!(
         "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item and the item doc, \
-         and plan the work.\n\n<brief>\n{}\n</brief>",
+         research what you need with agents that change nothing, and propose the worker plan with propose_plan.\n\n<brief>\n{}\n</brief>",
         text.trim_end()
     )
 }

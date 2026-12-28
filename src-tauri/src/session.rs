@@ -156,25 +156,36 @@ fn task_prompt(t: &crate::tasks::Task) -> String {
     p
 }
 
-/// Start worker task `agent` for the item, as its worker asked through `start_agent`. Only agents
-/// the docket's `worker.md` lets it start (`worker::may_start`); for `approve` ones the user has
-/// already said yes in the worker's chat (see `worker.rs`). The session runs the docket's agent in
-/// the item's workspace, with its own settings and MCP config in `items/<slug>/tasks/<id>/`, and
-/// the item open (its workspace prepared) as the worker left it.
-pub fn start_task(
-    store: &Store,
-    tools: &Tools,
-    herdr: &dyn Herdr,
-    slug: &str,
-    agent: &str,
-    instructions: &str,
-    criteria: Vec<String>,
-    now: u64,
-) -> Result<crate::tasks::Task, StartError> {
+/// What the worker asks `start_agent` to start: a task of the approved worker plan, by its id, or
+/// a task outside the plan.
+#[derive(Debug)]
+pub enum NewTask {
+    Planned(String),
+    AdHoc { agent: String, instructions: String, criteria: Vec<String> },
+}
+
+/// Start a worker task for the item, as its worker asked through `start_agent`. Only agents the
+/// docket's `worker.md` lets it start (`worker::may_start`); for `approve` ones the user has
+/// already said yes in the worker's chat (see `worker.rs`). A planned task starts only while the
+/// worker plan is approved (`tasks::start_planned`). Outside the plan, only agents that change no
+/// workspace start, for research: work that changes the workspace goes through the plan, so the
+/// user has checked it first. The session runs the docket's agent in the item's workspace, with
+/// its own settings and MCP config in `items/<slug>/tasks/<id>/`, and the item open (its workspace
+/// prepared) as the worker left it.
+pub fn start_task(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, new: NewTask, now: u64) -> Result<crate::tasks::Task, StartError> {
     use crate::worker::Start;
     let failed = |e: String| StartError::Failed(e);
     let item = store.read_item(slug).map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed(format!("no item `{slug}`")))?;
     let docket = item.docket.as_ref().map(|b| b.name.as_str());
+    let agent = match &new {
+        NewTask::AdHoc { agent, .. } => agent.clone(),
+        NewTask::Planned(id) => {
+            let tasks = crate::tasks::read(store, slug);
+            let t = tasks.tasks.iter().find(|t| &t.id == id).ok_or_else(|| failed(format!("no task `{id}`")))?;
+            t.agent.clone()
+        }
+    };
+    let agent = agent.as_str();
     match crate::worker::may_start(store, docket, agent) {
         Ok(Start::Auto | Start::Approve) => {}
         Ok(Start::NotAllowed) => {
@@ -183,6 +194,12 @@ pub fn start_task(
         Err(e) => return Err(StartError::NotAllowed(format!("no agent starts while worker.md is broken: {e}"))),
     }
     let a = crate::agent::load(store, docket, agent).map_err(failed)?;
+    if matches!(new, NewTask::AdHoc { .. }) && a.writes_workspace() {
+        return Err(StartError::NotAllowed(format!(
+            "`{agent}` changes the workspace, so it starts only as a task of the worker plan once the user approves it: \
+             propose the plan with propose_plan, then start the task by its id"
+        )));
+    }
     if let Some(msg) = hooks::sandbox_missing(tools) {
         return Err(failed(msg));
     }
@@ -190,7 +207,11 @@ pub fn start_task(
         Some(b) => (b.cwd.clone(), b.dirs.clone()),
         None => (store.item_dir(slug), vec![]),
     };
-    let task = crate::tasks::add(store, slug, agent, instructions, criteria, now).map_err(failed)?;
+    let planned = matches!(new, NewTask::Planned(_));
+    let task = match new {
+        NewTask::Planned(id) => crate::tasks::start_planned(store, slug, &id, now).map_err(StartError::NotAllowed)?,
+        NewTask::AdHoc { instructions, criteria, .. } => crate::tasks::add(store, slug, agent, &instructions, criteria, now).map_err(failed)?,
+    };
     let started = (|| -> Result<(), String> {
         let settings = hooks::write_settings_for(store, tools, slug, Some(&task.id), &a, &cwd, &dirs).map_err(|e| e.to_string())?;
         let mcp = store.item_dir(slug).join(crate::tasks::DIR).join(&task.id).join("mcp.json");
@@ -212,7 +233,12 @@ pub fn start_task(
     match started {
         Ok(()) => Ok(task),
         Err(e) => {
-            let _ = crate::tasks::remove(store, slug, &task.id);
+            // A planned task goes back to waiting in the plan; one outside it goes.
+            let _ = if planned {
+                crate::tasks::update(store, slug, &task.id, |t| (t.state, t.started_at) = (crate::tasks::State::Planned, 0)).map(|_| ())
+            } else {
+                crate::tasks::remove(store, slug, &task.id)
+            };
             Err(failed(e))
         }
     }
@@ -762,7 +788,25 @@ pub(crate) mod tests {
     }
 
     fn start(store: &Store, herdr: &FakeHerdr, slug: &str, agent: &str) -> Result<crate::tasks::Task, StartError> {
-        start_task(store, &Tools::current(), herdr, slug, agent, "Research the cache.", vec!["Carts survive expiry".into()], 5)
+        let new = NewTask::AdHoc { agent: agent.into(), instructions: "Research the cache.".into(), criteria: vec!["Carts survive expiry".into()] };
+        start_task(store, &Tools::current(), herdr, slug, new, 5)
+    }
+
+    fn start_planned(store: &Store, herdr: &FakeHerdr, slug: &str, id: &str) -> Result<crate::tasks::Task, StartError> {
+        start_task(store, &Tools::current(), herdr, slug, NewTask::Planned(id.into()), 5)
+    }
+
+    /// A plan of one `build` task, `t2`, after research task `t1`, approved.
+    fn approved_build(store: &Store, slug: &str) {
+        let plan = vec![crate::tasks::PlannedTask {
+            id: "t2".into(),
+            agent: "build".into(),
+            instructions: "Build the cache.".into(),
+            criteria: vec!["Carts survive expiry".into()],
+            depends_on: vec!["t1".into()],
+        }];
+        let v = crate::tasks::set_plan(store, slug, plan, crate::flow::Author::Claude, &["plan".into(), "build".into()]).unwrap().plan.version;
+        crate::tasks::approve(store, slug, v).unwrap();
     }
 
     #[test]
@@ -770,7 +814,8 @@ pub(crate) mod tests {
         let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n  build: approve\n---\n");
         // auto, and approve (the user said yes in the worker's chat, by the hook): both start.
         let t1 = start(&store, &herdr, slug, "plan").unwrap();
-        let t2 = start(&store, &herdr, slug, "build").unwrap();
+        approved_build(&store, slug);
+        let t2 = start_planned(&store, &herdr, slug, "t2").unwrap();
         assert_eq!((t1.id.as_str(), t2.id.as_str()), ("t1", "t2"));
         assert!(herdr.agent_alive(&task_agent(slug, "t1")) && herdr.agent_alive(&agent_name(slug)));
         let calls = herdr.calls.lock().unwrap().clone();
@@ -788,6 +833,10 @@ pub(crate) mod tests {
         assert!(labels.contains(&("docket.task".into(), "t1".into())) && labels.contains(&("docket.agent".into(), "plan".into())));
         assert_eq!(task_agents(&store, slug).last().unwrap(), &(task_agent(slug, "t2"), "build (t2)".to_string()));
 
+        assert!(run.contains("Research the cache."));
+        let build = calls.iter().find(|c| c.starts_with(&format!("start {}", task_agent(slug, "t2")))).unwrap();
+        assert!(build.contains("--agent build") && build.contains("Build the cache."), "the plan's instructions: {build}");
+
         // Not listed, a broken worker.md, or an agent the docket doesn't have: nothing starts.
         assert!(matches!(start(&store, &herdr, slug, "deploy"), Err(StartError::NotAllowed(_))));
         std::fs::write(crate::worker::path(&store, "web"), "---\nagents:\n  deploy: auto\n---\n").unwrap();
@@ -795,6 +844,23 @@ pub(crate) mod tests {
         std::fs::write(crate::worker::path(&store, "web"), "---\nagents: [\n---\n").unwrap();
         assert!(matches!(start(&store, &herdr, slug, "plan"), Err(StartError::NotAllowed(_))));
         assert_eq!(crate::tasks::read(&store, slug).tasks.len(), 2, "refused starts leave no task");
+    }
+
+    #[test]
+    fn work_that_changes_the_workspace_waits_for_the_approved_plan() {
+        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n  build: auto\n---\n");
+        // Research starts outside the plan; building doesn't, even when worker.md says auto.
+        start(&store, &herdr, slug, "plan").unwrap();
+        assert!(matches!(start(&store, &herdr, slug, "build"), Err(StartError::NotAllowed(e)) if e.contains("propose_plan")));
+        let plan = vec![crate::tasks::PlannedTask { id: "t2".into(), agent: "build".into(), instructions: "Build.".into(), criteria: vec![], depends_on: vec![] }];
+        crate::tasks::set_plan(&store, slug, plan, crate::flow::Author::Claude, &["plan".into(), "build".into()]).unwrap();
+        assert!(matches!(start_planned(&store, &herdr, slug, "t2"), Err(StartError::NotAllowed(e)) if e.contains("isn't approved")));
+        assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
+        assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Planned, "still waiting");
+        crate::tasks::approve(&store, slug, 1).unwrap();
+        assert_eq!(start_planned(&store, &herdr, slug, "t2").unwrap().state, crate::tasks::State::Running);
+        assert!(herdr.agent_alive(&task_agent(slug, "t2")));
+        assert!(matches!(start_planned(&store, &herdr, slug, "t9"), Err(StartError::Failed(e)) if e.contains("no task")));
     }
 
     #[test]

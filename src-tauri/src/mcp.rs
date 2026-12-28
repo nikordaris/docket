@@ -37,8 +37,9 @@
 //!   `edit_doc` and `write_doc` for its item doc, each change a version by Claude (see `itemdoc.rs`);
 //!   and `reply_comment` and `add_comment` on the doc's threads. It can't resolve threads; the user
 //!   does. As the item's worker: `list_agents` (the docket's agents and their start policy),
-//!   `start_agent` (a worker task, checked against `worker.md`; see `session::start_task`),
-//!   `list_tasks`, `message_agent` and `stop_agent`. Sessions from before one session per item
+//!   `propose_plan` (the worker plan, which waits for the user's approval; see `tasks.rs`),
+//!   `start_agent` (a task of the approved plan by its id, or research outside it, checked against
+//!   `worker.md`; see `session::start_task`), `list_tasks`, `message_agent` and `stop_agent`. Sessions from before one session per item
 //!   call as `item:<slug>:<plan|build>`, which is the same caller.
 //! - `task:<slug>:<id>`: a worker task's session (`tasks.rs`): `get_item` and `read_doc` for its
 //!   item, and `report_task` for its own task only. Its first `done` is queued for the worker
@@ -132,9 +133,9 @@ impl Caller {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
                  Change the item doc (doc.md) only with edit_doc or write_doc: each change is a version. item.md is the \
                  source's copy; agents keep notes in notes/. Answer the user's comment threads on the item doc with \
-                 reply_comment, and ask with add_comment; comments.json is Docket's. Start agents for the item's work with \
-                 start_agent (list_agents says which the docket has), and follow them with list_tasks, message_agent and \
-                 stop_agent."
+                 reply_comment, and ask with add_comment; comments.json is Docket's. Propose the worker plan with \
+                 propose_plan; once the user approves it, start its tasks with start_agent (list_agents says which agents \
+                 the docket has), and follow them with list_tasks, message_agent and stop_agent."
             }
             Caller::Task(..) => {
                 "You run one worker task of a Docket item. Read the item with get_item and its item doc with read_doc. \
@@ -248,23 +249,51 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 obj(json!({}), &[]),
             ),
             tool(
-                "start_agent",
-                "Start a worker task: a session of one of the docket's agents, in the item's workspace, with your \
-                 instructions and the item's criteria it is responsible for. Returns the task, with its id.",
+                "propose_plan",
+                "Propose the worker plan: the worker tasks that do the item's work, each with the agent that runs it, \
+                 complete instructions (the agent sees only these and the item), the item's criteria it answers for, and \
+                 the tasks it waits for. It replaces the tasks planned so far (started ones stay) and waits for the user, \
+                 who sees it in Docket as a graph, may edit it, and approves it by submitting it.",
                 obj(
                     json!({
-                        "agent": { "type": "string", "description": "The agent's name, from list_agents." },
-                        "instructions": { "type": "string", "description": "What this task is to do. The agent sees only this and the item." },
-                        "criteria": { "type": "array", "items": { "type": "string" }, "description": "The item's criteria this task answers for." },
+                        "tasks": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string", "description": "t1, t2, …: new ids, not those of tasks already started." },
+                                    "agent": { "type": "string", "description": "The agent's name, from list_agents." },
+                                    "instructions": { "type": "string" },
+                                    "criteria": { "type": "array", "items": { "type": "string" } },
+                                    "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Ids of the tasks this one waits for." },
+                                },
+                                "required": ["id", "agent", "instructions"],
+                            },
+                        },
                     }),
-                    &["agent", "instructions"],
+                    &["tasks"],
+                ),
+            ),
+            tool(
+                "start_agent",
+                "Start a worker task: a session of one of the docket's agents, in the item's workspace. Give `task` to \
+                 start a task of the approved worker plan. Without it, give `agent` and `instructions` to start research \
+                 outside the plan: only agents that change no workspace start that way. Returns the task, with its id.",
+                obj(
+                    json!({
+                        "task": { "type": "string", "description": "A planned task's id, once the plan is approved." },
+                        "agent": { "type": "string", "description": "Outside the plan: the agent's name, from list_agents." },
+                        "instructions": { "type": "string", "description": "Outside the plan: what this task is to do. The agent sees only this and the item." },
+                        "criteria": { "type": "array", "items": { "type": "string" }, "description": "Outside the plan: the item's criteria this task answers for." },
+                    }),
+                    &[],
                 ),
             ),
             tool(
                 "list_tasks",
-                "The worker tasks of this item: each one's id, agent, instructions, criteria, state (running, done, \
-                 stopped), the agent's latest summary, and its session's status now (working, idle, blocked on a dialog, \
-                 or not running).",
+                "The worker plan's version and whether the user approved it, and the item's worker tasks: each one's id, \
+                 agent, instructions, criteria, the tasks it waits for, state (planned, running, done, stopped), the \
+                 agent's latest summary, and its session's status now (working, idle, blocked on a dialog, or not running).",
                 obj(json!({}), &[]),
             ),
             tool(
@@ -580,10 +609,54 @@ pub fn list_agents(store: &Store, slug: &str) -> Result<Value, String> {
     Ok(json!({ "agents": agents }))
 }
 
+/// What `start_agent` was asked to start: a plan task by `task`, or `agent` with `instructions`.
+fn start_arg(args: &Value) -> Result<crate::session::NewTask, String> {
+    match opt_str(args, "task") {
+        Some(id) => {
+            if args.get("agent").is_some_and(|a| !a.is_null()) || args.get("instructions").is_some_and(|a| !a.is_null()) {
+                return Err("give a plan task's `task` id alone: its agent and instructions are in the plan".into());
+            }
+            Ok(crate::session::NewTask::Planned(id))
+        }
+        None => Ok(crate::session::NewTask::AdHoc {
+            agent: str_arg(args, "agent")?,
+            instructions: str_arg(args, "instructions")?,
+            criteria: list_arg(args, "criteria")?,
+        }),
+    }
+}
+
+/// The names of item `slug`'s docket's agents.
+pub fn agent_names(store: &Store, slug: &str) -> Result<Vec<String>, String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    Ok(match item.docket.map(|b| b.name) {
+        Some(d) => crate::agent::names(store, &d),
+        None => crate::agent::DEFAULTS.iter().map(|(n, ..)| n.to_string()).collect(),
+    })
+}
+
+/// The worker proposes its plan: it replaces the planned tasks, as a new version by Claude that
+/// waits for the user's approval (see `tasks.rs`).
+pub fn propose_plan(store: &Store, slug: &str, args: &Value) -> Result<Value, String> {
+    let plan: Vec<crate::tasks::PlannedTask> =
+        serde_json::from_value(args.get("tasks").cloned().unwrap_or(Value::Null)).map_err(|e| format!("`tasks`: {e}"))?;
+    let t = crate::tasks::set_plan(store, slug, plan, crate::flow::Author::Claude, &agent_names(store, slug)?)?;
+    Ok(json!({
+        "plan": t.plan,
+        "note": if t.plan.is_approved() {
+            "The plan is unchanged and approved: start its tasks with start_agent and their ids."
+        } else {
+            "The plan waits for the user: they see it in Docket, can edit it, and approve it by submitting it. Tell them \
+             it's ready, and start its tasks with start_agent once it's approved (you'll be told)."
+        },
+    }))
+}
+
 /// Item `slug`'s worker tasks, each with its session's Herdr status now.
 pub fn list_tasks(store: &Store, herdr: &dyn crate::session::Herdr, slug: &str) -> Result<Value, String> {
     let statuses: std::collections::HashMap<String, String> = herdr.agent_statuses().unwrap_or_default().into_iter().collect();
-    let tasks: Vec<Value> = crate::tasks::read(store, slug)
+    let all = crate::tasks::read(store, slug);
+    let tasks: Vec<Value> = all
         .tasks
         .into_iter()
         .map(|t| {
@@ -593,7 +666,7 @@ pub fn list_tasks(store: &Store, herdr: &dyn crate::session::Herdr, slug: &str) 
             v
         })
         .collect();
-    Ok(json!({ "tasks": tasks }))
+    Ok(json!({ "plan": { "version": all.plan.version, "approved": all.plan.is_approved() }, "tasks": tasks }))
 }
 
 /// Type `text` into worker task `id`'s session.
@@ -698,12 +771,11 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         }
         "list_agents" => list_agents(&inner.store, &slug()?),
         "start_agent" => {
-            let criteria = list_arg(args, "criteria")?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let t = crate::session::start_task(&inner.store, &inner.tools(), &inner.herdr(), &slug()?, &str_arg(args, "agent")?, &str_arg(args, "instructions")?, criteria, now)
-                .map_err(|e| e.to_string())?;
+            let t = crate::session::start_task(&inner.store, &inner.tools(), &inner.herdr(), &slug()?, start_arg(args)?, now).map_err(|e| e.to_string())?;
             to_value(t)
         }
+        "propose_plan" => propose_plan(&inner.store, &slug()?, args),
         "list_tasks" => list_tasks(&inner.store, &inner.herdr(), &slug()?),
         "message_agent" => {
             let (slug, id) = (slug()?, str_arg(args, "task")?);
@@ -1136,7 +1208,7 @@ mod tests {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
         assert_eq!(
             item,
-            ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment", "list_agents", "start_agent", "list_tasks", "message_agent", "stop_agent"]
+            ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment", "list_agents", "propose_plan", "start_agent", "list_tasks", "message_agent", "stop_agent"]
         );
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
@@ -1389,7 +1461,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 14);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));
@@ -1526,6 +1598,31 @@ mod tests {
         assert!(message_agent(&inner.store, &h, slug, "t7", "hi").unwrap_err().contains("no task"));
         h.statuses.lock().unwrap().insert(crate::session::task_agent(slug, "t1"), "blocked".into());
         assert!(message_agent(&inner.store, &h, slug, "t1", "hi").unwrap_err().contains("waiting on a dialog"));
+    }
+
+    #[test]
+    fn the_worker_proposes_a_plan_that_waits_for_the_user() {
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        let me = Caller::Item(slug.into());
+        let plan = json!({ "tasks": [
+            { "id": "t1", "agent": "build", "instructions": "Build it.", "criteria": ["Carts survive expiry"] },
+            { "id": "t2", "agent": "plan", "instructions": "Review it.", "dependsOn": ["t1"] },
+        ] });
+        let r = call(&inner, &me, "propose_plan", &plan).unwrap();
+        assert_eq!(r["plan"], json!({ "version": 1, "approved": 0, "by": "claude" }));
+        assert!(r["note"].as_str().unwrap().contains("waits for the user"));
+        assert!(call(&inner, &me, "propose_plan", &json!({ "tasks": [{ "id": "t1", "agent": "deploy", "instructions": "x" }] }))
+            .unwrap_err()
+            .contains("no agent `deploy`"));
+        assert!(call(&inner, &me, "propose_plan", &json!({ "tasks": "t1" })).unwrap_err().contains("`tasks`"));
+        let t = list_tasks(&inner.store, &crate::session::tests::FakeHerdr::default(), slug).unwrap();
+        assert_eq!(t["plan"], json!({ "version": 1, "approved": false }));
+        assert_eq!((t["tasks"][1]["state"].as_str(), &t["tasks"][1]["dependsOn"]), (Some("planned"), &json!(["t1"])));
+        // A plan task is started by its id alone.
+        assert!(start_arg(&json!({ "task": "t1", "agent": "build" })).unwrap_err().contains("alone"));
+        assert!(matches!(start_arg(&json!({ "task": "t1" })).unwrap(), crate::session::NewTask::Planned(id) if id == "t1"));
+        assert!(start_arg(&json!({ "agent": "plan" })).is_err(), "research needs instructions");
     }
 
 }
