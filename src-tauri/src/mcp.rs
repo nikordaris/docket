@@ -38,6 +38,9 @@
 //!   change a version by Claude (see `itemdoc.rs`); and `reply_comment` and `add_comment` on their
 //!   threads. It can't resolve threads; the user does. Sessions from before one session per item
 //!   call as `item:<slug>:<plan|build>`, which is the same caller.
+//!   All of them are marked `readOnlyHint`, because Claude Code's plan mode refuses any other MCP
+//!   tool, and neither an allow rule nor a hook overrides that. They change only Docket's records,
+//!   never the workspace.
 //!
 //! `delete_source` and `set_app_settings` ask first. If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
@@ -139,6 +142,20 @@ fn tool(name: &str, description: &str, schema: Value) -> Value {
     json!({ "name": name, "description": description, "inputSchema": schema })
 }
 
+/// Mark tools `readOnlyHint`, so Claude Code's plan mode lets the item session use them. Plan mode
+/// refuses every other MCP tool, and neither an allow rule nor a PreToolUse hook gets past that. The
+/// item's tools change only Docket's own records (its docs, threads, tags and status), never the
+/// workspace, which is what plan mode keeps safe while the session plans.
+fn plan_mode_safe(tools: Vec<Value>) -> Vec<Value> {
+    tools
+        .into_iter()
+        .map(|mut t| {
+            t["annotations"] = json!({ "readOnlyHint": true });
+            t
+        })
+        .collect()
+}
+
 /// The tools `caller` may use, as MCP tool definitions.
 pub fn tools(caller: &Caller) -> Vec<Value> {
     let slug = json!({ "type": "string", "description": "The item's slug, from list_items." });
@@ -159,7 +176,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         set another status to revive it). It never changes anything at the source.",
     });
     match caller {
-        Caller::Item(_) => vec![
+        Caller::Item(_) => plan_mode_safe(vec![
             tool(
                 "get_item",
                 "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
@@ -226,7 +243,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     &["quote", "body"],
                 ),
             ),
-        ],
+        ]),
         Caller::Orchestrator => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
             let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
@@ -986,6 +1003,7 @@ mod tests {
         assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "plan mode refuses it otherwise: {t}");
         }
     }
 
