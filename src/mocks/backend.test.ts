@@ -41,7 +41,10 @@ describe("mock backend", () => {
         await api.saveDoc(slug, "# Plan\n", PLAN_DOC);
         return api.submitPlan(slug, "accept-edits");
       },
-      keepPlanning: () => api.keepPlanning(slug, "Split it in two."),
+      keepPlanning: async () => {
+        await api.addComment(slug, { quote: "x", body: "Split it in two." });
+        return api.keepPlanning(slug);
+      },
       saveDoc: () => api.saveDoc(slug, "# Plan\n"),
       markSeen: () => api.markSeen(slug),
       docHistory: () => api.docHistory(slug),

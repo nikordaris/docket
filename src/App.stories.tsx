@@ -315,16 +315,20 @@ export const ItemPlan: Story = {
   },
 };
 
-/** The approve button's other choices: Claude Code's own plan approval options, in its words. */
+/** The approve button's other choices: Claude Code's own plan approval options, in its words. With
+ * an unsent reply on the plan, "No, keep planning" sends it, in place of the comments' Submit. */
 export const ItemPlanApprovals: Story = {
   parameters: ItemPlan.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    await userEvent.click(await c.findByRole("button", { name: "Reply" }));
+    await userEvent.type(await c.findByPlaceholderText("Reply…"), "Keep partner limits for a follow-up.");
+    await userEvent.click(await c.findByRole("button", { name: "Add" }));
+    await c.findByText("No, keep planning sends them");
     await userEvent.click(await c.findByRole("button", { name: "Other ways to approve the plan" }));
     await c.findByRole("menuitem", { name: /Yes, manually approve edits/ });
-    await userEvent.click(await c.findByRole("menuitem", { name: /No, keep planning/ }));
-    await userEvent.type(await c.findByLabelText("What to change"), "Keep partner limits for a follow-up.");
+    await c.findByRole("menuitem", { name: /No, keep planning/ });
   },
 };
 

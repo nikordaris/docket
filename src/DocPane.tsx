@@ -34,6 +34,8 @@ export function DocPane(props: {
   threads: Thread[];
   /** Your unsent messages. */
   queued: number;
+  /** Where they're sent from, when not the comments' own Submit button (`Threads`). */
+  sentBy?: string;
 }) {
   const { slug, text } = props;
   const doc = props.doc ?? ITEM_DOC;
@@ -143,6 +145,7 @@ export function DocPane(props: {
           threads={props.threads}
           missing={missing}
           queued={props.queued}
+          sentBy={props.sentBy}
           draft={compose}
           onDraftDone={() => {
             setCompose(null);

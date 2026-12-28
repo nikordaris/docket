@@ -20,6 +20,8 @@ export function Threads(props: {
   missing: Set<string>;
   /** Your unsent messages (Submit sends them all). */
   queued: number;
+  /** Where your unsent messages are sent from instead of the Submit button, when it's elsewhere. */
+  sentBy?: string;
   draft: Draft | null;
   onDraftDone: () => void;
   active: string | null;
@@ -52,9 +54,13 @@ export function Threads(props: {
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
           </span>
-          <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
-            Submit ({props.queued})
-          </button>
+          {props.sentBy ? (
+            <span className="muted">{props.sentBy}</span>
+          ) : (
+            <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
+              Submit ({props.queued})
+            </button>
+          )}
         </div>
       )}
       {awaiting.length > 0 && (

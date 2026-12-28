@@ -46,7 +46,7 @@ How changes work:
 Submitting an item's brief starts its session in Claude's plan mode. When Claude presents its plan, Docket saves it as the item's plan doc instead of asking in the terminal.
 
 - The human comments on the plan and edits it, and the session revises it and presents it again.
-- A split button approves it with Claude Code's own approval choices, in its words. The main button names the default and takes it in one click: auto-accept edits (the default), manually approve edits, or clear context and auto-accept edits. "No, keep planning" sends the session what to change.
+- A split button approves it with Claude Code's own approval choices, in its words. The main button names the default and takes it in one click: auto-accept edits (the default), manually approve edits, or clear context and auto-accept edits. "No, keep planning" submits your comments on the plan, which say what to change, and the session revises it and presents it again.
 - Approving restarts the session in the chosen permission mode, and it builds the plan, keeping the item doc as the record.
 
 * Each item lists its running sessions in the Claude panel's Sessions switcher.

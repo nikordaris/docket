@@ -275,10 +275,10 @@ pub fn approved_prompt(plan: &Path, a: Approval) -> String {
     )
 }
 
-/// What the session is told when you choose "No, keep planning", with what to change.
-pub fn keep_planning_prompt(feedback: &str) -> String {
-    format!("The user chose to keep planning. What they want changed:\n\n{}\n\nRevise the plan, then present it again with ExitPlanMode.", feedback.trim())
-}
+/// What the session is told when you choose "No, keep planning". Your queued comments, which say
+/// what to change, go in the same batch (`submit_with`).
+pub const KEEP_PLANNING: &str = "The user chose to keep planning: their comments below say what to change. Reply to \
+     each, revise the plan, then present it again with ExitPlanMode.";
 
 /// A new thread's first message.
 #[derive(Debug, Clone, Deserialize)]
@@ -646,6 +646,12 @@ pub fn discard(store: &Store, slug: &str, message: &str) -> Result<(), String> {
 
 /// Submit every queued message as one batch for the session. Returns how many went out.
 pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
+    submit_with(store, slug, None)
+}
+
+/// Submit every queued comment and reply in one batch that leads with `prompt`. Sends nothing, and
+/// returns 0, when nothing is queued.
+pub fn submit_with(store: &Store, slug: &str, prompt: Option<&str>) -> Result<usize, String> {
     let _g = lock();
     let mut all = read_comments(store, slug);
     let mut b = Batch::default();
@@ -665,6 +671,7 @@ pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
         return Ok(0);
     }
     b.id = format!("{}-{}", now(), all.id("b"));
+    b.prompt = prompt.map(str::to_string);
     enqueue(store, slug, &b)?;
     write_comments(store, slug, &all)?;
     Ok(n)
@@ -921,6 +928,19 @@ mod tests {
         let all = read_comments(&store, SLUG);
         assert!(all.threads[0].messages.iter().all(|m| m.state == MsgState::Delivered));
         assert!(!settle_delivered(&store, SLUG).unwrap());
+    }
+
+    #[test]
+    fn keep_planning_sends_your_queued_comments_with_word_to_revise_the_plan() {
+        let (_t, store) = setup();
+        assert_eq!(submit_with(&store, SLUG, Some(KEEP_PLANNING)).unwrap(), 0);
+        assert!(!has_outbox(&store, SLUG), "no comments, nothing sent");
+        let t = add_comment(&store, SLUG, comment("split it in two"), Author::You).unwrap();
+        assert_eq!(submit_with(&store, SLUG, Some(KEEP_PLANNING)).unwrap(), 1);
+        let b = claim(&store, SLUG).unwrap();
+        let text = render_batch(&b, &doc_dir(&store, SLUG));
+        assert!(text.starts_with(KEEP_PLANNING) && text.contains("ExitPlanMode"), "{text}");
+        assert!(text.contains(&format!("Thread {}", t.id)) && text.contains("User [new]: split it in two"), "{text}");
     }
 
     #[test]

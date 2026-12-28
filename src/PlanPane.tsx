@@ -3,7 +3,8 @@
 // like the item doc (`DocPane.tsx`), and approve it with a split button of Claude Code's own plan
 // approval choices, in its words (`PLAN_APPROVALS`). The main button names the default choice and
 // takes it in one click; the arrow shows the rest. Approving restarts the session in the permission mode you chose, and
-// it builds the plan. "No, keep planning" sends it what to change instead.
+// it builds the plan. "No, keep planning" instead submits your queued comments, which say what to
+// change, so the comments' own Submit button gives way to it while the plan waits.
 
 import { useState } from "react";
 import { api, PLAN_APPROVALS, PLAN_DOC, type Approval, type Flow } from "./lib/api";
@@ -18,6 +19,7 @@ const MODE_TEXT: Record<string, string> = {
 export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => void }) {
   const { slug, flow } = props;
   const waiting = awaitingApproval(flow);
+  const unsent = queued(flow);
   const state =
     flow.mode !== null
       ? (MODE_TEXT[flow.mode] ?? `You approved the plan (${flow.mode}).`)
@@ -31,7 +33,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
     <div className="plan-pane">
       <div className="plan-bar">
         <span className="muted">{state}</span>
-        {waiting && <ApproveButton slug={slug} onChanged={props.onChanged} />}
+        {waiting && <ApproveButton slug={slug} queued={unsent} onChanged={props.onChanged} />}
       </div>
       <DocPane
         key={slug}
@@ -46,25 +48,24 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
         seen={flow.planSeen}
         authors={flow.planAuthors}
         threads={docThreads(flow, PLAN_DOC)}
-        queued={queued(flow)}
+        queued={unsent}
+        sentBy={waiting ? "No, keep planning sends them" : undefined}
       />
     </div>
   );
 }
 
 /** Approve: the main button is Claude's first choice, named; the arrow shows the others. */
-export function ApproveButton(props: { slug: string; onChanged: () => void }) {
+export function ApproveButton(props: { slug: string; queued: number; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = async (f: () => Promise<void>) => {
+  const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
       await f();
       setOpen(false);
-      setFeedback(null);
       props.onChanged();
     } catch (e) {
       setError(String(e));
@@ -92,25 +93,14 @@ export function ApproveButton(props: { slug: string; onChanged: () => void }) {
               <span className="split-detail muted">{o.detail}</span>
             </button>
           ))}
-          {feedback === null ? (
-            <button role="menuitem" onClick={() => setFeedback("")} disabled={busy}>
-              <span className="split-label">No, keep planning</span>
-              <span className="split-detail muted">Tell Claude what to change in the plan.</span>
-            </button>
-          ) : (
-            <form
-              className="split-feedback"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (feedback.trim()) void run(() => api.keepPlanning(props.slug, feedback));
-              }}
-            >
-              <textarea autoFocus rows={3} aria-label="What to change" placeholder="What should Claude change?" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
-              <button type="submit" disabled={busy || !feedback.trim()}>
-                Keep planning
-              </button>
-            </form>
-          )}
+          <button role="menuitem" onClick={() => run(() => api.keepPlanning(props.slug))} disabled={busy || props.queued === 0}>
+            <span className="split-label">No, keep planning</span>
+            <span className="split-detail muted">
+              {props.queued === 0
+                ? "Comment on the plan first, to say what to change."
+                : `Sends your ${props.queued === 1 ? "comment" : `${props.queued} comments`}; Claude revises the plan.`}
+            </span>
+          </button>
         </div>
       )}
     </div>

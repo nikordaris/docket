@@ -182,8 +182,11 @@ describe("ItemTab", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("offers Claude's other choices, in its words, and keep planning with what to change", async () => {
-    tab(planned, "plan");
+  it("offers Claude's other choices, in its words, and keep planning, which sends your comments", async () => {
+    const unsent = { id: "t1", doc: "plan.md" as const, quote: "Use middleware.", by: "you" as const, kind: "comment" as const, resolved: false, readonly: false, messages: [{ id: "m1", author: "you" as const, body: "Split it in two.", at: 0, state: "queued" as const }] };
+    tab({ ...planned, threads: [unsent] }, "plan");
+    expect(screen.getByText("No, keep planning sends them")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Submit \(/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Other ways to approve the plan" }));
     expect(screen.getAllByRole("menuitem").map((m) => m.querySelector(".split-label")?.textContent)).toEqual([
       "Yes, auto-accept edits",
@@ -194,10 +197,16 @@ describe("ItemTab", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /manually approve edits/ }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "manual-edits"));
     fireEvent.click(screen.getByRole("button", { name: "Other ways to approve the plan" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /No, keep planning/ }));
-    fireEvent.change(screen.getByLabelText("What to change"), { target: { value: "Split it in two." } });
-    fireEvent.click(screen.getByRole("button", { name: "Keep planning" }));
-    await waitFor(() => expect(api.keepPlanning).toHaveBeenCalledWith("s-1", "Split it in two."));
+    fireEvent.click(screen.getByRole("menuitem", { name: /No, keep planning.*Sends your comment/ }));
+    await waitFor(() => expect(api.keepPlanning).toHaveBeenCalledWith("s-1"));
+  });
+
+  it("keeps planning only once you've commented on what to change", () => {
+    tab(planned, "plan");
+    fireEvent.click(screen.getByRole("button", { name: "Other ways to approve the plan" }));
+    const keep = screen.getByRole("menuitem", { name: /No, keep planning/ }) as HTMLButtonElement;
+    expect(keep.disabled).toBe(true);
+    expect(keep.textContent).toContain("Comment on the plan first");
   });
 
   it("has nothing to submit once the plan is approved, or before there is one", () => {

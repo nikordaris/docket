@@ -159,8 +159,10 @@ export const handlers = {
     f.mode = approval === "manual-edits" ? "default" : "acceptEdits";
     changed("items-changed");
   },
-  keepPlanning: ({ feedback }) => {
-    if (!String(feedback ?? "").trim()) throw new Error("say what to change");
+  keepPlanning: (args, s) => {
+    const n = handlers.submitComments(args, s) as number;
+    if (n === 0) throw new Error("comment on the plan first, to say what to change");
+    return n;
   },
   saveBrief: ({ slug, text }, s) => {
     flowOf(s, slug).brief = text;

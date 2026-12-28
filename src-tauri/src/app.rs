@@ -704,14 +704,15 @@ pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flo
     .map_err(err)?
 }
 
-/// "No, keep planning": tell the session what to change. It goes as a message, like comments.
+/// "No, keep planning": submit your queued comments, which say what to change, with word to revise
+/// the plan and present it again. Returns how many went; there must be at least one.
 #[tauri::command]
-pub fn keep_planning(state: State<AppState>, slug: String, feedback: String) -> Result<(), String> {
+pub fn keep_planning(state: State<AppState>, slug: String) -> Result<usize, String> {
     check_slug(&slug)?;
-    if feedback.trim().is_empty() {
-        return Err("say what to change".into());
+    match flow::submit_with(&state.0.store, &slug, Some(flow::KEEP_PLANNING))? {
+        0 => Err("comment on the plan first, to say what to change".into()),
+        n => Ok(n),
     }
-    flow::enqueue_prompt(&state.0.store, &slug, flow::keep_planning_prompt(&feedback))
 }
 
 /// Save your edit of the item doc (or the plan, `doc`) as a version, and take it as seen.

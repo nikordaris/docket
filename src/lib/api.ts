@@ -303,8 +303,8 @@ export const api = {
   /** Approve the plan with one of Claude's choices: the session starts again in that permission mode
    * and builds the plan. */
   submitPlan: (slug: string, approval: Approval) => invoke<void>("submit_plan", { slug, approval }),
-  /** "No, keep planning": send the session what to change in the plan. */
-  keepPlanning: (slug: string, feedback: string) => invoke<void>("keep_planning", { slug, feedback }),
+  /** "No, keep planning": submit your queued comments with word to revise the plan. Resolves to how many went. */
+  keepPlanning: (slug: string) => invoke<number>("keep_planning", { slug }),
   /** Save your edit of the item doc (or the plan) as a new version. */
   saveDoc: (slug: string, text: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("save_doc", { slug, text, doc }),
   /** You've looked at the item doc (or the plan): nothing in it is new any more. */

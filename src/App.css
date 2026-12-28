@@ -352,9 +352,6 @@ tr.reviewing td { background: var(--sel); }
 .split-menu > button:hover, .split-menu > button:focus-visible { background: var(--sel); }
 .split-label { font-weight: 600; font-size: 13px; }
 .split-detail { font-size: 12px; }
-.split-feedback { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; }
-.split-feedback textarea { font: inherit; resize: vertical; }
-.split-feedback button { align-self: flex-end; }
 
 /* Comment threads beside the item doc */
 .doc-pane.with-threads { flex-direction: row; }
