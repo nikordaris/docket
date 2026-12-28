@@ -427,7 +427,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_task_that_never_asks_is_told_to_find_another_way() {
-        let t = crate::tasks::Task { id: "t1".into(), agent: "plan".into(), instructions: "Look.".into(), criteria: vec![], state: crate::tasks::State::Running, summary: String::new(), started_at: 0 };
+        let t = crate::tasks::Task { id: "t1".into(), agent: "plan".into(), instructions: "Look.".into(), criteria: vec![], depends_on: vec![], state: crate::tasks::State::Running, summary: String::new(), started_at: 0 };
         assert!(!task_prompt(&t, crate::agent::Mode::Ask).contains("refused"));
         assert!(task_prompt(&t, crate::agent::Mode::DontAsk).contains("a call that would need their approval is refused"));
     }

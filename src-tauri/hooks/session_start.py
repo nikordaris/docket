@@ -30,6 +30,8 @@ Docket keeps every version of each.
   item doc and its notes, search the web, and use the docket tools. Anything else, such as learning how the code
   works or finding pull requests, is research for an agent: start one (the planning agent, if the docket has
   it) with what you need to know, and plan from its report.
+- Tell an agent what to find out or do, not which commands to run: it knows its own tools, and a shell
+  command you write for it (a chain, a pipe, a quoted script) is refused or waits on the user.
 - Read a doc with the docket `read_doc` tool (`doc: "plan"` for the plan). Change it only with the docket
   `edit_doc` tool (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change
   and `doc: "plan"` for the plan. The user edits both and comments on both too, so read one again before
@@ -80,9 +82,7 @@ def existing_work(tags):
         return "\n".join([
             f"Existing work on issue #{n} in {repo}: an agent can find open pull requests that already work on it with",
             f"- `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it)",
-            f"- `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and "
-            ".source.issue.pull_request) | .source.issue | {number, title, state, html_url}'` (PRs that mention it)",
-            f"- `gh pr list -R {repo} --state open --search \"{n} in:title,body\"`",
+            f"- `gh pr list -R {repo} --state all --search {n}` (PRs that mention it)",
             f"and each one read with `gh pr view <number> -R {repo} --json number,title,url,author,headRefName,"
             f"isCrossRepository,isDraft,updatedAt,reviewDecision,statusCheckRollup` and `gh pr diff <number> -R {repo}`.",
         ])

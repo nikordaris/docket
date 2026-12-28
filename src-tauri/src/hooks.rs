@@ -940,7 +940,7 @@ mod tests {
         let issue = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#);
         assert!(issue.contains("Existing work on issue #42 in acme/web"), "{issue}");
         assert!(issue.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{issue}");
-        assert!(issue.contains("repos/acme/web/issues/42/timeline") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
+        assert!(issue.contains("gh pr list -R acme/web --state all --search 42") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
         let pr = context(r#"{"repo":"acme/web","pr":"7","kind":"pr"}"#);
         assert!(pr.contains("this item is pull request #7 in acme/web") && pr.contains("gh pr diff 7 -R acme/web"), "{pr}");
     }
