@@ -110,10 +110,10 @@ export const DeleteSourceApproval: Story = {
 };
 
 /** Selecting an item shows its worker in the Claude panel, a chat about the item (here tagging its
- * own item); the breadcrumb goes back to Docket. The Session view lists the item's sessions. */
+ * own item); the breadcrumb goes back to Docket. Sessions in the panel header lists the item's sessions. */
 export const ItemSession: Story = {
   parameters: demo({
-    storage: { ...WEB, "docket.files": "1", "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
+    storage: { ...WEB, "docket.files": "1" },
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
@@ -140,18 +140,19 @@ export const ItemSession: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
+    await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     expect(await c.findByRole("button", { name: /Worker/ })).toBeTruthy();
     await transcriptsDone();
     await c.findByText("needs=test");
   },
 };
 
-/** A session the worker runs, under it in the Session view, waiting on a permission dialog. Picked,
+/** A session the worker runs, under it in the panel's Sessions menu, waiting on a permission dialog. Picked,
  * the panel shows it read-only (Docket › item › plan). Its grid is much taller than the panel (a
  * big terminal drove it last); the view follows Claude's cursor, so the question shows. */
 export const ItemSessionTask: Story = {
   parameters: demo({
-    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "session" }) },
+    storage: WEB,
     state: (s) => {
       const slug = slugOf(s, "Checkout");
       s.agents.push({ agent: `dk-${slug}-plan`, slug, task: "plan", status: "blocked" });
@@ -174,6 +175,7 @@ export const ItemSessionTask: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await userEvent.click(await c.findByRole("button", { name: /plan/ }));
     await c.findByRole("button", { name: "plan" });
     await transcriptsDone();
@@ -189,6 +191,7 @@ export const ItemSessionTaskType: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await userEvent.click(await c.findByRole("button", { name: /plan/ }));
     await userEvent.click(await c.findByRole("button", { name: "Type" }));
     await c.findByRole("button", { name: "Watch" });
@@ -201,7 +204,7 @@ export const ItemSessionTaskType: Story = {
  * is and passes the item's worker a message. */
 export const OrchestratorOnItem: Story = {
   parameters: demo({
-    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "doc" }) },
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
@@ -226,13 +229,14 @@ export const OrchestratorOnItem: Story = {
   },
 };
 
-/** An item not started yet, on its Session view: no sessions yet. Submit the brief in the tab, or
+/** An item not started yet, its Sessions menu open: no sessions yet. Submit the brief in the tab, or
  * open the worker in the panel first. */
 export const ItemNoSession: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ "web-app-000000000199": "session" }) } }),
+  parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
+    await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await c.findByRole("button", { name: "Open session" });
     await c.findByRole("button", { name: "Open the worker in the Claude panel" });
     await c.findByRole("button", { name: "Submit brief" });
@@ -335,7 +339,7 @@ export const ItemPlanRunning: Story = {
 
 /** Planning: the item doc with the plan draft, Claude's new line marked, Edit, and a thread on it. */
 export const ItemDocPlanning: Story = {
-  parameters: demo({ storage: { "docket.docket": "api" } }),
+  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "review" }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
@@ -354,14 +358,28 @@ export const ItemDoc: Story = {
   },
 };
 
-/** The item doc's history: every version with who made it; an older one shown against the current doc,
- * ready to restore as a new version. */
+/** The item doc's history, from History on the Review step: every version with who made it; an older
+ * one shown against the current doc, ready to restore as a new version. */
 export const ItemDocHistory: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "history" }) } }),
+  parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: "History" }));
     await userEvent.click(await c.findByText("Wrote the plan"));
+    await c.findByRole("button", { name: "Restore this version" });
+  },
+};
+
+/** The plan has its own history: each version the worker proposed or you edited, shown as its graph,
+ * restorable as your edit. */
+export const ItemPlanHistory: Story = {
+  parameters: ItemPlanEditing.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    await userEvent.click(await c.findByRole("button", { name: "History" }));
+    await userEvent.click(await c.findByText(/Version 1/));
     await c.findByRole("button", { name: "Restore this version" });
   },
 };

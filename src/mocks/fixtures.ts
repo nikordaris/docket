@@ -74,6 +74,14 @@ export const RATE_LIMIT_TASKS: Task[] = [
   task("t4", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"]),
 ];
 
+/** Planned tasks as `plan.json` records each plan version. */
+const planJson = (tasks: Task[]) =>
+  JSON.stringify(
+    tasks.filter((t) => t.state === "planned").map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: t.criteria, dependsOn: t.dependsOn ?? [] })),
+    null,
+    2,
+  ) + "\n";
+
 /** The checkout item's plan, approved and under way. */
 export const CHECKOUT_TASKS: Task[] = [
   task("t1", "plan", "done", "Look for work already done on this PR, and how the cart is stored.", [], [], "The PR saves the cart; restore and the expired-token path are missing."),
@@ -233,7 +241,7 @@ export function defaultState(): State {
       threads: [RATE_LIMIT_THREAD],
       brief: copy(planning.slug),
       briefSubmitted: copy(planning.slug),
-      tasks: { plan: { version: 1, approved: 0, by: "claude" }, tasks: RATE_LIMIT_TASKS },
+      tasks: { plan: { version: 2, approved: 0, by: "claude" }, tasks: RATE_LIMIT_TASKS },
       agents: [],
     },
   };
@@ -251,6 +259,14 @@ export function defaultState(): State {
       v("f6d5c4b3a2918071f6e5d4c3b2a1908f7e6d5c4b", "claude", 3, "Added per-key limits", RATE_LIMIT_PLAN),
       v("e5c4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a", "you", 12, "Edited the doc", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "")),
       v("d4b3a2918070f6e5d4c3b2a1908f7e6d5c4b3a29", "claude", 25, "Wrote the plan", RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, "").replace(/^- \*\*Use middleware.*\n/m, "")),
+    ],
+    // The plan's versions (`plan.json`): the worker added the API-key task in version 2.
+    [`${planning.slug}:plan.json`]: [
+      v("0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e", "claude", 2, "Version 2: proposed by the worker", planJson(RATE_LIMIT_TASKS)),
+      v("0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d", "claude", 20, "Version 1: proposed by the worker", planJson(RATE_LIMIT_TASKS.filter((t) => t.id !== "t3").map((t) => ({ ...t, dependsOn: t.dependsOn?.filter((d) => d !== "t3") })))),
+    ],
+    [`${live.slug}:brief.md`]: [
+      v("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d", "you", 80, "Started the brief from the item", copy(live.slug) ?? ""),
     ],
   };
   const agents: AgentState[] = [

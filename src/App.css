@@ -306,6 +306,37 @@ tr.reviewing td { background: var(--sel); }
 .doc-tools .muted { margin-right: auto; }
 .doc-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }
 
+/* The item's progress: Brief → Plan → Review */
+.tracker { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
+.tracker ol { display: flex; align-items: center; list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; }
+.track-step { display: flex; align-items: center; flex: 1; min-width: 0; }
+.track-step:first-child { flex: 0 0 auto; }
+.track-line { flex: 1; height: 2px; min-width: 16px; margin: 0 6px; background: var(--line); }
+.track-step.done + .track-step .track-line, .track-step.done .track-line { background: var(--accent); }
+.track-step button { min-width: 0; flex: 0 1 auto; overflow: hidden; display: flex; align-items: center; gap: 8px; background: none; border: 1px solid transparent; border-radius: 8px; padding: 4px 8px; cursor: pointer; color: inherit; text-align: left; }
+.track-step button.on { border-color: var(--accent); background: var(--sel); }
+.track-dot { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; flex-shrink: 0; color: var(--muted); }
+.track-step.current .track-dot { border-color: var(--accent); color: var(--accent); }
+.track-step.done .track-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.track-text { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+.track-label { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.track-state { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-label { white-space: nowrap; }
+.track-step.current .track-state { color: var(--accent); }
+.tracker .step-action { display: flex; gap: 6px; flex-shrink: 0; }
+/* A narrow viewer keeps the step names and drops where each stands (the step's own view says it). */
+.tracker { container-type: inline-size; }
+@container (max-width: 480px) {
+  .track-state { display: none; }
+  .track-step button { padding: 4px; gap: 4px; }
+}
+.tracker .step-action button.on { border-color: var(--accent); background: var(--sel); }
+
+/* The Claude panel's Sessions switcher */
+.sessions-menu { position: relative; flex-shrink: 0; }
+.sessions-menu > button { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.sessions-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); padding: 4px; }
+
 /* The worker plan: worker tasks in columns, arrows to the tasks that wait for them */
 .plan-graph { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; gap: 40px; padding: 16px; align-items: flex-start; }
 .plan-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }

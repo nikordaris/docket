@@ -637,10 +637,13 @@ pub fn agent_names(store: &Store, slug: &str) -> Result<Vec<String>, String> {
 
 /// The worker proposes its plan: it replaces the planned tasks, as a new version by Claude that
 /// waits for the user's approval (see `tasks.rs`).
-pub fn propose_plan(store: &Store, slug: &str, args: &Value) -> Result<Value, String> {
+pub fn propose_plan(tools: &crate::tools::Tools, store: &Store, slug: &str, args: &Value) -> Result<Value, String> {
     let plan: Vec<crate::tasks::PlannedTask> =
         serde_json::from_value(args.get("tasks").cloned().unwrap_or(Value::Null)).map_err(|e| format!("`tasks`: {e}"))?;
     let t = crate::tasks::set_plan(store, slug, plan, crate::flow::Author::Claude, &agent_names(store, slug)?)?;
+    if let Err(e) = crate::tasks::record(tools, store, slug, &t) {
+        eprintln!("docket: plan history of {slug}: {e}");
+    }
     Ok(json!({
         "plan": t.plan,
         "note": if t.plan.is_approved() {
@@ -775,7 +778,7 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let t = crate::session::start_task(&inner.store, &inner.tools(), &inner.herdr(), &slug()?, start_arg(args)?, now).map_err(|e| e.to_string())?;
             to_value(t)
         }
-        "propose_plan" => propose_plan(&inner.store, &slug()?, args),
+        "propose_plan" => propose_plan(&inner.tools(), &inner.store, &slug()?, args),
         "list_tasks" => list_tasks(&inner.store, &inner.herdr(), &slug()?),
         "message_agent" => {
             let (slug, id) = (slug()?, str_arg(args, "task")?);
@@ -1598,6 +1601,48 @@ mod tests {
         assert!(message_agent(&inner.store, &h, slug, "t7", "hi").unwrap_err().contains("no task"));
         h.statuses.lock().unwrap().insert(crate::session::task_agent(slug, "t1"), "blocked".into());
         assert!(message_agent(&inner.store, &h, slug, "t1", "hi").unwrap_err().contains("waiting on a dialog"));
+    }
+
+    #[test]
+    fn each_plan_version_is_kept_and_an_old_one_comes_back_as_your_edit() {
+        use crate::itemdoc::{versions, PLAN};
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        let me = Caller::Item(slug.into());
+        let tools = inner.tools();
+        let v1 = json!({ "tasks": [{ "id": "t1", "agent": "plan", "instructions": "Look." }, { "id": "t2", "agent": "build", "instructions": "Build.", "dependsOn": ["t1"] }] });
+        call(&inner, &me, "propose_plan", &v1).unwrap();
+        call(&inner, &me, "propose_plan", &v1).unwrap();
+        call(&inner, &me, "propose_plan", &json!({ "tasks": [{ "id": "t1", "agent": "plan", "instructions": "Look harder." }] })).unwrap();
+        let h = versions(&tools, &inner.store, slug, PLAN).unwrap();
+        assert_eq!(h.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>(), ["Version 2: proposed by the worker", "Version 1: proposed by the worker"], "the same plan again is no version");
+        assert_eq!(h[0].author, crate::flow::Author::Claude);
+        assert!(versions(&tools, &inner.store, slug, crate::itemdoc::DOC).unwrap().is_empty(), "the doc's history has none of it");
+        assert!(versions(&tools, &inner.store, slug, "tasks.json").is_err());
+
+        // t1 starts; restoring version 1 brings back t2 as your edit, without t1, which started.
+        let v = crate::tasks::approve(&inner.store, slug, 2).unwrap().plan.version;
+        crate::tasks::start_planned(&inner.store, slug, "t1", 9).unwrap();
+        crate::app::restore_version(&tools, &inner.store, slug, PLAN, &h[1].id).unwrap();
+        let t = crate::tasks::read(&inner.store, slug);
+        assert_eq!((t.plan.version, t.plan.by, t.plan.is_approved()), (v + 1, Some(crate::flow::Author::You), false), "it waits for approval again");
+        assert_eq!(crate::tasks::planned(&t).iter().map(|p| (p.id.as_str(), p.instructions.as_str())).collect::<Vec<_>>(), [("t2", "Build.")]);
+        assert_eq!(t.tasks[0].state, crate::tasks::State::Running);
+        assert_eq!(versions(&tools, &inner.store, slug, PLAN).unwrap()[0].summary, "Version 3: your edits");
+    }
+
+    #[test]
+    fn the_brief_has_its_own_history_to_restore_from() {
+        let (_t, inner) = setup();
+        let slug = "manual-aaaaaaaaaaaa";
+        let tools = inner.tools();
+        crate::itemdoc::write_brief(&tools, &inner.store, slug, "# One\n").unwrap();
+        crate::itemdoc::write_brief(&tools, &inner.store, slug, "# Two\n").unwrap();
+        let h = crate::itemdoc::versions(&tools, &inner.store, slug, crate::itemdoc::BRIEF).unwrap();
+        assert_eq!(crate::itemdoc::file_at(&tools, &inner.store, slug, crate::itemdoc::BRIEF, &h[1].id).unwrap(), "# One\n");
+        crate::app::restore_version(&tools, &inner.store, slug, crate::itemdoc::BRIEF, &h[1].id).unwrap();
+        assert_eq!(crate::itemdoc::read_brief(&inner.store, slug).unwrap(), "# One\n");
+        assert!(crate::itemdoc::read(&inner.store, slug).is_none(), "the item doc is untouched");
     }
 
     #[test]

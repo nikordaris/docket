@@ -8,9 +8,9 @@
 //! # History
 //!
 //! Every change is a version: a commit in a bare git repo in Docket's state,
-//! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only `doc.md`
-//! and the brief, `brief.md`. Each commit holds one of the two, and each one's history is its own
-//! (`git log -- <file>`).
+//! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only three
+//! files: `doc.md`, the brief (`brief.md`) and the worker plan (`plan.json`). Each commit holds one
+//! of them, and each one's history is its own (`git log -- <file>`, [`versions`]).
 //! Each commit's author is who made the change ([`Author`]: `You` or `Claude`), so `git blame`
 //! says who wrote each line. Reverting restores an old version's text as a new version; history
 //! is never rewritten. git runs with no user or system config, so signing or hooks the user set up
@@ -35,6 +35,14 @@
 //! the app's editor ([`write_brief`]) or any other editor, which the watcher records as yours. No
 //! session edits it (`hooks.rs`), and no MCP tool writes it.
 //!
+//! # The worker plan
+//!
+//! The plan itself is `tasks.json` (`tasks.rs`). Each time it changes, Docket writes the planned
+//! tasks to `plan.json` and records it as a version ([`record_plan`]), by the worker or by you, with
+//! the plan's version number in the summary ("Version 3: …"). So the plan has a history like the
+//! docs; restoring one proposes it again as your edit (`app::restore_doc`). `plan.json` is a record,
+//! not the source: nothing reads it back except history, and sessions can't edit it.
+//!
 //! # Migration
 //!
 //! Items from before had `plan.md` and `artifact.md`. [`ensure`] moves them into `doc.md` once,
@@ -51,6 +59,17 @@ use std::process::Command;
 pub const DOC: &str = "doc.md";
 /// The brief's file name, beside the item doc.
 pub const BRIEF: &str = "brief.md";
+/// Each version of the worker plan, as Docket recorded it (`tasks::PlannedTask`s), beside the doc.
+pub const PLAN: &str = "plan.json";
+
+/// Whether `file` is one of the docs this history keeps.
+pub fn check_file(file: &str) -> Result<(), String> {
+    if [DOC, BRIEF, PLAN].contains(&file) {
+        Ok(())
+    } else {
+        Err(format!("no doc `{file}`: {DOC}, {BRIEF} or {PLAN}"))
+    }
+}
 /// The doc's history, in Docket's item folder.
 pub const HISTORY: &str = "history.git";
 /// What items had before the item doc.
@@ -293,11 +312,36 @@ fn check_id(id: &str) -> Result<(), String> {
 
 /// The doc's text at version `id`.
 pub fn at(tools: &Tools, store: &Store, slug: &str, id: &str) -> Result<String, String> {
+    file_at(tools, store, slug, DOC, id)
+}
+
+/// `file`'s text at version `id`.
+pub fn file_at(tools: &Tools, store: &Store, slug: &str, file: &str, id: &str) -> Result<String, String> {
+    check_file(file)?;
     check_id(id)?;
     let _g = lock();
     let mut c = git(tools, store, slug);
-    c.args(["show", &format!("{id}:{DOC}")]);
-    run(c).map_err(|_| format!("no version `{id}`"))
+    c.args(["show", &format!("{id}:{file}")]);
+    run(c).map_err(|_| format!("no version `{id}` of {file}"))
+}
+
+/// Every version of `file`, newest first.
+pub fn versions(tools: &Tools, store: &Store, slug: &str, file: &str) -> Result<Vec<Version>, String> {
+    check_file(file)?;
+    let _g = lock();
+    if !history_dir(store, slug).join("HEAD").exists() {
+        return Ok(vec![]);
+    }
+    log(tools, store, slug, file)
+}
+
+/// Record a version of the worker plan, `plan` (as JSON), by `author`. Docket alone calls it, each
+/// time the plan changes (`tasks::set_plan`); no change, no version.
+pub fn record_plan(tools: &Tools, store: &Store, slug: &str, plan: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    write_atomic(&crate::flow::doc_dir(store, slug).join(PLAN), plan.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, PLAN, author, summary)
 }
 
 /// Restore version `id` as a new version by you. History stays as it was.
@@ -360,11 +404,7 @@ pub fn write_brief(tools: &Tools, store: &Store, slug: &str, text: &str) -> Resu
 
 /// Every version of the brief, newest first.
 pub fn brief_history(tools: &Tools, store: &Store, slug: &str) -> Result<Vec<Version>, String> {
-    let _g = lock();
-    if !history_dir(store, slug).join("HEAD").exists() {
-        return Ok(vec![]);
-    }
-    log(tools, store, slug, BRIEF)
+    versions(tools, store, slug, BRIEF)
 }
 
 /// Whether `p` is an item doc's history (for the watcher, which ignores it).

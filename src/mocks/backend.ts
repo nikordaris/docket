@@ -15,7 +15,7 @@ import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
-import { ITEM_DOC, type AgentState, type Flow, type PlannedTask, type Task, type Thread, type Version } from "../lib/api";
+import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type PlannedTask, type Task, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -81,6 +81,25 @@ function addVersion(s: State, slug: string, text: string, author: Version["autho
   const id = (++nextId).toString(16).padStart(40, "0");
   (s.versions[slug] ??= []).unshift({ version: { id, author, at: nowSecs(), summary }, text });
 }
+
+/** Where a doc's versions are kept: the item doc under the slug (as the fixtures have it), the brief
+ * and the plan under `<slug>:<doc>`. */
+const versionsKey = (slug: string, doc?: string) => (!doc || doc === ITEM_DOC ? slug : `${slug}:${doc}`);
+
+/** Record a version of the brief or the plan, as Docket does. No change, no version. */
+function addDocVersion(s: State, slug: string, doc: string, text: string, author: Version["author"], summary: string) {
+  const list = (s.versions[versionsKey(slug, doc)] ??= []);
+  if (list[0]?.text === text) return;
+  list.unshift({ version: { id: (++nextId).toString(16).padStart(40, "0"), author, at: nowSecs(), summary }, text });
+}
+
+/** The planned tasks, as `plan.json` records them. */
+const planRecord = (f: Flow) =>
+  JSON.stringify(
+    f.tasks.tasks.filter((t) => t.state === "planned").map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: t.criteria, dependsOn: t.dependsOn ?? [] })),
+    null,
+    2,
+  ) + "\n";
 
 /** End the item's session, as `session::close_item`. */
 function closeSession(s: State, slug: string): string[] {
@@ -158,12 +177,14 @@ export const handlers = {
     if (JSON.stringify(planned) !== before) {
       t.tasks = [...t.tasks.filter((x) => x.state !== "planned"), ...planned];
       t.plan = { ...t.plan, version: t.plan.version + 1, by: "you" };
+      addDocVersion(s, slug, PLAN_DOC, planRecord(flowOf(s, slug)), "you", `Version ${t.plan.version}: your edits`);
     }
     t.plan.approved = t.plan.version;
     changed("items-changed");
   },
   saveBrief: ({ slug, text }, s) => {
     flowOf(s, slug).brief = text;
+    addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
     changed("items-changed");
   },
   submitBrief: ({ slug, text }, s) => {
@@ -171,6 +192,7 @@ export const handlers = {
     const f = flowOf(s, slug);
     f.brief = text;
     f.briefSubmitted = text;
+    addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
     f.started = true;
     changed("items-changed");
     return startSession(s, slug);
@@ -188,17 +210,32 @@ export const handlers = {
     const f = flowOf(s, slug);
     f.seen = f.doc;
   },
-  docHistory: ({ slug }, s) => structuredClone((s.versions[slug] ?? []).map((v) => v.version)),
-  docVersion: ({ slug, id }, s) => {
-    const v = (s.versions[slug] ?? []).find((x) => x.version.id === id);
+  docHistory: ({ slug, doc }, s) => structuredClone((s.versions[versionsKey(slug, doc)] ?? []).map((v) => v.version)),
+  docVersion: ({ slug, id, doc }, s) => {
+    const v = (s.versions[versionsKey(slug, doc)] ?? []).find((x) => x.version.id === id);
     if (!v) throw new Error(`no version \`${id}\``);
     return v.text;
   },
-  restoreDoc: ({ slug, id }, s) => {
-    const v = (s.versions[slug] ?? []).find((x) => x.version.id === id);
+  restoreDoc: ({ slug, id, doc }, s) => {
+    const v = (s.versions[versionsKey(slug, doc)] ?? []).find((x) => x.version.id === id);
     if (!v) throw new Error(`no version \`${id}\``);
-    addVersion(s, slug, v.text, "you", `Restored version ${id.slice(0, 7)}`);
-    flowOf(s, slug).seen = v.text;
+    const f = flowOf(s, slug);
+    if (doc === BRIEF_DOC) {
+      f.brief = v.text;
+      addDocVersion(s, slug, BRIEF_DOC, v.text, "you", "Edited the brief");
+    } else if (doc === PLAN_DOC) {
+      const started = new Set(f.tasks.tasks.filter((t) => t.state !== "planned").map((t) => t.id));
+      const plan: PlannedTask[] = JSON.parse(v.text);
+      f.tasks.tasks = [
+        ...f.tasks.tasks.filter((t) => t.state !== "planned"),
+        ...plan.filter((p) => !started.has(p.id)).map((p): Task => ({ ...p, state: "planned", summary: "", startedAt: 0 })),
+      ];
+      f.tasks.plan = { ...f.tasks.plan, version: f.tasks.plan.version + 1, by: "you" };
+      addDocVersion(s, slug, PLAN_DOC, planRecord(f), "you", `Version ${f.tasks.plan.version}: your edits`);
+    } else {
+      addVersion(s, slug, v.text, "you", `Restored version ${id.slice(0, 7)}`);
+      f.seen = v.text;
+    }
     changed("items-changed");
   },
   addComment: ({ slug, comment }, s) => {

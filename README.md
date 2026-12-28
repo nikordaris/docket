@@ -55,8 +55,8 @@ the hc session (default: hc's `default` session). `npm run tauri dev` runs witho
 - The **orchestrator** is the app-wide chat in the Claude panel. It sees every docket, knows what's shown, and
   hands item work to the item's worker and plugin writing to the Settings session
   ([`orchestrator.rs`](src-tauri/src/orchestrator.rs)). Selecting an item switches the panel to the item's
-  **worker**, a chat about that item; the panel's breadcrumb goes back to Docket, and the item's Session view
-  lists its sessions as a tree ([`lib/panel.ts`](src/lib/panel.ts)). Sessions change Docket through its MCP tools,
+  **worker**, a chat about that item; the panel's breadcrumb goes back to Docket, and Sessions in the panel header
+  lists the item's sessions as a tree ([`lib/panel.ts`](src/lib/panel.ts)). Sessions change Docket through its MCP tools,
   not by editing its files.
 
 ## Code map
