@@ -827,7 +827,7 @@ esac
         crate::sync::tests::fake_source_in(&store, "a", "prs");
         create(&store, "b").unwrap();
         // A new docket comes with the default agents and worker config to edit.
-        assert!(store.docket_dir("b").join("agents/plan.md").exists() && store.docket_dir("b").join("agents/build.md").exists());
+        assert!(store.docket_dir("b").join("agents/plan/AGENTS.md").exists() && store.docket_dir("b").join("agents/build/settings.json").exists());
         assert!(store.docket_dir("b").join("worker.md").exists());
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
         // Same name in another docket is fine; twice in one is not.

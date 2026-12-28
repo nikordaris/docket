@@ -209,7 +209,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         // The docket's agent for this session says what it may do (see `agent.rs`).
         let docket = binding.as_ref().map(|b| b.name.as_str());
         let agent = crate::agent::load(store, docket, crate::flow::AGENT).map_err(OpenError::Agent)?;
-        let settings = hooks::write_settings(store, tools, slug, &agent.permissions, &cwd, &dirs)?;
+        let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
         herdr.close_agent(&name).map_err(OpenError::Herdr)?;
@@ -220,7 +220,8 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         // only), not --add-dir, which would also load skills and agents found there.
         // --mcp-config takes several values, so a flag must follow it. No --remote-control: only
         // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
-        let args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
+        let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
+        args.extend(agent.cli_args());
         herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
@@ -450,6 +451,8 @@ pub(crate) mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
+        assert!(calls[2].ends_with(" --agent build"), "runs as the docket's agent: {}", calls[2]);
+        assert!(calls[2].contains("--agents {\"build\":{"), "{}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");

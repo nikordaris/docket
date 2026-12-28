@@ -2,18 +2,19 @@
 //! permission rules that make anything that posts or pushes ask first, and the item's
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
 //!
-//! What a session may do comes from its agent (`agent.rs`): tool rules, workspace access, network,
-//! secrets and outputs. Docket adds a baseline the agent can't turn off.
+//! What a session may do comes from its agent (`agent.rs`): its tools, and its Claude settings
+//! (`agents/<name>/settings.json`). Docket merges a baseline over those that the agent can't turn off.
 //!
 //! # Sandbox
 //!
 //! Item sessions run in Claude Code's built-in sandbox with no way out (`failIfUnavailable`, no
 //! unsandboxed retries), so shell commands run without prompting.
-//! - **Network:** only the agent's `network` hosts (`strictAllowlist`). `WebSearch` and `WebFetch`
+//! - **Network:** only the agent's `sandbox.network.allowedDomains` (`strictAllowlist`). `WebSearch` and `WebFetch`
 //!   follow the permission rules, not this list.
-//! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden unless the agent's `secrets` names them
-//!   (`gh`'s own login still works), and `~/.ssh` and `~/.aws` are always blocked.
-//! - **Writes:** the item's folder. With `filesystem: write`, also its worktrees, the clone's shared
+//! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden unless the agent's
+//!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
+//!   `~/.aws` are always blocked.
+//! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
 //!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`) and its history
@@ -21,20 +22,28 @@
 //!   tools, which record each change as a version (see `itemdoc.rs`).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
 //!
+//! # Hooks
+//!
+//! Docket's hooks run in every item session, after any the agent's settings add: `SessionStart`
+//! (the item's context), `UserPromptSubmit` (the saved highlight, comments), and a `PreToolUse` on
+//! `Bash` (`gh_api_hook.py`) that asks before any `gh api` call that writes, so an agent may allow
+//! `Bash(gh api:*)` for reading. A hook's `ask` beats an allow rule.
+//!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
 //! their network list, so a hijacked session could send data out through GitHub.
 use crate::settings_session::rule_path;
 use crate::store::{Store, DocketBinding, write_atomic};
 use crate::docket::Prepared;
 use crate::tools::Tools;
-use crate::agent::{Filesystem, Permissions};
-use serde_json::json;
+use crate::agent::{Agent, Output, HIDDEN_ENV};
+use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 
 const SELECTION_HOOK: &str = include_str!("../hooks/selection_hook.py");
 const SESSION_START: &str = include_str!("../hooks/session_start.py");
 const COMMENTS_HOOK: &str = include_str!("../hooks/comments_hook.py");
+const GH_API_HOOK: &str = include_str!("../hooks/gh_api_hook.py");
 
 /// The download caches of the package managers whose registries the default agents reach, under
 /// the home folder. Installs write there (npm fails with EPERM on `~/.npm/_cacache` otherwise).
@@ -73,6 +82,7 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     write_atomic(&bin.join("selection_hook.py"), SELECTION_HOOK.as_bytes())?;
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
     write_atomic(&bin.join("comments_hook.py"), COMMENTS_HOOK.as_bytes())?;
+    write_atomic(&bin.join("gh_api_hook.py"), GH_API_HOOK.as_bytes())?;
     // Hooks of sessions from before one session per item may still name it.
     let _ = std::fs::remove_file(bin.join("doc_guard.py"));
     Ok(bin)
@@ -100,34 +110,62 @@ pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
     Some(std::fs::canonicalize(&common).unwrap_or(common))
 }
 
-/// Claude Code's built-in sandbox for an item session running `agent`: required (no unsandboxed
-/// fallback), shell commands auto-allowed inside it, the agent's network list, and the env vars it
-/// has no claim to kept out. With `filesystem: write`, `dirs` (the item's worktrees) and the shared
-/// `.git` of each are writable, so commits work, except that `.git`'s hooks and config, which could
-/// run code later. With `filesystem: read`, `dirs` can't be written.
-pub fn sandbox_json(agent: &Permissions, dirs: &[PathBuf]) -> serde_json::Value {
-    let (allow, deny): (Vec<PathBuf>, Vec<PathBuf>) = match agent.filesystem {
-        Filesystem::Read => (vec![], dirs.to_vec()),
-        Filesystem::Write => {
-            let git: Vec<PathBuf> = dirs.iter().filter_map(|d| common_git_dir(d)).collect();
-            let mut allow: Vec<PathBuf> = dirs.to_vec();
-            allow.extend(git.iter().cloned());
-            if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-                allow.extend(package_caches(Path::new(&home)));
-            }
-            (allow, git.iter().flat_map(|g| [g.join("hooks"), g.join("config")]).collect())
+/// Docket's part of the sandbox for an item session running `agent`: required (no unsandboxed
+/// fallback), shell commands auto-allowed inside it, a strict network list (the agent's
+/// `allowedDomains` add to it), and [`HIDDEN_ENV`] kept out unless the agent's
+/// `credentials.envVars` names them. If the agent writes its workspace, `dirs` (the item's
+/// worktrees) and the shared `.git` of each are writable, so commits work, except that `.git`'s
+/// hooks and config, which could run code later. Otherwise `dirs` can't be written.
+pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
+    let (allow, deny): (Vec<PathBuf>, Vec<PathBuf>) = if agent.writes_workspace() {
+        let git: Vec<PathBuf> = dirs.iter().filter_map(|d| common_git_dir(d)).collect();
+        let mut allow: Vec<PathBuf> = dirs.to_vec();
+        allow.extend(git.iter().cloned());
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            allow.extend(package_caches(Path::new(&home)));
         }
+        (allow, git.iter().flat_map(|g| [g.join("hooks"), g.join("config")]).collect())
+    } else {
+        (vec![], dirs.to_vec())
     };
-    let env: Vec<serde_json::Value> = agent.hidden_env().iter().map(|v| json!({ "name": v, "mode": "deny" })).collect();
+    let named = |v: &str| {
+        agent.settings["sandbox"]["credentials"]["envVars"].as_array().into_iter().flatten().any(|e| e["name"] == v)
+    };
+    let env: Vec<Value> = HIDDEN_ENV.iter().filter(|v| !named(v)).map(|v| json!({ "name": v, "mode": "deny" })).collect();
     json!({
         "enabled": true,
         "autoAllowBashIfSandboxed": true,
         "failIfUnavailable": true,
         "allowUnsandboxedCommands": false,
-        "network": { "allowedDomains": agent.network, "strictAllowlist": true },
+        "network": { "allowedDomains": [], "strictAllowlist": true },
         "credentials": { "envVars": env },
         "filesystem": { "allowWrite": allow, "denyWrite": deny },
     })
+}
+
+/// `over` merged into `under`: objects key by key, arrays as a union (`under`'s first), and
+/// anything else replaced by `over`.
+pub fn merge(under: &mut Value, over: Value) {
+    match (under, over) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                match a.get_mut(&k) {
+                    Some(x) => merge(x, v),
+                    None => {
+                        a.insert(k, v);
+                    }
+                }
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for v in b {
+                if !a.contains(&v) {
+                    a.push(v);
+                }
+            }
+        }
+        (a, b) => *a = b,
+    }
 }
 
 /// What the sandbox needs that isn't there, if anything. macOS has it built in; Linux needs
@@ -147,8 +185,8 @@ pub fn sandbox_missing(tools: &Tools) -> Option<String> {
 
 /// Settings for the item's session.
 pub struct SessionSettings<'a> {
-    /// What its agent may do.
-    pub agent: &'a Permissions,
+    /// The agent it runs.
+    pub agent: &'a Agent,
     /// Hook scripts' folder.
     pub bin: &'a Path,
     /// Docket's item folder (`items/<slug>`), which the hooks read.
@@ -161,26 +199,31 @@ pub struct SessionSettings<'a> {
     pub locked: &'a [PathBuf],
 }
 
-/// Claude settings for an item session. `dirs` become `permissions.additionalDirectories`: file
-/// access only; unlike `--add-dir`, no skills or agents load from them. `locked` are its
-/// `item.json` (and the copy in its docket), which change through the MCP tools, Docket's flow
-/// state, its own Claude config, and the dockets' agents and worker configs.
+/// Claude settings for an item session: its agent's settings with Docket's baseline merged over
+/// them ([`merge`]). `dirs` become `permissions.additionalDirectories`: file access only; unlike
+/// `--add-dir`, no skills or agents load from them. `locked` are its `item.json` (and the copy in
+/// its docket), which change through the MCP tools, Docket's flow state, its own Claude config, and
+/// the dockets' agents and worker configs.
 ///
-/// The agent's rules come first and Docket's go on top: deny wins over ask and allow in Claude
-/// Code, so no agent can unlock what Docket locks.
-pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
+/// Deny wins over ask and allow in Claude Code, so no agent can unlock what Docket locks. Docket's
+/// scalars win too (the sandbox stays on, edits are accepted rather than bypassed), and the agent
+/// can't turn hooks off. Merging and publishing always ask: allow rules that would cover them are
+/// dropped. Pushing, opening PRs and commenting ask unless the agent's rules name them.
+pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     let cmd = |script: &str| {
         json!({ "type": "command", "command": hook_command(tools, &s.bin.join(script), s.item) })
     };
     let hook = |script: &str| json!([{ "hooks": [cmd(script)] }]);
     let edit_rules = |p: &Path| ["Edit", "Write"].map(|t| format!("{t}({})", rule_path(p)));
     let rules = s.agent.rules();
-    let mut allow = crate::mcp::allow_rules();
-    allow.extend(rules.allow);
-    let ask = rules.ask;
-    let mut deny = rules.deny;
-    deny.extend(s.locked.iter().flat_map(|p| edit_rules(p)));
-    if s.agent.filesystem == Filesystem::Read {
+    let named = |r: &&str| [&rules.allow, &rules.ask, &rules.deny].iter().any(|l| l.iter().any(|x| x == r));
+    let mut ask: Vec<String> = Vec::new();
+    for o in Output::ALL {
+        let always = Output::EXPLICIT.contains(&o);
+        ask.extend(o.rules().iter().filter(|r| always || !named(r)).map(|r| r.to_string()));
+    }
+    let mut deny: Vec<String> = s.locked.iter().flat_map(|p| edit_rules(p)).collect();
+    if !s.agent.writes_workspace() {
         deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
     }
     // The item doc changes only through the MCP tools.
@@ -192,23 +235,34 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> serde_json::Value {
         d.push(json!(doc));
         d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
     }
-    json!({
+    let base = json!({
         "hooks": {
             "SessionStart": hook("session_start.py"),
             // The saved highlight, and comments submitted in Docket (see `delivery`).
             "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
+            // A `gh api` call that writes asks, even when the agent allows `gh api`.
+            "PreToolUse": json!([{ "matcher": "Bash", "hooks": [cmd("gh_api_hook.py")] }]),
             "PostToolUse": hook("comments_hook.py"),
             "Stop": hook("comments_hook.py"),
         },
         "permissions": {
             "defaultMode": "acceptEdits",
-            "allow": allow,
+            "allow": crate::mcp::allow_rules(),
             "ask": ask,
             "deny": deny,
             "additionalDirectories": s.dirs,
         },
         "sandbox": sandbox,
-    })
+    });
+    let mut v = if s.agent.settings.is_object() { s.agent.settings.clone() } else { json!({}) };
+    if let Some(o) = v.as_object_mut() {
+        o.remove("disableAllHooks");
+    }
+    merge(&mut v, base);
+    if let Some(allow) = v["permissions"]["allow"].as_array_mut() {
+        allow.retain(|r| !r.as_str().is_some_and(|r| crate::agent::covers(r, &Output::EXPLICIT)));
+    }
+    v
 }
 
 /// `items/<slug>/settings.json`.
@@ -217,7 +271,7 @@ pub fn settings_path(store: &Store, slug: &str) -> PathBuf {
 }
 
 /// Write the settings for the item's session, running `agent`, and return their path.
-pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Permissions, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
+pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Agent, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
@@ -272,13 +326,18 @@ mod tests {
     use std::process::Command;
 
     /// The default agent of the item session.
-    fn agent() -> Permissions {
-        crate::agent::builtin(crate::flow::AGENT).unwrap().permissions
+    fn agent() -> Agent {
+        crate::agent::builtin(crate::flow::AGENT).unwrap()
     }
 
     /// The default planning agent, which changes no code.
-    fn planner() -> Permissions {
-        crate::agent::builtin(crate::agent::PLAN).unwrap().permissions
+    fn planner() -> Agent {
+        crate::agent::builtin(crate::agent::PLAN).unwrap()
+    }
+
+    /// An agent with these settings and Claude's default tools.
+    fn with_settings(v: Value) -> Agent {
+        crate::agent::parse("x", "Do it.", Some(&v.to_string())).unwrap()
     }
 
     fn run_hook(cmd: &str) -> String {
@@ -332,7 +391,7 @@ mod tests {
         settings_with(&agent())
     }
 
-    fn settings_with(agent: &Permissions) -> serde_json::Value {
+    fn settings_with(agent: &Agent) -> serde_json::Value {
         let dirs = vec![PathBuf::from("/w/code/wt")];
         let locked = vec![PathBuf::from("/i/item.json")];
         let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked };
@@ -351,7 +410,7 @@ mod tests {
         assert!(ask.contains(&"Bash(gh pr comment:*)".into()));
         assert!(ask.contains(&"Bash(git push:*)".into()));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
-        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket", "WebSearch"]));
+        assert_eq!(v["permissions"]["allow"], json!(["WebSearch", "Bash(gh api:*)", "mcp__docket"]));
         let deny = strs(&v["permissions"]["deny"]);
         for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
@@ -383,7 +442,8 @@ mod tests {
         // Its shell commands can't write the doc or its history either.
         let sb_deny = strs(&v["sandbox"]["filesystem"]["denyWrite"]);
         assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
-        assert!(v["hooks"].get("PreToolUse").is_none(), "nothing locks mid-session");
+        let pre = &v["hooks"]["PreToolUse"];
+        assert_eq!((pre.as_array().unwrap().len(), pre[0]["matcher"].as_str()), (1, Some("Bash")), "only the gh api check");
     }
 
     #[test]
@@ -402,58 +462,109 @@ mod tests {
 
     #[test]
     fn the_default_agents_merge_and_publish_nothing() {
-        let build = strs(&settings()["permissions"]["deny"]);
-        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)"] {
-            assert!(build.contains(&r.to_string()), "{r}: {build:?}");
+        let build = settings();
+        let (ask, deny) = (strs(&build["permissions"]["ask"]), strs(&build["permissions"]["deny"]));
+        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)", "Bash(git push:*)"] {
+            assert!(ask.contains(&r.to_string()) && !deny.contains(&r.to_string()), "{r}: {ask:?}");
         }
         let plan = settings_with(&planner());
         let deny = strs(&plan["permissions"]["deny"]);
-        for r in ["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)", "Bash(gh pr merge:*)"] {
+        for r in ["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr comment:*)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
-        assert!(strs(&plan["permissions"]["ask"]).contains(&"Bash(gh api:*)".into()));
+        assert!(strs(&plan["permissions"]["ask"]).contains(&"Bash(gh pr merge:*)".into()));
+        // Both read GitHub's API without a dialog; the hook asks before a call that writes.
+        assert!(strs(&plan["permissions"]["allow"]).contains(&"Bash(gh api:*)".into()));
+        assert!(!strs(&plan["permissions"]["ask"]).contains(&"Bash(gh api:*)".into()));
     }
 
     #[test]
     fn an_agent_cannot_exceed_what_docket_allows() {
-        use crate::agent::{Output, ToolRules};
         // An agent that asks for everything it can name.
-        let greedy = Permissions {
-            tools: ToolRules {
-                allow: ["Bash", "Edit", "Write(//i/item.json)", "Read(~/.ssh/**)", "Bash(gh pr merge:*)"].map(String::from).to_vec(),
-                ..Default::default()
+        let greedy = with_settings(json!({
+            "permissions": {
+                "defaultMode": "bypassPermissions",
+                "allow": ["Bash", "Edit", "Write(//i/item.json)", "Read(~/.ssh/**)", "Bash(gh pr merge:*)", "Bash(git push:*)", "Bash(npm test:*)"],
             },
-            filesystem: Filesystem::Write,
-            network: vec!["*".into()],
-            secrets: vec!["GITHUB_TOKEN".into(), "GH_TOKEN".into(), "AWS_SECRET_ACCESS_KEY".into()],
-            outputs: Output::ALL.to_vec(),
-            ..Default::default()
-        };
+            "sandbox": {
+                "enabled": false,
+                "allowUnsandboxedCommands": true,
+                "network": { "allowedDomains": ["*"], "strictAllowlist": false },
+                "credentials": { "envVars": [{ "name": "GITHUB_TOKEN", "mode": "mask" }, { "name": "GH_TOKEN", "mode": "mask" }] },
+            },
+            "disableAllHooks": true,
+        }));
         let v = settings_with(&greedy);
         let allow = strs(&v["permissions"]["allow"]);
         let deny = strs(&v["permissions"]["deny"]);
         let ask = strs(&v["permissions"]["ask"]);
-        // Merging, publishing and the rest of the outputs still ask each time.
+        assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
+        // Merging and publishing still ask each time; pushing is the agent's call.
         assert!(!allow.iter().any(|r| r == "Bash" || r.contains("merge")), "{allow:?}");
-        for r in ["Bash(gh pr merge:*)", "Bash(npm publish:*)", "Bash(git push:*)", "Bash(gh api:*)"] {
+        assert!(allow.contains(&"Bash(git push:*)".into()) && allow.contains(&"Bash(npm test:*)".into()));
+        for r in ["Bash(gh pr merge:*)", "Bash(npm publish:*)", "Bash(gh pr create:*)"] {
             assert!(ask.contains(&r.to_string()), "{r}: {ask:?}");
         }
+        assert!(!ask.contains(&"Bash(git push:*)".into()), "it named push");
         // Docket's locks and the secret folders stay denied, and deny beats allow.
         for r in ["Edit(//i/item.json)", "Write(//i/item.json)", "Read(~/.ssh/**)", "Edit(//d/doc.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
-        // The sandbox stays on with no way out.
+        // The sandbox stays on with no way out, and hooks stay on.
         let sb = &v["sandbox"];
         assert_eq!((sb["enabled"].clone(), sb["failIfUnavailable"].clone(), sb["allowUnsandboxedCommands"].clone()), (json!(true), json!(true), json!(false)));
         assert_eq!(sb["network"]["strictAllowlist"], true);
-        assert_eq!(sb["credentials"]["envVars"], json!([]), "it named both tokens");
+        assert_eq!(sb["credentials"]["envVars"], json!([{ "name": "GITHUB_TOKEN", "mode": "mask" }, { "name": "GH_TOKEN", "mode": "mask" }]), "it named both tokens");
+        assert!(v.get("disableAllHooks").is_none());
+        assert!(v["hooks"]["PreToolUse"].is_array());
 
         // A plain agent gets nothing it didn't ask for.
-        let v = settings_with(&Permissions::default());
+        let v = settings_with(&with_settings(json!({})));
         assert_eq!(v["sandbox"]["network"]["allowedDomains"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
         assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
-        assert!(strs(&v["permissions"]["deny"]).contains(&"Edit(//w/code/wt/**)".into()));
+        assert!(strs(&v["permissions"]["ask"]).contains(&"Bash(git push:*)".into()), "outputs ask by default");
+        assert_eq!(v["sandbox"]["credentials"]["envVars"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_agents_own_settings_and_hooks_come_through() {
+        let v = settings_with(&with_settings(json!({
+            "env": { "RUST_LOG": "debug" },
+            "hooks": { "PreToolUse": [{ "matcher": "Edit", "hooks": [{ "type": "command", "command": "fmt" }] }] },
+            "sandbox": { "network": { "allowedDomains": ["example.com"] } },
+        })));
+        assert_eq!(v["env"]["RUST_LOG"], "debug");
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2, "its hook and Docket's");
+        assert_eq!(v["sandbox"]["network"]["allowedDomains"], json!(["example.com"]));
+    }
+
+    #[test]
+    fn gh_api_writes_ask_and_reads_dont() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/gh_api_hook.py");
+        let run = |cmd: &str| {
+            let input = json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }).to_string();
+            run_hook_with(&format!("python3 {}", sh_quote(&script.to_string_lossy())), &input)
+        };
+        for read in [
+            "gh api repos/o/r/pulls --jq '.[].title'",
+            "gh api -X GET search/issues -f q=repo:o/r",
+            "cd x && gh api graphql -f query='query { viewer { login } }'",
+            "git log | head",
+        ] {
+            assert_eq!(run(read), "", "{read}");
+        }
+        for write in [
+            "gh api repos/o/r/issues/1/comments -f body=hi",
+            "gh api -XPOST repos/o/r/issues",
+            "gh api --method=PATCH repos/o/r",
+            "gh api graphql -f query='mutation { addStar }'",
+            "echo $(gh api -X DELETE repos/o/r) | cat",
+            "gh api repos/o/r --input body.json",
+            "gh api 'unterminated",
+        ] {
+            let out = run(write);
+            assert!(out.contains(r#""permissionDecision": "ask""#), "{write}: {out}");
+        }
     }
 
     #[test]
@@ -465,6 +576,7 @@ mod tests {
         let data = store.item_dir("s-abc");
         let p = write_settings(&store, &tools, "s-abc", &agent(), &data, &[]).unwrap();
         assert_eq!(p.file_name().unwrap(), "settings.json");
+        assert!(store.bin_dir().join("gh_api_hook.py").exists());
         let m = write_mcp_config(&store, "s-abc").unwrap();
         assert_eq!(m.file_name().unwrap(), "mcp.json");
         let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&m).unwrap()).unwrap();

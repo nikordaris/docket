@@ -1,0 +1,37 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(gh api:*)"
+    ],
+    "ask": [
+      "WebFetch",
+      "Bash(git push:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh stack submit:*)",
+      "Bash(gh stack push:*)",
+      "Bash(gh pr comment:*)",
+      "Bash(gh pr review:*)",
+      "Bash(gh issue comment:*)"
+    ]
+  },
+  "sandbox": {
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "*.github.com",
+        "api.github.com",
+        "*.githubusercontent.com",
+        "registry.npmjs.org",
+        "*.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "crates.io",
+        "*.crates.io",
+        "static.rust-lang.org",
+        "proxy.golang.org",
+        "sum.golang.org"
+      ]
+    }
+  }
+}
