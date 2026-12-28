@@ -2,10 +2,8 @@
   "permissions": {
     "allow": [
       "WebSearch",
+      "WebFetch",
       "Bash(gh api:*)"
-    ],
-    "ask": [
-      "WebFetch"
     ],
     "deny": [
       "Bash(git push:*)",

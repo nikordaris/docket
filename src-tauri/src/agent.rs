@@ -5,7 +5,8 @@
 //! (researches and plans, changes no code) and `build` (works on the item end to end), in
 //! `src-tauri/defaults/agents/`, and writes them into each docket for the user to edit. An item's
 //! worker starts them as worker tasks (`session::start_task`). The user can add more. When a default changes, the old
-//! text goes in `defaults/agents/previous/`, so dockets that never edited it get the new one.
+//! text (its `AGENTS.md`, or `<name>-settings-<n>.json`) goes in `defaults/agents/previous/`, so dockets that never
+//! edited it get the new one.
 //! Which agents an item's worker may start, and which need the user's approval, is `worker.md`
 //! (see `worker.rs`).
 //!
@@ -85,6 +86,9 @@ const PREVIOUS: &[(&str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/previous/plan-2.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-2.md")),
 ];
+/// Earlier versions of the defaults' `settings.json`, word for word. A docket's that still equals
+/// one was never edited, so it becomes the current default.
+const PREVIOUS_SETTINGS: &[(&str, &str)] = &[(PLAN, include_str!("../defaults/agents/previous/plan-settings-1.json"))];
 /// Where dockets kept their opening prompts before agents. Moved into `agents/` on start.
 const OLD_PROMPTS: &str = "prompts";
 /// An agent's files in its folder.
@@ -504,6 +508,12 @@ pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
                 write_all(&[(s.clone(), settings)])?;
             }
         }
+        // Settings the user never edited follow the default when it changes.
+        if let Ok(was) = std::fs::read_to_string(&s) {
+            if PREVIOUS_SETTINGS.iter().any(|(n, t)| n == name && *t == was) {
+                write_all(&[(s.clone(), settings)])?;
+            }
+        }
         if old.exists() {
             std::fs::remove_file(&old)?;
         }
@@ -528,12 +538,11 @@ mod tests {
         let plan = builtin(PLAN).unwrap();
         assert!(!plan.writes_workspace());
         let r = plan.rules();
-        assert_eq!(r.allow, vec!["WebSearch", "Bash(gh api:*)"]);
-        assert!(r.ask.contains(&"WebFetch".into()));
+        assert_eq!(r.allow, vec!["WebSearch", "WebFetch", "Bash(gh api:*)"], "research runs without dialogs");
         assert!(r.deny.contains(&"Bash(git push:*)".into()), "plan pushes nothing");
         let build = builtin(BUILD).unwrap();
         assert!(build.writes_workspace());
-        assert_eq!(build.rules().allow, r.allow, "both read GitHub without asking");
+        assert!(build.rules().allow.contains(&"Bash(gh api:*)".into()), "both read GitHub without asking");
         assert!(build.rules().ask.contains(&"Bash(gh pr create:*)".into()));
         let net = &build.settings["sandbox"]["network"]["allowedDomains"];
         assert_eq!(net, &plan.settings["sandbox"]["network"]["allowedDomains"]);
@@ -610,6 +619,23 @@ mod tests {
         let b = load(&store, Some("web"), BUILD).unwrap();
         assert!(!b.writes_workspace());
         assert_eq!(b.settings, json!({}));
+    }
+
+    #[test]
+    fn unedited_settings_follow_the_default_and_edited_ones_stay() {
+        let (_t, store) = store();
+        ensure_defaults(&store, "web").unwrap();
+        let s = settings_path(&store, "web", PLAN);
+        std::fs::write(&s, PREVIOUS_SETTINGS[0].1).unwrap();
+        assert!(load(&store, Some("web"), PLAN).unwrap().rules().ask.contains(&"WebFetch".into()), "the old default asked");
+        ensure_defaults(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), DEFAULTS[0].2);
+        assert!(load(&store, Some("web"), PLAN).unwrap().rules().allow.contains(&"WebFetch".into()));
+        // One the user changed is theirs, even if it started as an old default.
+        let mine = PREVIOUS_SETTINGS[0].1.replace("pypi.org", "example.org");
+        std::fs::write(&s, &mine).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), mine);
     }
 
     /// Write a flat `agents/<name>.md`, as dockets had before agents were folders.
