@@ -140,7 +140,7 @@ pub enum StartError {
 
 /// What a task session is told first: the worker's instructions, the criteria it answers for, and
 /// how to report back.
-fn task_prompt(t: &crate::tasks::Task) -> String {
+fn task_prompt(t: &crate::tasks::Task, mode: crate::agent::Mode) -> String {
     let mut p = format!("You are worker task {} of this Docket item, started by the item's worker.\n\n{}\n", t.id, t.instructions.trim());
     if !t.criteria.is_empty() {
         p.push_str("\nYou are responsible for these criteria:\n");
@@ -153,6 +153,13 @@ fn task_prompt(t: &crate::tasks::Task) -> String {
          `done` with what you did and the evidence for each criterion when you finish. The worker may send you more \
          instructions here.",
     );
+    if mode == crate::agent::Mode::DontAsk {
+        p.push_str(
+            " Nothing here stops to ask the user: a call that would need their approval is refused. When one is, \
+             do it another way (Read, Grep or Glob instead of the shell, one plain command instead of a chain), or \
+             report what you couldn't do.",
+        );
+    }
     p
 }
 
@@ -224,7 +231,7 @@ pub fn start_task(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, n
         let pane = herdr.create_workspace(&cwd, &label, &env)?;
         let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         args.extend(a.cli_args());
-        args.push(task_prompt(&task));
+        args.push(task_prompt(&task, a.mode()));
         let labels = [("docket.item", slug), ("docket.title", item.title.as_str()), ("docket.task", task.id.as_str()), ("docket.agent", agent)]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec();
@@ -417,6 +424,13 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_that_never_asks_is_told_to_find_another_way() {
+        let t = crate::tasks::Task { id: "t1".into(), agent: "plan".into(), instructions: "Look.".into(), criteria: vec![], state: crate::tasks::State::Running, summary: String::new(), started_at: 0 };
+        assert!(!task_prompt(&t, crate::agent::Mode::Ask).contains("refused"));
+        assert!(task_prompt(&t, crate::agent::Mode::DontAsk).contains("a call that would need their approval is refused"));
+    }
     use crate::store::{ItemRecord, SourceState};
     use std::sync::Mutex;
 

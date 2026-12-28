@@ -33,6 +33,8 @@
 //! `sandbox.credentials.envVars`, `hooks`, `env`. With no file, the agent gets no network and
 //! Claude's default rules. Read-only GitHub access is `"allow": ["Bash(gh api:*)"]` with
 //! `api.github.com` reachable: Docket's hook still asks before any `gh api` call that writes.
+//! `permissions.defaultMode` is the agent's [`Mode`]: `"dontAsk"` refuses whatever would stop to
+//! ask the user, and the agent tries another way; anything else is Claude's default, which asks.
 //! `gh` (like other Go tools) also needs `"sandbox": {"enableWeakerNetworkIsolation": true}`, or
 //! it can't verify TLS inside the sandbox (`x509: OSStatus -26276`). A session reads only the item's
 //! folders (see `hooks.rs`), so a toolchain in the home folder goes in
@@ -90,7 +92,10 @@ const PREVIOUS: &[(&str, &str)] = &[
 ];
 /// Earlier versions of the defaults' `settings.json`, word for word. A docket's that still equals
 /// one was never edited, so it becomes the current default.
-const PREVIOUS_SETTINGS: &[(&str, &str)] = &[(PLAN, include_str!("../defaults/agents/previous/plan-settings-1.json"))];
+const PREVIOUS_SETTINGS: &[(&str, &str)] = &[
+    (PLAN, include_str!("../defaults/agents/previous/plan-settings-1.json")),
+    (PLAN, include_str!("../defaults/agents/previous/plan-settings-2.json")),
+];
 /// Where dockets kept their opening prompts before agents. Moved into `agents/` on start.
 const OLD_PROMPTS: &str = "prompts";
 /// An agent's files in its folder.
@@ -143,6 +148,27 @@ pub struct Rules {
     pub allow: Vec<String>,
     pub ask: Vec<String>,
     pub deny: Vec<String>,
+}
+
+/// What an agent's session does with a call that would stop to ask the user. Only these two:
+/// `acceptEdits`, `auto` and `bypassPermissions` would let an agent widen what Docket allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Claude's `default`: it asks, and the session waits for the user.
+    Ask,
+    /// Claude's `dontAsk`: it's refused, Claude is told so, and the agent works another way. Rules
+    /// that always ask (merging, publishing, `gh api` writes) are refused too.
+    DontAsk,
+}
+
+impl Mode {
+    /// Claude's `permissions.defaultMode` for it.
+    pub fn claude(self) -> &'static str {
+        match self {
+            Mode::Ask => "default",
+            Mode::DontAsk => "dontAsk",
+        }
+    }
 }
 
 /// The rules for a session that produces no outputs and runs no agent: the orchestrator and
@@ -223,6 +249,14 @@ impl Agent {
             return own;
         }
         builtin(&self.name).map(|d| crate::flow::strip_comments(&d.prompt).trim().to_string()).unwrap_or_default()
+    }
+
+    /// How its session treats a call that would ask the user: `permissions.defaultMode`.
+    pub fn mode(&self) -> Mode {
+        match self.settings["permissions"]["defaultMode"].as_str() {
+            Some("dontAsk") => Mode::DontAsk,
+            _ => Mode::Ask,
+        }
     }
 
     /// Whether it may change the item's workspace: it has `Edit` or `Write`.

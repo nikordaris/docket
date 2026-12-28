@@ -5,6 +5,11 @@
 //! What a session may do comes from its agent (`agent.rs`): its tools, and its Claude settings
 //! (`agents/<name>/settings.json`). Docket merges a baseline over those that the agent can't turn off.
 //!
+//! The permission mode is the agent's (`agent::Mode`) for its worker task sessions: `dontAsk`
+//! refuses whatever would ask, so the task never waits on a dialog; anything else is `default`. The
+//! worker's own session always asks, since starting an `approve` agent is a dialog. Modes that would
+//! widen what Docket allows (`acceptEdits`, `auto`, `bypassPermissions`) are dropped.
+//!
 //! # Sandbox
 //!
 //! Item sessions run in Claude Code's built-in sandbox with no way out (`failIfUnavailable`, no
@@ -303,10 +308,13 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
             "Stop": hook("comments_hook.py"),
         }),
     };
+    // An agent's own mode, for the sessions it runs; the worker always asks (its `approve`
+    // starts are a dialog).
+    let mode = if s.task.is_some() { s.agent.mode() } else { crate::agent::Mode::Ask };
     let base = json!({
         "hooks": hooks,
         "permissions": {
-            "defaultMode": "default",
+            "defaultMode": mode.claude(),
             // Reads stay in the item's folders: see the module doc.
             "blockReadsOutsideWorkingDirectories": true,
             "allow": allow,
@@ -588,6 +596,20 @@ mod tests {
         // Both read GitHub's API without a dialog; the hook asks before a call that writes.
         assert!(strs(&plan["permissions"]["allow"]).contains(&"Bash(gh api:*)".into()));
         assert!(!strs(&plan["permissions"]["ask"]).contains(&"Bash(gh api:*)".into()));
+    }
+
+    #[test]
+    fn an_agents_sessions_ask_or_refuse_as_its_settings_say() {
+        let mode = |m: &str, task: Option<&str>| settings_as(&with_settings(json!({ "permissions": { "defaultMode": m } })), task)["permissions"]["defaultMode"].clone();
+        assert_eq!(mode("dontAsk", Some("t1")), "dontAsk", "refused, not asked");
+        assert_eq!(mode("dontAsk", None), "default", "the worker always asks: its approve starts are a dialog");
+        for widens in ["acceptEdits", "bypassPermissions", "auto", "plan"] {
+            assert_eq!(mode(widens, Some("t1")), "default", "{widens}");
+        }
+        let plan = crate::agent::builtin(crate::agent::PLAN).unwrap();
+        assert_eq!(settings_as(&plan, Some("t1"))["permissions"]["defaultMode"], "dontAsk", "the default plan agent never waits on a dialog");
+        let build = crate::agent::builtin(crate::agent::BUILD).unwrap();
+        assert_eq!(settings_as(&build, Some("t1"))["permissions"]["defaultMode"], "default", "the default build agent asks");
     }
 
     #[test]
