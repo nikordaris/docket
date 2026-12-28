@@ -19,9 +19,12 @@
 //!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
 //!   `~/.aws` are always blocked.
 //! - **Reads:** only the item's folders: its data folder and its workspace plugins' directories
-//!   (e.g. the repo's worktree), for Claude's tools and shell commands alike
-//!   (`blockReadsOutsideWorkingDirectories`). Claude's Read refuses a path elsewhere; a shell
-//!   command that names one asks, and the sandbox blocks it if allowed. Shell commands also read
+//!   (e.g. the repo's worktree). Claude's file tools refuse a path elsewhere
+//!   (`blockFileToolReadsOutsideWorkingDirectories`). For shell commands the sandbox denies the
+//!   home folder (`denyRead`) and lists what's open in it (`allowRead`). Not
+//!   `blockReadsOutsideWorkingDirectories`: it asks about every shell command whose paths it can't
+//!   check up front (a `cd`, a subshell), which a hook can't answer, so sessions stalled on a dialog
+//!   while planning. Shell commands also read
 //!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, and git's config), the
 //!   package caches and the clone's shared `.git`. An agent that
 //!   needs more, such as a toolchain in the home folder, lists it in its settings'
@@ -177,7 +180,7 @@ pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
         "allowUnsandboxedCommands": false,
         "network": { "allowedDomains": [], "strictAllowlist": true },
         "credentials": { "envVars": env },
-        "filesystem": { "allowRead": read, "allowWrite": allow, "denyWrite": deny },
+        "filesystem": { "denyRead": home.iter().collect::<Vec<_>>(), "allowRead": read, "allowWrite": allow, "denyWrite": deny },
     })
 }
 
@@ -285,6 +288,12 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     deny.extend(edit_rules(&plan));
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
     let mut sandbox = sandbox_json(s.agent, s.dirs);
+    // The home folder is denied to shell commands; the item's own folders are open.
+    if let Some(r) = sandbox["filesystem"]["allowRead"].as_array_mut() {
+        for d in [s.data, s.item].into_iter().chain(s.dirs.iter().map(PathBuf::as_path)) {
+            r.insert(0, json!(d));
+        }
+    }
     if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
         d.push(json!(doc));
         d.push(json!(brief));
@@ -312,7 +321,7 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
         "permissions": {
             "defaultMode": s.mode,
             // Reads stay in the item's folders: see the module doc.
-            "blockReadsOutsideWorkingDirectories": true,
+            "blockFileToolReadsOutsideWorkingDirectories": true,
             "allow": allow,
             "ask": ask,
             "deny": deny,
@@ -477,10 +486,16 @@ mod tests {
     fn reads_stay_in_the_items_folders() {
         for mode in ["plan", "default"] {
             let v = settings_as(&agent(), mode);
-            assert_eq!(v["permissions"]["blockReadsOutsideWorkingDirectories"], true);
+            assert_eq!(v["permissions"]["blockFileToolReadsOutsideWorkingDirectories"], true);
+            assert!(v["permissions"].get("blockReadsOutsideWorkingDirectories").is_none(), "it asks about any `cd`: {v}");
+            let home = std::env::var("HOME").unwrap();
+            assert_eq!(v["sandbox"]["filesystem"]["denyRead"], json!([home]), "shell commands read none of home…");
             assert_eq!(v["permissions"]["additionalDirectories"], json!(["/w/code/wt"]));
             assert!(!strs(&v["permissions"]["allow"]).iter().any(|r| r.starts_with("Read(")), "no read allowed beyond them");
             let read = strs(&v["sandbox"]["filesystem"]["allowRead"]);
+            for d in ["/w/code/wt", "/d", "/i"] {
+                assert!(read.contains(&d.to_string()), "…but the item's folders: {read:?}");
+            }
             assert!(read.iter().any(|p| p.ends_with("/.config/gh")), "gh's login: {read:?}");
             assert!(read.iter().any(|p| p.ends_with("/Library/Keychains/login.keychain-db")), "gh's token: {read:?}");
             assert!(!read.iter().any(|p| p.ends_with("/Library/Keychains")), "not every keychain");
