@@ -16,7 +16,8 @@
 //!
 //! # Who writes it
 //!
-//! - **You:** the app's editor ([`write`]), a restore ([`restore`]), or any other editor. The app
+//! - **You:** the app's editor ([`write`]), a restore ([`restore`]), Start over, which removes the
+//!   doc as a version ([`clear`]), or any other editor. The app
 //!   watches the file and records a change it didn't make as yours ([`record_external`]).
 //! - **Claude:** only through the MCP tools `write_doc` and `edit_doc`. Item sessions can't edit
 //!   the file or the history directly (`hooks.rs` locks both).
@@ -183,6 +184,22 @@ pub fn write(tools: &Tools, store: &Store, slug: &str, text: &str, author: Autho
     commit(tools, store, slug, author, summary)
 }
 
+/// Remove the doc, as a version by you, so the item starts over with no doc. Its history stays:
+/// [`restore`] brings any earlier version back.
+pub fn clear(tools: &Tools, store: &Store, slug: &str) -> Result<Option<Version>, String> {
+    let _g = lock();
+    ensure_locked(tools, store, slug)?;
+    let p = path(store, slug);
+    if !p.exists() {
+        return Ok(None);
+    }
+    std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+    if head(tools, store, slug).is_none() {
+        return Ok(None);
+    }
+    commit(tools, store, slug, Author::You, "Started the item over")
+}
+
 /// Replace `old` with `new` in the doc, as Claude. `old` must appear exactly once unless `all`.
 pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all: bool, summary: &str) -> Result<Option<Version>, String> {
     let _g = lock();
@@ -315,6 +332,21 @@ mod tests {
         assert!(record_external(&tools, &store, slug).unwrap());
         assert!(!record_external(&tools, &store, slug).unwrap(), "already recorded");
         assert_eq!(authors(&tools, &store, slug), [Author::Claude, Author::Claude, Author::Claude, Author::You]);
+    }
+
+    #[test]
+    fn clearing_removes_the_doc_and_keeps_its_history() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        assert!(clear(&tools, &store, slug).unwrap().is_none(), "no doc, nothing to do");
+        let v1 = write(&tools, &store, slug, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
+        let v2 = clear(&tools, &store, slug).unwrap().unwrap();
+        assert_eq!((v2.author, v2.summary.as_str()), (Author::You, "Started the item over"));
+        assert!(read(&store, slug).is_none());
+        assert_eq!(at(&tools, &store, slug, &v1.id).unwrap(), "# Plan\n");
+        write(&tools, &store, slug, "# Again\n", Author::Claude, "").unwrap().unwrap();
+        assert_eq!(history(&tools, &store, slug).unwrap().len(), 3);
     }
 
     #[test]

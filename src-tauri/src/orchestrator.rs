@@ -69,7 +69,7 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          edit it.\n\
          - `agents/<name>/`: the docket's agents, a folder each: `AGENTS.md`, a Claude Code subagent file (frontmatter: \
          `description`, `tools`, `disallowedTools`, `model`; body: its instructions), and `settings.json` in \
-         Claude's settings format saying what else it may do (permission rules, network, secrets). Each item's session runs `build`. `worker.md`: which agents an item's worker may \
+         Claude's settings format saying what else it may do (permission rules, network, secrets). Each item's own session is its worker, which starts these agents. `worker.md`: which agents an item's worker may \
          start on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app; \
          you can't, but can suggest changes.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\

@@ -239,6 +239,33 @@ export const ItemNoSession: Story = {
   },
 };
 
+/** Ending a started item's worker goes back to the start: Start shows again, to send a new worker
+ * its opening prompt. */
+export const ItemEndSession: Story = {
+  parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await waitFor(() => expect(c.queryByRole("button", { name: "Start" })).toBeNull());
+    await userEvent.click(await c.findByRole("button", { name: "End session" }));
+    await c.findByRole("button", { name: "Start" });
+  },
+};
+
+/** Start over: the worker's doc, notes and threads go after the confirm, and Start comes back. */
+export const ItemStartOver: Story = {
+  parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText("Checkout keeps the cart across expired sessions");
+    await userEvent.click(await c.findByRole("button", { name: "Start over" }));
+    await c.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(c.queryByText("Checkout keeps the cart across expired sessions")).toBeNull());
+    expect(c.queryByRole("button", { name: "Start over" })).toBeNull();
+  },
+};
+
 /** The item tab before any work: the PR, with Start, and the Doc and History views. */
 export const ItemNotStarted: Story = {
   parameters: demo({ storage: WEB }),

@@ -255,6 +255,9 @@ export const api = {
   /** End the item's Claude session and release its workspace plugins' folders (e.g. delete the worktree). It
    * stays in its docket. Resolves to cleanup failures, if any. */
   closeItem: (slug: string, force = false) => invoke<string[]>("close_item", { slug, force }),
+  /** End the item's session, as `closeItem`, and forget its worker's work: worker tasks, the item doc (its
+   * history stays), notes, threads and the outbox. The item and its source copy stay. */
+  startOver: (slug: string, force = false) => invoke<string[]>("start_over", { slug, force }),
   /** Whether the item's Claude session runs. */
   sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
   /** The item doc, what you've seen of it, who wrote each line, and its threads. */

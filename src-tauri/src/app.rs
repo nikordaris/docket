@@ -741,6 +741,18 @@ pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<
         .map_err(err)?
 }
 
+/// End the item's session and forget its worker's work: tasks, item doc, notes and threads (see
+/// `session::start_over`). Returns the workspace plugins' release failures, as `close_item` does.
+#[tauri::command]
+pub async fn start_over(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || session::start_over(&s.store, &s.tools(), &s.herdr(), &slug, force).map_err(err))
+        .await
+        .map_err(err)?
+}
+
 /// Whether the item's Claude session is alive in Herdr.
 #[tauri::command]
 pub async fn session_alive(state: State<'_, AppState>, slug: String) -> Result<bool, String> {

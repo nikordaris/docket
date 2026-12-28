@@ -14,9 +14,21 @@
 //! ```
 //!
 //! An agent not listed can't be started. An unknown key or policy is an error. The body after the
-//! frontmatter is the worker's own, kept for its prompt. Docket writes the default
+//! frontmatter is the user's instructions for the worker: [`agent`] adds them to Docket's. Docket writes the default
 //! (`src-tauri/defaults/worker.md`) into each docket and leaves an existing file alone. Item
 //! sessions can't edit it (`hooks.rs`).
+//!
+//! # The worker session
+//!
+//! The item's own Claude session is its worker ([`agent`]): Docket's instructions ([`PROMPT`]) and
+//! `worker.md`'s body, run like any agent but defined here, not in `agents/`. It has no terminal and
+//! changes no files: `Bash`, `Edit`, `Write` and `NotebookEdit` are off, so its workspace is
+//! read-only too (see `hooks.rs`). It doesn't search code either (`Grep`, `Glob`): it reads the
+//! item, its doc and notes, searches the web, and runs agents for the rest, all through Docket's
+//! MCP tools; Claude's own subagents (`Agent`) are off too, so every agent it runs is one
+//! `worker.md` allows. It is stateless: it can be closed and started again from the item
+//! doc and `tasks.json`, which its session-start context lists (`session_start.py`); the tasks'
+//! sessions keep running meanwhile.
 //!
 //! # Asking the user
 //!
@@ -39,6 +51,18 @@ use std::io;
 use std::path::PathBuf;
 
 pub const FILE: &str = "worker.md";
+/// The worker's name, as an agent: what `--agent` and Herdr's `docket.task` label say.
+pub const NAME: &str = "worker";
+/// What every worker is told, before `worker.md`'s body. The item's details and how to work are
+/// in its session-start context.
+pub const PROMPT: &str = "You are a Docket item's worker. You plan the item's work and run agents to do it, through the \
+docket MCP tools; the user talks the item over with you here. You have no terminal and change no files yourself.";
+/// Tools the worker never has: a terminal, editing files, searching code, or Claude's own subagents.
+/// Code research is an agent's: a worker with `Grep` or `Glob` searches wherever it guesses the
+/// code is, and outside its own folders that stops it on a permission dialog. Its agents start
+/// through `start_agent`, which checks `worker.md`; Claude's `Agent` (once `Task`) tool would skip
+/// that and give them back these tools.
+pub const NO_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit", "Grep", "Glob", "Agent", "Task"];
 pub const DEFAULT: &str = include_str!("../defaults/worker.md");
 
 /// Whether the worker may start an agent.
@@ -92,6 +116,32 @@ pub fn load(store: &Store, docket: Option<&str>) -> Result<Worker, String> {
 /// a yes.
 pub fn may_start(store: &Store, docket: Option<&str>, agent: &str) -> Result<Start, String> {
     load(store, docket).map(|w| w.start(agent))
+}
+
+/// The worker of an item in `docket`, as an agent: Docket's instructions plus `worker.md`'s body.
+pub fn agent(store: &Store, docket: Option<&str>) -> Result<crate::agent::Agent, String> {
+    let text = match docket {
+        Some(d) => match std::fs::read_to_string(path(store, d)) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => DEFAULT.into(),
+            Err(e) => return Err(format!("{}: {e}", path(store, d).display())),
+        },
+        None => DEFAULT.into(),
+    };
+    parse(&text)?;
+    let own = crate::flow::strip_comments(split_frontmatter(&text).1).trim().to_string();
+    let prompt = if own.is_empty() { PROMPT.to_string() } else { format!("{PROMPT}\n\n{own}") };
+    Ok(crate::agent::Agent {
+        name: NAME.into(),
+        description: "Plans the item's work and runs agents to do it.".into(),
+        tools: None,
+        disallowed_tools: NO_TOOLS.iter().map(|t| t.to_string()).collect(),
+        model: None,
+        prompt,
+        settings: serde_json::json!({
+            "permissions": { "allow": ["WebSearch"], "ask": ["WebFetch"], "deny": NO_TOOLS },
+        }),
+    })
 }
 
 /// Claude's PreToolUse answer for item `slug`'s worker starting `agent`: `allow` (auto), `ask`
@@ -170,6 +220,28 @@ mod tests {
         assert!(may_start(&store, Some("web"), "build").is_err(), "a typo is an error, not a yes");
         std::fs::write(path(&store, "web"), "---\nagent: { build: auto }\n---\n").unwrap();
         assert!(may_start(&store, Some("web"), "build").unwrap_err().contains("agent"));
+    }
+
+    #[test]
+    fn the_worker_has_no_terminal_and_takes_worker_mds_instructions() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let w = agent(&store, None).unwrap();
+        assert_eq!((w.name.as_str(), w.instructions()), (NAME, PROMPT.to_string()));
+        assert!(!w.writes_workspace());
+        assert!(w.disallowed_tools.contains(&"Bash".into()) && w.rules().deny.contains(&"Bash".into()));
+        // It doesn't search code: outside its own folders that stops on a dialog, and it's an agent's job.
+        for t in ["Grep", "Glob", "Agent"] {
+            assert!(w.disallowed_tools.contains(&t.into()) && w.rules().deny.contains(&t.into()), "{t}");
+        }
+        assert!(w.cli_args().ends_with(&["--agent".into(), NAME.into()]));
+
+        std::fs::create_dir_all(store.docket_dir("web")).unwrap();
+        std::fs::write(path(&store, "web"), "---\nagents: { plan: auto }\n---\n<!-- n -->\nPrefer small PRs.\n").unwrap();
+        assert_eq!(agent(&store, Some("web")).unwrap().instructions(), format!("{PROMPT}\n\nPrefer small PRs."));
+        std::fs::write(path(&store, "web"), "---\nagents: [\n---\n").unwrap();
+        assert!(agent(&store, Some("web")).is_err(), "a broken worker.md doesn't start a worker");
     }
 
     #[test]

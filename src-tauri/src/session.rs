@@ -101,7 +101,7 @@ fn old_sessions(slug: &str) -> [(String, String); 2] {
 /// since the `dk-…` name says nothing: the item's slug and title, and the worker task, which today
 /// is the agent the session runs.
 pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
-    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::flow::AGENT)]
+    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec()
 }
@@ -234,8 +234,9 @@ pub fn stop_task(store: &Store, herdr: &dyn Herdr, slug: &str, id: &str) -> Resu
     })
 }
 
-/// Open (or attach to) the item's Claude session, in its docket. It runs the docket's
-/// `flow::AGENT` agent and keeps one conversation for the item's life (see `flow.rs`). The
+/// Open (or attach to) the item's Claude session, its worker (see `worker.rs`), in its docket. A
+/// worker that has gone is started again; it picks up from the item doc and its tasks, which keep
+/// running (see `flow.rs`). The
 /// docket's workspace plugins prepare the item's directories now (e.g. a git worktree). An item
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
@@ -283,6 +284,8 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     for t in tasks.iter().filter(|t| t.state == crate::tasks::State::Running) {
         let _ = crate::tasks::update(store, slug, &t.id, |t| t.state = crate::tasks::State::Stopped);
     }
+    // Back to the start: Start shows again and sends the next worker its opening prompt.
+    crate::flow::end(store, slug).map_err(OpenError::Agent)?;
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
         None => vec![],
@@ -301,6 +304,26 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     if released {
         let _ = std::fs::remove_file(store.item_dir(slug).join("context.json"));
     }
+    Ok(errors)
+}
+
+/// Start the item over: end its session as [`close_item`] does, then forget what the worker and
+/// its agents left, so the next Start plans from the item alone. Gone: the worker tasks
+/// (`tasks.json` and their session files; ids start at `t1` again), the item doc (removed as a
+/// version, so its history can bring it back), the notes, the comment threads and the outbox. The
+/// item, its source copy (`item.md`) and its status stay. Returns `close_item`'s release failures;
+/// the state is cleared either way.
+pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
+    let errors = close_item(store, herdr, slug, force)?;
+    crate::tasks::clear(store, slug).map_err(OpenError::Agent)?;
+    crate::itemdoc::clear(tools, store, slug).map_err(OpenError::Agent)?;
+    for dir in [crate::flow::doc_dir(store, slug), store.item_dir(slug)] {
+        for e in std::fs::read_dir(dir.join("notes")).into_iter().flatten().flatten() {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
+    crate::flow::reset(store, slug).map_err(OpenError::Agent)?;
     Ok(errors)
 }
 
@@ -332,9 +355,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        // The docket's agent for this session says what it may do (see `agent.rs`).
+        // The item's session is its worker (see `worker.rs`): no terminal, it runs agents.
         let docket = binding.as_ref().map(|b| b.name.as_str());
-        let agent = crate::agent::load(store, docket, crate::flow::AGENT).map_err(OpenError::Agent)?;
+        let agent = crate::worker::agent(store, docket).map_err(OpenError::Agent)?;
         let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
@@ -492,7 +515,7 @@ pub(crate) mod tests {
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         let want = |title: &str| {
-            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::flow::AGENT)]
+            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .to_vec()
         };
@@ -577,8 +600,8 @@ pub(crate) mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
-        assert!(calls[2].ends_with(" --agent build"), "runs as the docket's agent: {}", calls[2]);
-        assert!(calls[2].contains("--agents {\"build\":{"), "{}", calls[2]);
+        assert!(calls[2].ends_with(" --agent worker"), "runs as the item's worker: {}", calls[2]);
+        assert!(calls[2].contains("\"disallowedTools\":[\"Bash\",\"Edit\",\"Write\",\"NotebookEdit\",\"Grep\",\"Glob\",\"Agent\",\"Task\"]"), "no terminal: {}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
@@ -790,10 +813,61 @@ pub(crate) mod tests {
         assert_eq!(stop_task(&store, &herdr, slug, "t1").unwrap().state, crate::tasks::State::Done, "done stays done");
         assert!(stop_task(&store, &herdr, slug, "t9").is_err());
 
+        crate::flow::start(&store, slug).unwrap();
         close_item(&store, &herdr, slug, false).unwrap();
+        assert!(crate::flow::start(&store, slug).unwrap(), "ending brought Start back");
         assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
         assert!(herdr.calls.lock().unwrap().iter().any(|c| c == &format!("close {slug}-t2")));
         assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Stopped);
+    }
+
+
+    #[test]
+    fn starting_over_forgets_the_tasks_doc_notes_and_threads() {
+        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
+        let tools = Tools::current();
+        crate::flow::start(&store, slug).unwrap();
+        start(&store, &herdr, slug, "plan").unwrap();
+        start(&store, &herdr, slug, "plan").unwrap();
+        crate::itemdoc::write(&tools, &store, slug, "# Plan\n\nt2 is researching.\n", crate::flow::Author::Claude, "").unwrap();
+        let notes = crate::flow::doc_dir(&store, slug).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("existing-work.md"), "old").unwrap();
+        crate::flow::enqueue_prompt(&store, slug, "Task t1 is done.".into()).unwrap();
+
+        assert!(start_over(&store, &tools, &herdr, slug, false).unwrap().is_empty());
+        assert!(!herdr.agent_alive(&task_agent(slug, "t2")), "its agents ended");
+        assert!(crate::tasks::read(&store, slug).tasks.is_empty());
+        assert!(!store.item_dir(slug).join(crate::tasks::DIR).exists());
+        assert!(crate::itemdoc::read(&store, slug).is_none(), "no doc");
+        assert_eq!(crate::itemdoc::history(&tools, &store, slug).unwrap().len(), 2, "its history stays");
+        assert!(notes.is_dir() && std::fs::read_dir(&notes).unwrap().next().is_none(), "notes emptied");
+        assert!(crate::flow::claim(&store, slug).is_none(), "nothing waiting for a worker");
+        assert!(store.read_item(slug).unwrap().is_some(), "the item stays");
+        assert!(crate::flow::start(&store, slug).unwrap(), "Start is back");
+        assert_eq!(start(&store, &herdr, slug, "plan").unwrap().id, "t1", "task ids start over");
+    }
+
+    #[test]
+    fn a_worker_that_has_gone_is_rebuilt_and_its_tasks_keep_running() {
+        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
+        start(&store, &herdr, slug, "plan").unwrap();
+        let worker = agent_name(slug);
+        // The worker's Claude exits (killed, or crashed); its task's session doesn't.
+        herdr.agents.lock().unwrap().retain(|a| a != &worker);
+        herdr.dead.lock().unwrap().push(worker.clone());
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        let calls = herdr.calls.lock().unwrap().clone();
+        let starts = |name: &str| calls.iter().filter(|c| c.starts_with(&format!("start {name} "))).count();
+        assert_eq!(starts(&worker), 2, "started again: {calls:?}");
+        assert_eq!(starts(&task_agent(slug, "t1")), 1, "the task wasn't restarted");
+        assert!(herdr.agent_alive(&task_agent(slug, "t1")), "{calls:?}");
+        let closes = calls.iter().filter(|c| *c == &format!("close {slug}-t1")).count();
+        assert_eq!(closes, 1, "only start_task cleared its workspace; reopening didn't");
+        // What it picks up from: the item doc and the task, unchanged.
+        assert_eq!(crate::tasks::read(&store, slug).tasks[0].state, crate::tasks::State::Running);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
+        assert!(v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "no terminal");
     }
 
 }

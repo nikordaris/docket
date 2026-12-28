@@ -32,6 +32,19 @@
         "proxy.golang.org",
         "sum.golang.org"
       ]
+    },
+    "enableWeakerNetworkIsolation": true,
+    "filesystem": {
+      "allowRead": [
+        "~/.rustup",
+        "~/.cargo/bin",
+        "~/.nvm",
+        "~/.volta",
+        "~/.bun",
+        "~/.pyenv",
+        "~/.local/bin",
+        "~/go/bin"
+      ]
     }
   }
 }

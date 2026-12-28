@@ -11,11 +11,14 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, running the docket's [`AGENT`] agent (see `agent.rs`): it
-//! researches, plans and builds, and keeps the item doc, in one conversation for the item's life.
-//! There are no stages and nothing locks: the work goes back and forth as it needs to, and the
-//! doc's history covers that. The session runs with the agent's instructions as its system prompt;
-//! Start opens it and queues a short opening prompt ([`OPENING`]) the first time only.
+//! Each item has one Claude session, its worker (see `worker.rs`): it plans the item's work, runs
+//! agents to do it, and keeps the item doc with the user. There are no stages and nothing locks:
+//! the work goes back and forth as it needs to, and the doc's history covers that. Start opens the
+//! session and queues a short opening prompt ([`OPENING`]); the worker's instructions are its
+//! system prompt. Opening a worker that has gone (Open session, or attaching) sends no opening
+//! prompt: it picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to
+//! the start: Start shows again and sends the next worker the opening prompt. Start over
+//! (`session::start_over`) also forgets the threads and the outbox ([`reset`]).
 //!
 //! # Comments
 //!
@@ -37,8 +40,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The agent every item session runs.
-pub const AGENT: &str = crate::agent::BUILD;
 pub const FLOW_FILE: &str = "flow.json";
 pub const COMMENTS_FILE: &str = "comments.json";
 pub const OUTBOX: &str = "outbox";
@@ -302,12 +303,52 @@ pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// What Start sends the session. What to do is the docket's [`AGENT`] agent's instructions, which
-/// the session runs with as its system prompt (see `agent.rs`); this only starts it.
-pub const OPENING: &str = "The user started work on this item. Begin as your instructions say.";
+/// What Start sends the worker. What to do is in its instructions and session context; this only
+/// starts it.
+pub const OPENING: &str = "The user started work on this item. Read the item and the item doc, and plan the work.";
 
 pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
     OPENING.to_string()
+}
+
+/// The user ended the item's worker: Start shows again, and starting sends a new worker the opening
+/// prompt. An opening prompt it never took is dropped, so the next worker gets one, not two;
+/// comments waiting in the outbox stay for the next worker. The doc, threads and tasks stay too.
+pub fn end(store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    let mut f = read(store, slug);
+    if f.started() {
+        f.started = false;
+        f.stage = None;
+        write_flow(store, slug, &f)?;
+    }
+    for p in std::fs::read_dir(outbox_dir(store, slug)).into_iter().flatten().flatten().map(|e| e.path()) {
+        let b: Batch = read_json(&p);
+        if b.prompt.is_some() && b.message_ids.is_empty() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    Ok(())
+}
+
+/// The item starts over (`session::start_over`): its threads, what you saw of the doc, and every
+/// batch, delivered or not, are gone. Start shows again.
+pub fn reset(store: &Store, slug: &str) -> Result<(), String> {
+    let _g = lock();
+    let dir = store.item_dir(slug);
+    for f in [FLOW_FILE, COMMENTS_FILE] {
+        match std::fs::remove_file(dir.join(f)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    for d in [OUTBOX, DELIVERED] {
+        match std::fs::remove_dir_all(dir.join(d)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// You looked at the doc: nothing in it is new any more. `text` is what you saw.
@@ -622,6 +663,27 @@ mod tests {
 
     fn comment(body: &str) -> NewComment {
         NewComment { quote: "Use middleware".into(), heading: Some("Approach".into()), body: body.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn ending_the_worker_brings_start_back() {
+        let (_t, store) = setup();
+        assert!(start(&store, SLUG).unwrap());
+        // Ended before the worker took its opening prompt: that prompt goes with it.
+        end(&store, SLUG).unwrap();
+        assert!(!read(&store, SLUG).started(), "Start shows again");
+        assert!(claim(&store, SLUG).is_none(), "no stale opening prompt");
+        assert!(start(&store, SLUG).unwrap(), "and starts afresh");
+        assert_eq!(claim(&store, SLUG).unwrap().prompt.as_deref(), Some(OPENING));
+        // Comments you submitted still reach the next worker.
+        claim(&store, SLUG);
+        enqueue(&store, SLUG, &Batch { id: "9-c".into(), message_ids: vec!["m1".into()], ..Default::default() }).unwrap();
+        let mut f = read(&store, SLUG);
+        f.stage = Some("build".into());
+        write_flow(&store, SLUG, &f).unwrap();
+        end(&store, SLUG).unwrap();
+        assert!(!read(&store, SLUG).started(), "an old stage doesn't count as started any more");
+        assert_eq!(claim(&store, SLUG).unwrap().message_ids, vec!["m1"]);
     }
 
     #[test]
