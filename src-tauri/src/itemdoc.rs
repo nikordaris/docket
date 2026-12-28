@@ -19,7 +19,7 @@
 //! # Who writes it
 //!
 //! - **You:** the app's editor ([`write`]), a restore ([`restore`]), Start over, which removes the
-//!   doc as a version ([`clear`]), or any other editor. The app
+//!   doc and every other doc but the brief as versions ([`clear`]), or any other editor. The app
 //!   watches the file and records a change it didn't make as yours ([`record_external`]).
 //! - **Claude:** only through the MCP tools `write_doc` and `edit_doc`. Item sessions can't edit
 //!   the file or the history directly (`hooks.rs` locks both).
@@ -220,20 +220,29 @@ pub fn write(tools: &Tools, store: &Store, slug: &str, text: &str, author: Autho
     commit(tools, store, slug, author, summary)
 }
 
-/// Remove the doc, as a version by you, so the item starts over with no doc. Its history stays:
-/// [`restore`] brings any earlier version back.
-pub fn clear(tools: &Tools, store: &Store, slug: &str) -> Result<Option<Version>, String> {
+/// Start the item over: remove every doc in its history but the brief, each as a version by you.
+/// Going by what the history tracks, not a list of names, means a doc an older Docket kept goes too.
+/// Their history stays: any earlier version can be restored.
+pub fn clear(tools: &Tools, store: &Store, slug: &str) -> Result<(), String> {
     let _g = lock();
     ensure_locked(tools, store, slug)?;
-    let p = path(store, slug);
-    if !p.exists() {
-        return Ok(None);
+    let mut files = vec![DOC.to_string()];
+    if head(tools, store, slug).is_some() {
+        let mut c = git(tools, store, slug);
+        c.args(["ls-files"]);
+        files.extend(run(c)?.lines().map(str::to_string).filter(|f| f != DOC));
     }
-    std::fs::remove_file(&p).map_err(|e| e.to_string())?;
-    if head(tools, store, slug).is_none() {
-        return Ok(None);
+    for file in files.iter().filter(|f| f.as_str() != BRIEF) {
+        let p = crate::flow::doc_dir(store, slug).join(file);
+        if !p.exists() {
+            continue;
+        }
+        std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+        if head(tools, store, slug).is_some() {
+            commit_file(tools, store, slug, file, Author::You, "Started the item over")?;
+        }
     }
-    commit(tools, store, slug, Author::You, "Started the item over")
+    Ok(())
 }
 
 /// Replace `old` with `new` in the doc, as Claude. `old` must appear exactly once unless `all`.
@@ -481,15 +490,21 @@ mod tests {
     }
 
     #[test]
-    fn clearing_removes_the_doc_and_keeps_its_history() {
+    fn clearing_removes_every_doc_but_the_brief_and_keeps_their_history() {
         let t = tempfile::tempdir().unwrap();
         let (store, slug) = item(&t);
         let tools = Tools::current();
-        assert!(clear(&tools, &store, slug).unwrap().is_none(), "no doc, nothing to do");
+        clear(&tools, &store, slug).unwrap();
+        assert!(history(&tools, &store, slug).unwrap().is_empty(), "no doc, nothing to do");
         let v1 = write(&tools, &store, slug, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
-        let v2 = clear(&tools, &store, slug).unwrap().unwrap();
-        assert_eq!((v2.author, v2.summary.as_str()), (Author::You, "Started the item over"));
-        assert!(read(&store, slug).is_none());
+        record_plan(&tools, &store, slug, "[]\n", Author::Claude, "Version 1").unwrap();
+        write_brief(&tools, &store, slug, "# Brief\n").unwrap();
+        clear(&tools, &store, slug).unwrap();
+        let h = history(&tools, &store, slug).unwrap();
+        assert_eq!((h[0].author, h[0].summary.as_str()), (Author::You, "Started the item over"));
+        assert_eq!(versions(&tools, &store, slug, PLAN).unwrap()[0].summary, "Started the item over");
+        assert!(read(&store, slug).is_none() && !crate::flow::doc_dir(&store, slug).join(PLAN).exists());
+        assert_eq!(read_brief(&store, slug).unwrap(), "# Brief\n", "the brief stays");
         assert_eq!(at(&tools, &store, slug, &v1.id).unwrap(), "# Plan\n");
         write(&tools, &store, slug, "# Again\n", Author::Claude, "").unwrap().unwrap();
         assert_eq!(history(&tools, &store, slug).unwrap().len(), 3);
