@@ -258,7 +258,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 "propose_plan",
                 "Propose the worker plan: the worker tasks that do the item's work, each with a short title, a sentence or two on what it does and why, the agent that runs it, \
                  complete instructions (the agent sees only these and the item), the item's criteria it answers for, and \
-                 the tasks it waits for. It replaces the tasks planned so far (started ones stay) and waits for the user, \
+                 the tasks it waits for. Keep tasks few: one build task for the whole change (its steps in its instructions), not a chain of them. It replaces the tasks planned so far (started ones stay) and waits for the user, \
                  who sees it in Docket as a graph under the plan doc (write_doc with doc \"plan\"), may edit it, and \
                  approves it by submitting the plan.",
                 obj(

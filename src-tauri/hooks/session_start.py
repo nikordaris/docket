@@ -42,11 +42,16 @@ Docket keeps every version of each.
   carry it out with `propose_plan`: each a piece of work one agent can do, with a short title, a sentence or two for the user
   on what it does and why, the agent that does it, complete
   instructions (the agent sees only those and the item), the criteria it answers for, and the tasks it waits for
-  (`dependsOn`). Docket shows the plan with the tasks as a tree of cards under it; research you ran outside the plan isn't
+  (`dependsOn`). Docket shows the plan with the tasks as a tree under it; research you ran outside the plan isn't
   in it. The user comments on the plan and
   edits it; refine it with them (hand their comments to the planning agent when it needs more research), and
   propose the tasks again when they change. The user approves by submitting the plan; you are told when. Tell
   them in this chat when it's ready. Work that changes code or other files runs only as tasks of the approved plan.
+- Keep the tasks few. One build task carries the whole change, with its steps as an ordered list in its
+  instructions, and a review task follows it if the docket has a reviewing agent. Split work into more tasks only
+  when the parts can run at the same time without touching the same files, or a part needs a different agent.
+  Never chain build tasks on one branch: each new agent starts cold, and they share the item's worktree. Lay out
+  the steps in the plan doc for the user; they run in one session.
 - Once the plan is approved, start each task with `start_agent` and its `task` id, after the tasks it waits for are
   done. To change the plan, change the plan doc and propose the tasks again: the new version waits for the user,
   and tasks already running carry on.

@@ -887,6 +887,7 @@ mod tests {
         assert!(out.contains("don't search code") && !out.contains("Grep"), "code research is an agent's: {out}");
         assert!(out.contains("You have proposed no worker plan and started no worker tasks yet."), "{out}");
         assert!(out.contains("`propose_plan`") && out.contains("only as tasks of the approved plan"), "{out}");
+        assert!(out.contains("One build task carries the whole change") && out.contains("Never chain build tasks"), "few tasks, not a chain: {out}");
         assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
         assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         // No GitHub tags: nothing to say about existing PRs.
