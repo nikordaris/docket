@@ -337,7 +337,7 @@ tr.reviewing td { background: var(--sel); }
 .sessions-menu > button { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .sessions-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); padding: 4px; }
 
-/* The plan: its doc (with threads), and Submit plan above, with Claude's approval choices */
+/* The plan: its doc (with threads), and the approve button above, with Claude's approval choices */
 .plan-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .plan-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); }
 .plan-bar .muted { flex: 1; min-width: 0; }

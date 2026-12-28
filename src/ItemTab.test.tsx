@@ -175,16 +175,16 @@ describe("ItemTab", () => {
     expect(viewButton(/Review/).textContent).toContain("Not yet");
   });
 
-  it("Submit plan approves in one click with Claude's first choice", async () => {
+  it("approves in one click with Claude's first choice, named on the button", async () => {
     const { onChanged } = tab(planned, "plan");
-    fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, auto-accept edits" }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "accept-edits"));
     expect(onChanged).toHaveBeenCalled();
   });
 
   it("offers Claude's other choices, in its words, and keep planning with what to change", async () => {
     tab(planned, "plan");
-    fireEvent.click(screen.getByRole("button", { name: "More ways to submit the plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Other ways to approve the plan" }));
     expect(screen.getAllByRole("menuitem").map((m) => m.querySelector(".split-label")?.textContent)).toEqual([
       "Yes, auto-accept edits",
       "Yes, manually approve edits",
@@ -193,7 +193,7 @@ describe("ItemTab", () => {
     ]);
     fireEvent.click(screen.getByRole("menuitem", { name: /manually approve edits/ }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "manual-edits"));
-    fireEvent.click(screen.getByRole("button", { name: "More ways to submit the plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Other ways to approve the plan" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /No, keep planning/ }));
     fireEvent.change(screen.getByLabelText("What to change"), { target: { value: "Split it in two." } });
     fireEvent.click(screen.getByRole("button", { name: "Keep planning" }));
@@ -203,12 +203,12 @@ describe("ItemTab", () => {
   it("has nothing to submit once the plan is approved, or before there is one", () => {
     tab({ ...planned, mode: "default" }, "plan");
     expect(screen.getByText(/You approved the plan: Claude builds it and asks before each edit/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Submit plan" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Yes, auto-accept edits" })).toBeNull();
     expect(viewButton(/Plan/).textContent).toBe("✓PlanApproved");
     cleanup();
     tab(flow({ started: true }), "plan");
     expect(screen.getByText(/Claude is planning/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Submit plan" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Yes, auto-accept edits" })).toBeNull();
   });
 
   it("lists the item's sessions in the Claude panel's switcher, and shows the one picked", () => {

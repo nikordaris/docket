@@ -303,7 +303,7 @@ export const ItemBriefChanged: Story = {
 };
 
 /** The plan, waiting for you: what Claude presented in plan mode, with its new line marked and your
- * thread on it. Submit plan approves it with Claude's first choice; Review stays locked until you do. */
+ * thread on it. The main button, "Yes, auto-accept edits", approves it with Claude's first choice; Review stays locked until you do. */
 export const ItemPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
@@ -311,17 +311,17 @@ export const ItemPlan: Story = {
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
     await c.findByText(/is waiting for you/);
     await c.findByText("Plan: rate-limit the public search endpoint");
-    await c.findByRole("button", { name: "Submit plan" });
+    await c.findByRole("button", { name: "Yes, auto-accept edits" });
   },
 };
 
-/** Submit plan's other choices: Claude Code's own plan approval options, in its words. */
+/** The approve button's other choices: Claude Code's own plan approval options, in its words. */
 export const ItemPlanApprovals: Story = {
   parameters: ItemPlan.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
-    await userEvent.click(await c.findByRole("button", { name: "More ways to submit the plan" }));
+    await userEvent.click(await c.findByRole("button", { name: "Other ways to approve the plan" }));
     await c.findByRole("menuitem", { name: /Yes, manually approve edits/ });
     await userEvent.click(await c.findByRole("menuitem", { name: /No, keep planning/ }));
     await userEvent.type(await c.findByLabelText("What to change"), "Keep partner limits for a follow-up.");

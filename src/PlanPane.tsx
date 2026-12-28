@@ -1,8 +1,8 @@
 // The plan: what the item's session presents in Claude's plan mode (`plan.md`; a hook saves it
 // when Claude calls ExitPlanMode, see `src-tauri/hooks/plan_hook.py`). You edit and comment on it
-// like the item doc (`DocPane.tsx`), and approve it with Submit plan: a split button with Claude
-// Code's own plan approval choices, in its words (`PLAN_APPROVALS`). One click takes the first;
-// the arrow shows the rest. Approving restarts the session in the permission mode you chose, and
+// like the item doc (`DocPane.tsx`), and approve it with a split button of Claude Code's own plan
+// approval choices, in its words (`PLAN_APPROVALS`). The main button names the default choice and
+// takes it in one click; the arrow shows the rest. Approving restarts the session in the permission mode you chose, and
 // it builds the plan. "No, keep planning" sends it what to change instead.
 
 import { useState } from "react";
@@ -52,7 +52,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
   );
 }
 
-/** Submit plan: one click approves with Claude's first choice; the arrow shows the others. */
+/** Approve: the main button is Claude's first choice, named; the arrow shows the others. */
 export function ApproveButton(props: { slug: string; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -78,10 +78,10 @@ export function ApproveButton(props: { slug: string; onChanged: () => void }) {
   return (
     <div className="split-button">
       {error && <span className="error">{error}</span>}
-      <button className="primary split-main" onClick={() => approve(first.approval)} disabled={busy} title={`${first.label}: ${first.detail}`}>
-        {busy ? "Submitting…" : "Submit plan"}
+      <button className="primary split-main" onClick={() => approve(first.approval)} disabled={busy} title={first.detail}>
+        {busy ? "Approving…" : first.label}
       </button>
-      <button className="primary split-arrow" onClick={() => setOpen((o) => !o)} disabled={busy} aria-label="More ways to submit the plan" aria-expanded={open}>
+      <button className="primary split-arrow" onClick={() => setOpen((o) => !o)} disabled={busy} aria-label="Other ways to approve the plan" aria-expanded={open}>
         ▾
       </button>
       {open && (

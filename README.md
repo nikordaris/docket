@@ -92,8 +92,8 @@ Some topics:
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
    docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
-   then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; Submit plan
-   approves it with Claude's own choices, and the session builds it. The session opens in its docket; PR items get a worktree on the PR branch, and
+   then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; approve it
+   with one of Claude's own choices ("Yes, auto-accept edits" by default), and the session builds it. The session opens in its docket; PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
    panel, which shows the item's session.
 
