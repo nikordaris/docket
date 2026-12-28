@@ -913,7 +913,7 @@ mod tests {
         assert!(!out.contains("Worker plan version"), "no plan yet: {out}");
 
         // With a plan: its approval, and what each planned task waits for.
-        let plan = vec![crate::tasks::PlannedTask { title: String::new(), id: "t3".into(), agent: "build".into(), instructions: "Test it.".into(), criteria: vec![], depends_on: vec!["t2".into()] }];
+        let plan = vec![crate::tasks::PlannedTask { title: String::new(), description: String::new(), id: "t3".into(), agent: "build".into(), instructions: "Test it.".into(), criteria: vec![], depends_on: vec!["t2".into()] }];
         crate::tasks::set_plan(&store, "s-abc", plan, crate::flow::Author::Claude, &["build".into()]).unwrap();
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
         assert!(out.contains("Worker plan version 1: waiting for the user to approve it."), "{out}");

@@ -39,7 +39,8 @@ Docket keeps every version of each.
 - Research first, with agents that change nothing (such as the planning agent): `start_agent` with `agent` and
   `instructions` starts those outside the plan. Then write the plan: the approach, the item's criteria, and the
   decisions behind them, as Markdown, with `write_doc` and `doc: "plan"`. Next to it, propose the worker tasks that
-  carry it out with `propose_plan`: each a piece of work one agent can do, with a short title, the agent that does it, complete
+  carry it out with `propose_plan`: each a piece of work one agent can do, with a short title, a sentence or two for the user
+  on what it does and why, the agent that does it, complete
   instructions (the agent sees only those and the item), the criteria it answers for, and the tasks it waits for
   (`dependsOn`). Docket shows the plan with the tasks as a tree of cards under it; research you ran outside the plan isn't
   in it. The user comments on the plan and

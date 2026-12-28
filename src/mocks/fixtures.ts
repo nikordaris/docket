@@ -58,9 +58,9 @@ export const emptyFlow = (): Flow => ({
 });
 
 /** A worker task for the fixtures; one without a title is research the worker ran outside the plan. */
-const task = (id: string, title: string, agent: string, state: Task["state"], instructions: string, criteria: string[], dependsOn: string[] = [], summary = ""): Task => ({
+const task = (id: string, title: string, agent: string, state: Task["state"], instructions: string, criteria: string[], dependsOn: string[] = [], summary = "", description = ""): Task => ({
   id,
-  ...(title ? { title } : { adHoc: true }),
+  ...(title ? { title, description } : { adHoc: true }),
   agent,
   instructions,
   criteria,
@@ -73,16 +73,16 @@ const task = (id: string, title: string, agent: string, state: Task["state"], in
 /** The rate-limit item's plan, waiting for you: research done, two builds after it, a review after both. */
 export const RATE_LIMIT_TASKS: Task[] = [
   task("t1", "", "plan", "done", "Find how the search endpoint is served today and where a limiter fits.", [], [], "The endpoint is an Express route behind the API gateway; middleware fits before the handler."),
-  task("t2", "Limit /search per client", "build", "planned", "Add a per-client token-bucket limiter as Express middleware on /search: 60 requests a minute, 429 with Retry-After past it.", ["Clients past 60 requests a minute get 429 with Retry-After"], ["t1"]),
-  task("t3", "Higher limits for partner keys", "build", "planned", "Let API keys raise their limit: read the key's tier and use its rate.", ["Keys on the partner tier get 600 a minute"], ["t1"]),
-  task("t4", "Review and load-test", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"]),
+  task("t2", "Limit /search per client", "build", "planned", "Add a per-client token-bucket limiter as Express middleware on /search: 60 requests a minute, 429 with Retry-After past it.", ["Clients past 60 requests a minute get 429 with Retry-After"], ["t1"], "", "Stops one client from flooding search: a token bucket in front of the route, so others keep fast responses."),
+  task("t3", "Higher limits for partner keys", "build", "planned", "Let API keys raise their limit: read the key's tier and use its rate.", ["Keys on the partner tier get 600 a minute"], ["t1"], "", "Partners call search from their servers, so their API keys get a higher limit than browsers."),
+  task("t4", "Review and load-test", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"], "", "Checks both changes against the criteria and proves the limiter holds under twice the allowed load."),
 ];
 
 /** The checkout item's plan, approved and under way. */
 export const CHECKOUT_TASKS: Task[] = [
   task("t1", "", "plan", "done", "Look for work already done on this PR, and how the cart is stored.", [], [], "The PR saves the cart; restore and the expired-token path are missing."),
-  task("t2", "Restore the cart after re-login", "build", "running", "Restore the cart after re-login, from localStorage keyed by user.", ["The cart survives an expired session"], ["t1"], "Restore works; writing the test."),
-  task("t3", "Notice when the cart is restored", "build", "planned", "Show a notice when the cart was restored.", ["People see why the cart is back"], ["t2"]),
+  task("t2", "Restore the cart after re-login", "build", "running", "Restore the cart after re-login, from localStorage keyed by user.", ["The cart survives an expired session"], ["t1"], "Restore works; writing the test.", "Saves the cart per user so signing in again after the session expires brings it back."),
+  task("t3", "Notice when the cart is restored", "build", "planned", "Show a notice when the cart was restored.", ["People see why the cart is back"], ["t2"], "", "A short notice so people know why their old cart reappeared."),
 ];
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({

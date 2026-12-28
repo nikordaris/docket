@@ -195,6 +195,8 @@ export interface Task {
   id: string;
   /** A few words saying what the task does, for its card. */
   title?: string;
+  /** A sentence or two on what the task does and why; the instructions are the detail. */
+  description?: string;
   agent: string;
   instructions: string;
   criteria: string[];
@@ -225,6 +227,7 @@ export interface Tasks {
 export interface PlannedTask {
   id: string;
   title: string;
+  description: string;
   agent: string;
   instructions: string;
   criteria: string[];

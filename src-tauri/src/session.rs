@@ -427,7 +427,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_task_that_never_asks_is_told_to_find_another_way() {
-        let t = crate::tasks::Task { id: "t1".into(), title: String::new(), ad_hoc: false, agent: "plan".into(), instructions: "Look.".into(), criteria: vec![], depends_on: vec![], state: crate::tasks::State::Running, summary: String::new(), started_at: 0 };
+        let t = crate::tasks::Task { id: "t1".into(), title: String::new(), description: String::new(), ad_hoc: false, agent: "plan".into(), instructions: "Look.".into(), criteria: vec![], depends_on: vec![], state: crate::tasks::State::Running, summary: String::new(), started_at: 0 };
         assert!(!task_prompt(&t, crate::agent::Mode::Ask).contains("refused"));
         assert!(task_prompt(&t, crate::agent::Mode::DontAsk).contains("a call that would need their approval is refused"));
     }
@@ -813,7 +813,7 @@ pub(crate) mod tests {
 
     /// A plan of one `build` task, `t2`, after research task `t1`, approved.
     fn approved_build(store: &Store, slug: &str) {
-        let plan = vec![crate::tasks::PlannedTask { title: String::new(),
+        let plan = vec![crate::tasks::PlannedTask { title: String::new(), description: String::new(),
             id: "t2".into(),
             agent: "build".into(),
             instructions: "Build the cache.".into(),
@@ -867,7 +867,7 @@ pub(crate) mod tests {
         // Research starts outside the plan; building doesn't, even when worker.md says auto.
         start(&store, &herdr, slug, "plan").unwrap();
         assert!(matches!(start(&store, &herdr, slug, "build"), Err(StartError::NotAllowed(e)) if e.contains("propose_plan")));
-        let plan = vec![crate::tasks::PlannedTask { title: String::new(), id: "t2".into(), agent: "build".into(), instructions: "Build.".into(), criteria: vec![], depends_on: vec![] }];
+        let plan = vec![crate::tasks::PlannedTask { title: String::new(), description: String::new(), id: "t2".into(), agent: "build".into(), instructions: "Build.".into(), criteria: vec![], depends_on: vec![] }];
         crate::tasks::set_plan(&store, slug, plan, crate::flow::Author::Claude, &["plan".into(), "build".into()]).unwrap();
         assert!(matches!(start_planned(&store, &herdr, slug, "t2"), Err(StartError::NotAllowed(e)) if e.contains("isn't approved")));
         assert!(!herdr.agent_alive(&task_agent(slug, "t2")));

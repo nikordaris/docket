@@ -277,7 +277,7 @@ mod tests {
 
         // A plan task is asked about as its agent.
         std::fs::create_dir_all(store.item_dir(slug)).unwrap();
-        let plan = vec![crate::tasks::PlannedTask { title: String::new(), id: "t1".into(), agent: "deploy".into(), instructions: "Ship.".into(), criteria: vec![], depends_on: vec![] }];
+        let plan = vec![crate::tasks::PlannedTask { title: String::new(), description: String::new(), id: "t1".into(), agent: "deploy".into(), instructions: "Ship.".into(), criteria: vec![], depends_on: vec![] }];
         crate::tasks::set_plan(&store, slug, plan, crate::flow::Author::Claude, &["deploy".into()]).unwrap();
         assert_eq!(agent_of(&store, slug, &serde_json::json!({ "task": "t1" })), "deploy");
         assert_eq!(agent_of(&store, slug, &serde_json::json!({ "task": "t9" })), "", "no such task: nothing to allow");

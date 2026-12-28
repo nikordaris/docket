@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awaitingApproval, editable, layout, nextId, planTasks, removeTask, taskTitle } from "./plangraph";
+import { awaitingApproval, editable, layout, nextId, outline, planTasks, removeTask, taskTitle } from "./plangraph";
 import type { Task } from "./api";
 
 const t = (id: string, dependsOn: string[] = [], state: Task["state"] = "planned"): Task => ({
@@ -37,16 +37,31 @@ describe("layout", () => {
   });
 });
 
+describe("outline", () => {
+  type N = { task: { id: string }; alsoWaitsFor: string[]; children: N[] };
+  const shape = (ns: N[]): unknown => ns.map((n) => [n.task.id, n.alsoWaitsFor, shape(n.children)]);
+
+  it("nests each task under the deepest task it waits for, and names the rest", () => {
+    const tree = outline([t("t1"), t("t2", ["t1"]), t("t3", ["t1"]), t("t4", ["t2", "t3"]), t("t5")]);
+    expect(shape(tree)).toEqual([["t1", [], [["t2", [], [["t4", ["t3"], []]]], ["t3", [], []]]], ["t5", [], []]]);
+  });
+
+  it("makes a task waiting only on tasks not shown a root, and survives a cycle", () => {
+    expect(shape(outline([t("t2", ["t1"])]))).toEqual([["t2", [], []]]);
+    expect(outline([t("t1", ["t2"]), t("t2", ["t1"])]).length).toBeGreaterThan(0);
+  });
+});
+
 describe("editing the plan", () => {
   it("edits only planned tasks, and numbers new ones after every task", () => {
-    expect(editable([t("t1", [], "running"), t("t2", ["t1"])])).toEqual([{ id: "t2", title: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: ["t1"] }]);
+    expect(editable([t("t1", [], "running"), t("t2", ["t1"])])).toEqual([{ id: "t2", title: "", description: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: ["t1"] }]);
     expect(nextId(["t1", "t7", "t3"])).toBe("t8");
     expect(nextId([])).toBe("t1");
   });
 
   it("removing a task drops it from what others wait for", () => {
     const plan = editable([t("t1"), t("t2", ["t1"])]);
-    expect(removeTask(plan, "t1")).toEqual([{ id: "t2", title: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: [] }]);
+    expect(removeTask(plan, "t1")).toEqual([{ id: "t2", title: "", description: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: [] }]);
   });
 
   it("leaves out research run outside the plan", () => {

@@ -8,14 +8,14 @@
 //! { "plan": { "version": 2, "approved": 2, "by": "you" },
 //!   "tasks": [ { "id": "t1", "agent": "plan", "instructions": "…", "criteria": [],
 //!                "state": "done", "summary": "…", "startedAt": 1766300000, "adHoc": true },
-//!              { "id": "t2", "title": "Keep carts past expiry", "agent": "build", "instructions": "…", "criteria": ["…"],
+//!              { "id": "t2", "title": "Keep carts past expiry", "description": "…", "agent": "build", "instructions": "…", "criteria": ["…"],
 //!                "dependsOn": ["t1"], "state": "planned" } ] }
 //! ```
 //!
 //! - `id` is `t1`, `t2`, … and isn't reused until Start over clears the tasks ([`clear`]). The task's
 //!   Herdr agent is `session::task_agent(slug, id)`.
 //! - `agent` is one of the docket's agents (`agent.rs`); `instructions` and `criteria` are what the
-//!   worker gives it; `title` is a few words for the task's card; `dependsOn` lists the tasks it waits for; `startedAt` is Unix seconds.
+//!   worker gives it; `title` and `description` (a few words, and a sentence or two on what and why) are for the task's card; `dependsOn` lists the tasks it waits for; `startedAt` is Unix seconds.
 //! - `state` is `planned` (in the worker plan, not started), `running`, `done` (the agent said so)
 //!   or `stopped` (the worker or the user ended it). `summary` is the agent's latest word.
 //!
@@ -72,6 +72,9 @@ pub struct Task {
     /// A few words saying what the task does, for its card.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// A sentence or two on what the task does and why, for its card; the instructions are the detail.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub agent: String,
     pub instructions: String,
     #[serde(default)]
@@ -122,6 +125,8 @@ pub struct PlannedTask {
     pub id: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     pub agent: String,
     pub instructions: String,
     #[serde(default)]
@@ -158,6 +163,7 @@ pub fn add(store: &Store, slug: &str, agent: &str, instructions: &str, criteria:
     let task = Task {
         id: format!("t{n}"),
         title: String::new(),
+        description: String::new(),
         agent: agent.into(),
         instructions: instructions.into(),
         criteria,
@@ -216,6 +222,7 @@ fn set_plan_locked(store: &Store, slug: &str, plan: Vec<PlannedTask>, by: Author
         .map(|p| Task {
             id: p.id,
             title: p.title.trim().to_string(),
+            description: p.description.trim().to_string(),
             agent: p.agent,
             instructions: p.instructions,
             criteria: p.criteria.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect(),
@@ -415,7 +422,7 @@ mod tests {
     }
 
     fn p(id: &str, agent: &str, deps: &[&str]) -> PlannedTask {
-        PlannedTask { title: format!("Task {id}"), id: id.into(), agent: agent.into(), instructions: format!("Do {id}."), criteria: vec![], depends_on: deps.iter().map(|d| d.to_string()).collect() }
+        PlannedTask { title: format!("Task {id}"), description: String::new(), id: id.into(), agent: agent.into(), instructions: format!("Do {id}."), criteria: vec![], depends_on: deps.iter().map(|d| d.to_string()).collect() }
     }
 
     fn setup() -> (tempfile::TempDir, Store, &'static str, Vec<String>) {
