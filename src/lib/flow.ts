@@ -1,11 +1,11 @@
 /** The item tab's views and the item's session, as the item tab needs them. Pure. */
 import { threadOpen, type AgentState, type Flow, type Item } from "./api";
 
-/** What the item tab shows: the brief you submit to the worker, the item doc, the source's copy of the
+/** What the item tab shows: the brief you submit to the worker, the worker plan, the item doc, the source's copy of the
  * item, the doc's history, or the item's sessions (its worker and the sessions under it; the Claude
  * panel shows the one picked). */
-export type View = "brief" | "doc" | "item" | "history" | "session";
-export const VIEWS: View[] = ["brief", "doc", "item", "history", "session"];
+export type View = "brief" | "plan" | "doc" | "item" | "history" | "session";
+export const VIEWS: View[] = ["brief", "plan", "doc", "item", "history", "session"];
 
 /** The brief has changes you haven't submitted to the worker. */
 export function briefChanged(flow: Flow): boolean {

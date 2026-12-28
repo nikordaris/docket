@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { AgentState, Flow, Item, Version } from "./lib/api";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { AgentState, Flow, Item, Task, Version } from "./lib/api";
 import type { View } from "./lib/flow";
 import { ORCHESTRATOR, type PanelTarget } from "./lib/panel";
 
@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   startItem: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   submitBrief: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   saveBrief: vi.fn(async () => {}),
+  submitPlan: vi.fn(async () => {}),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
   docHistory: vi.fn(async (): Promise<Version[]> => []),
@@ -49,6 +50,8 @@ const flow = (o: Partial<Flow> = {}): Flow => ({
   threads: [],
   brief: "# Fix login redirect\n\nUsers land on /home.\n",
   briefSubmitted: null,
+  tasks: { plan: { version: 0, approved: 0 }, tasks: [] },
+  agents: [{ name: "build", start: "approve" }, { name: "plan", start: "auto" }],
   ...o,
 });
 
@@ -133,6 +136,75 @@ describe("ItemTab", () => {
     expect(doc.textContent).toContain("💬1");
     expect(doc.textContent).toContain("?1");
     expect(screen.getByText("New line.")).toBeTruthy();
+  });
+
+  const task = (id: string, agent: string, state: Task["state"], dependsOn: string[] = []): Task => ({
+    id,
+    agent,
+    instructions: `${agent} ${id}: do the work.`,
+    criteria: [`criterion of ${id}`],
+    dependsOn,
+    state,
+    summary: "",
+    startedAt: 0,
+  });
+  const planned = flow({
+    started: true,
+    tasks: {
+      plan: { version: 2, approved: 1, by: "claude" },
+      tasks: [task("t1", "plan", "done"), task("t2", "build", "planned", ["t1"]), task("t3", "build", "planned", ["t1"])],
+    },
+  });
+
+  it("shows the worker plan as a graph: each task's agent, start policy, instructions and criteria", () => {
+    tab(planned, "plan");
+    expect(viewButton(/^Plan/).textContent).toContain("✓?");
+    expect(screen.getByText(/Version 2, by the worker, is waiting for you/)).toBeTruthy();
+    const t2 = screen.getByRole("region", { name: "Task t2" });
+    expect(t2.textContent).toContain("build");
+    expect(t2.textContent).toContain("asks you first");
+    expect(t2.textContent).toContain("build t2: do the work.");
+    expect(t2.textContent).toContain("criterion of t2");
+    expect(t2.textContent).toContain("Waits for t1");
+    expect(t2.closest(".plan-col")).not.toBe(screen.getByRole("region", { name: "Task t1" }).closest(".plan-col"));
+  });
+
+  it("Submit plan approves the plan as shown", async () => {
+    const { onChanged } = tab(planned, "plan");
+    fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
+    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
+      { id: "t2", agent: "build", instructions: "build t2: do the work.", criteria: ["criterion of t2"], dependsOn: ["t1"] },
+      { id: "t3", agent: "build", instructions: "build t3: do the work.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
+    ], 2));
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("edits the plan and submits the edits", async () => {
+    tab(planned, "plan");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const t3 = screen.getByRole("region", { name: "Edit task t3" });
+    fireEvent.change(within(t3).getByLabelText("Instructions"), { target: { value: "Only the API keys." } });
+    fireEvent.click(within(t3).getByLabelText("t2"));
+    fireEvent.change(within(t3).getByLabelText("Agent"), { target: { value: "plan" } });
+    fireEvent.click(within(screen.getByRole("region", { name: "Edit task t2" })).getByRole("button", { name: "Remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add task" }));
+    fireEvent.change(within(screen.getByRole("region", { name: "Edit task t4" })).getByLabelText("Instructions"), { target: { value: "Review." } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
+    await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
+      { id: "t3", agent: "plan", instructions: "Only the API keys.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
+      { id: "t4", agent: "build", instructions: "Review.", criteria: [], dependsOn: [] },
+    ], 2));
+  });
+
+  it("has nothing to submit once the plan as it is is approved, or before there is one", () => {
+    tab(flow({ started: true, tasks: { plan: { version: 1, approved: 1 }, tasks: [task("t1", "build", "running")] } }), "plan");
+    expect(screen.getByText("You approved version 1.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Submit plan" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(viewButton(/^Plan/).textContent).not.toContain("✓?");
+    cleanup();
+    tab(flow({ started: true }), "plan");
+    expect(screen.getByText(/No worker plan yet/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Submit plan" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("lists the item's sessions in the Session view, and shows the one picked in the panel", () => {

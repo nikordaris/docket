@@ -298,6 +298,41 @@ export const ItemBriefChanged: Story = {
   },
 };
 
+/** The worker plan, waiting for you: research done, two builds after it and a review after both, each
+ * with its agent, start policy, instructions and criteria. Submit plan approves it. */
+export const ItemPlan: Story = {
+  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    await c.findByText(/is waiting for you/);
+    await c.findByRole("region", { name: "Task t4" });
+  },
+};
+
+/** Editing the worker plan: each planned task's agent, instructions, criteria and what it waits for. */
+export const ItemPlanEditing: Story = {
+  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
+    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
+    const t3 = await c.findByRole("region", { name: "Edit task t3" });
+    await userEvent.clear(within(t3).getByLabelText("Instructions"));
+    await userEvent.type(within(t3).getByLabelText("Instructions"), "Let API keys raise their limit, per tier.");
+  },
+};
+
+/** An approved plan under way: research done, a build running with its latest report, the next one waiting. */
+export const ItemPlanRunning: Story = {
+  parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText("You approved version 1.");
+  },
+};
+
 /** Planning: the item doc with the plan draft, Claude's new line marked, Edit, and a thread on it. */
 export const ItemDocPlanning: Story = {
   parameters: demo({ storage: { "docket.docket": "api" } }),

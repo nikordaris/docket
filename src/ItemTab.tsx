@@ -1,5 +1,5 @@
-// An item's tab: the brief, the item doc, the source's copy of the item, the doc's history, and the
-// item's Claude sessions. Submitting the brief starts the item's worker (`BriefPane.tsx`); until
+// An item's tab: the brief, the worker plan (`PlanPane.tsx`), the item doc, the source's copy of the
+// item, the doc's history, and the item's Claude sessions. Submitting the brief starts the item's worker (`BriefPane.tsx`); until
 // then the tab opens on the brief, and the header offers Submit brief. There are no stages and nothing locks: the doc is
 // one versioned doc for the item's whole life (see `src-tauri/src/itemdoc.rs`). Chats happen in the
 // Claude panel, which shows the item's worker when the item is selected; the Session view lists the
@@ -12,6 +12,8 @@ import type { Selection } from "./lib/selection";
 import { DocView } from "./Viewer";
 import { DocPane } from "./DocPane";
 import { BriefPane } from "./BriefPane";
+import { PlanPane } from "./PlanPane";
+import { awaitingApproval } from "./lib/plangraph";
 import { History } from "./History";
 import { briefChanged, openQuestions, openThreads, queued, shownView, sourceKind, stateFor, statusText, unread, VIEWS, type View } from "./lib/flow";
 import { sameTarget, type PanelTarget } from "./lib/panel";
@@ -60,7 +62,7 @@ export function ItemTab(props: {
     }
   };
 
-  const label = (v: View) => (v === "brief" ? "Brief" : v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
+  const label = (v: View) => (v === "brief" ? "Brief" : v === "plan" ? "Plan" : v === "doc" ? "Doc" : v === "item" ? sourceKind(item) : v === "history" ? "History" : "Session");
   const worker: PanelTarget = { kind: "worker", slug: item.slug };
 
   return (
@@ -87,6 +89,7 @@ export function ItemTab(props: {
             <button className={`step ${shown === v ? "on" : ""}`} aria-current={shown === v ? "page" : undefined} onClick={() => props.onView(v)}>
               {label(v)}
               {v === "brief" && flow && briefChanged(flow) && <span className="unread" aria-label="Changed since you submitted it" />}
+              {v === "plan" && flow && awaitingApproval(flow.tasks.plan) && <span className="count question" title="The worker plan is waiting for your approval">✓?</span>}
               {v === "doc" && flow && (
                 <>
                   {writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
@@ -110,6 +113,8 @@ export function ItemTab(props: {
       <div className="step-body">
         {shown === "brief" ? (
           flow ? <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={props.onChanged} /> : null
+        ) : shown === "plan" ? (
+          flow ? <PlanPane key={item.slug} slug={item.slug} flow={flow} onChanged={props.onChanged} /> : null
         ) : shown === "session" ? (
           <SessionTree item={item} states={props.states} shown={props.shown} onShow={props.onShow} />
         ) : shown === "item" ? (

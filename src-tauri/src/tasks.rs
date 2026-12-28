@@ -167,6 +167,10 @@ pub fn add(store: &Store, slug: &str, agent: &str, instructions: &str, criteria:
 /// for your approval; the same plan again changes nothing. Returns the tasks as they are now.
 pub fn set_plan(store: &Store, slug: &str, plan: Vec<PlannedTask>, by: Author, agents: &[String]) -> Result<Tasks, String> {
     let _g = lock();
+    set_plan_locked(store, slug, plan, by, agents)
+}
+
+fn set_plan_locked(store: &Store, slug: &str, plan: Vec<PlannedTask>, by: Author, agents: &[String]) -> Result<Tasks, String> {
     let mut t = read(store, slug);
     let started: BTreeSet<&str> = t.tasks.iter().filter(|x| x.state != State::Planned).map(|x| x.id.as_str()).collect();
     let mut ids = BTreeSet::new();
@@ -250,6 +254,10 @@ fn cycle(plan: &[PlannedTask]) -> Option<String> {
 /// Approve plan `version`, the one you looked at. Refused when the plan changed since, or there's none.
 pub fn approve(store: &Store, slug: &str, version: u32) -> Result<Tasks, String> {
     let _g = lock();
+    approve_locked(store, slug, version)
+}
+
+fn approve_locked(store: &Store, slug: &str, version: u32) -> Result<Tasks, String> {
     let mut t = read(store, slug);
     if t.plan.version == 0 {
         return Err("there's no worker plan to approve yet".into());
@@ -262,6 +270,41 @@ pub fn approve(store: &Store, slug: &str, version: u32) -> Result<Tasks, String>
         write(store, slug, &t)?;
     }
     Ok(t)
+}
+
+/// You submit the plan you looked at (`version`), as `plan`, which may have your edits: they're
+/// saved as a new version by you, and the plan as it is then is approved. Returns the tasks and
+/// whether you changed the plan.
+pub fn submit(store: &Store, slug: &str, plan: Vec<PlannedTask>, version: u32, agents: &[String]) -> Result<(Tasks, bool), String> {
+    let _g = lock();
+    let now = read(store, slug).plan.version;
+    if now == 0 && plan.is_empty() {
+        return Err("there's no worker plan to approve yet".into());
+    }
+    if now != version {
+        return Err(format!("the worker changed the plan since you looked (now version {now}); look again before submitting"));
+    }
+    let t = set_plan_locked(store, slug, plan, Author::You, agents)?;
+    let edited = t.plan.version != version;
+    Ok((approve_locked(store, slug, t.plan.version)?, edited))
+}
+
+/// What the worker is told when you approve the plan.
+pub fn approved_prompt(t: &Tasks, edited: bool) -> String {
+    let mut p = format!("The user approved worker plan version {}", t.plan.version);
+    p.push_str(if edited { ", with their edits: follow the plan as it is now, not as you proposed it.\n" } else { ".\n" });
+    p.push_str("Start each planned task with start_agent and its `task` id once the tasks it waits for are done, and keep the item doc up to date.\n");
+    for x in t.tasks.iter().filter(|x| x.state == State::Planned) {
+        p.push_str(&format!("\n- {} ({})", x.id, x.agent));
+        if !x.depends_on.is_empty() {
+            p.push_str(&format!(", waits for {}", x.depends_on.join(", ")));
+        }
+        p.push_str(&format!(": {}", x.instructions.trim()));
+        if !x.criteria.is_empty() {
+            p.push_str(&format!("\n  Criteria: {}", x.criteria.join("; ")));
+        }
+    }
+    p
 }
 
 /// Mark planned task `id` running, at `now`: only while the plan as it is now is approved.
@@ -429,5 +472,30 @@ mod tests {
         approve(&store, slug, 2).unwrap();
         start_planned(&store, slug, "t2", 7).unwrap();
         assert_eq!(State::parse("planned").unwrap(), State::Planned);
+    }
+
+    #[test]
+    fn your_submit_saves_your_edits_and_approves_the_plan_as_it_is() {
+        let (_t, store, slug, agents) = setup();
+        assert!(submit(&store, slug, vec![], 0, &agents).unwrap_err().contains("no worker plan"));
+        set_plan(&store, slug, vec![p("t1", "plan", &[]), p("t2", "build", &["t1"])], Author::Claude, &agents).unwrap();
+        // Unchanged: approved as the worker wrote it.
+        let (t, edited) = submit(&store, slug, vec![p("t1", "plan", &[]), p("t2", "build", &["t1"])], 1, &agents).unwrap();
+        assert!(!edited && t.plan.is_approved());
+        assert_eq!((t.plan.version, t.plan.by), (1, Some(Author::Claude)));
+        let msg = approved_prompt(&t, edited);
+        assert!(msg.starts_with("The user approved worker plan version 1.\n"), "{msg}");
+        assert!(msg.contains("- t2 (build), waits for t1: Do t2."), "{msg}");
+        // The worker proposes again; you edit that and submit: your version is the one approved.
+        set_plan(&store, slug, vec![p("t1", "plan", &[]), p("t2", "build", &[])], Author::Claude, &agents).unwrap();
+        assert!(submit(&store, slug, vec![p("t1", "plan", &[])], 1, &agents).unwrap_err().contains("changed the plan since you looked"));
+        let mine = vec![p("t1", "plan", &[]), PlannedTask { criteria: vec!["Fast".into(), " ".into()], ..p("t2", "build", &["t1"]) }];
+        let (t, edited) = submit(&store, slug, mine, 2, &agents).unwrap();
+        assert!(edited && t.plan.is_approved());
+        assert_eq!((t.plan.version, t.plan.by), (3, Some(Author::You)));
+        assert_eq!(t.tasks[1].criteria, ["Fast"], "blank criteria dropped");
+        assert!(approved_prompt(&t, edited).contains("with their edits"));
+        assert!(submit(&store, slug, vec![p("t1", "nope", &[])], 3, &agents).unwrap_err().contains("no agent"));
+        assert!(read(&store, slug).plan.is_approved(), "a refused submit changes nothing");
     }
 }
