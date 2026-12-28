@@ -9,7 +9,7 @@ export interface Draft {
 
 /**
  * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue until Submit (one way to send);
- * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same.
+ * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same, and tells the worker.
  */
 export function Threads(props: {
   slug: string;

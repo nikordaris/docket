@@ -30,7 +30,9 @@
 //! You comment on passages of the item doc or the plan (`plan.md`); each thread names its doc.
 //! Comments queue until Submit, which writes one batch
 //! to `outbox/`; see `delivery.rs` for how batches reach the session. Claude replies with
-//! `reply_comment` and asks with `add_comment`; only you resolve a thread.
+//! `reply_comment` and asks with `add_comment`; only you resolve a thread. Resolving a thread whose
+//! last word is Claude's (Accept, or Accept pick on a question) is your answer, so it queues a prompt
+//! telling the session; resolving after your own message tells it nothing.
 //!
 //! # Older layouts
 //!
@@ -558,10 +560,26 @@ pub fn resolve(store: &Store, slug: &str, thread: &str) -> Result<Thread, String
     if t.readonly {
         return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
+    let accepted = !t.resolved && t.messages.last().is_some_and(|m| m.author == Author::Claude);
     t.resolved = true;
     let t = t.clone();
     write_comments(store, slug, &all)?;
+    if accepted {
+        enqueue_prompt(store, slug, accepted_prompt(&t))?;
+    }
     Ok(t)
+}
+
+/// What the session is told when you accept its pick or its answer on a thread.
+fn accepted_prompt(t: &Thread) -> String {
+    let what = match (&t.kind, &t.pick) {
+        (Kind::Question, Some(p)) => format!("accepted your pick on your question (thread {}) on {}: {p}", t.id, doc_label(&t.doc)),
+        _ => format!("accepted your answer on thread {} on {} and resolved it", t.id, doc_label(&t.doc)),
+    };
+    format!(
+        "The user {what}\nGo with it: make the change in the doc it's on if you haven't yet, tell any agent whose work it \
+         affects, and carry on with the work that waited on it."
+    )
 }
 
 /// Delete one of your messages that hasn't been submitted; a thread left empty goes too.
@@ -876,8 +894,24 @@ mod tests {
         reply(&store, SLUG, &q.id, "ok, 301", Author::Claude).unwrap();
         let t = resolve(&store, SLUG, &q.id).unwrap();
         assert!(t.resolved);
+        let told = render_batch(&claim(&store, SLUG).unwrap(), Path::new("/d"));
+        assert!(told.contains("accepted your pick") && told.contains("302, it's temporary") && told.contains("Go with it"), "{told}");
+        resolve(&store, SLUG, &q.id).unwrap();
+        assert!(!has_outbox(&store, SLUG), "resolving again says nothing new");
         assert!(reply(&store, SLUG, &q.id, "more", Author::Claude).unwrap_err().contains("resolved"));
         assert!(!reply(&store, SLUG, &q.id, "reopen", Author::You).unwrap().resolved);
+    }
+
+    #[test]
+    fn resolving_after_your_own_word_tells_the_session_nothing() {
+        let (_t, store) = setup();
+        let t = add_comment(&store, SLUG, comment("Typo here"), Author::You).unwrap();
+        resolve(&store, SLUG, &t.id).unwrap();
+        assert!(!has_outbox(&store, SLUG));
+        let t = add_comment(&store, SLUG, comment("Why 3?"), Author::You).unwrap();
+        reply(&store, SLUG, &t.id, "It's the retry limit; I'll note that.", Author::Claude).unwrap();
+        resolve(&store, SLUG, &t.id).unwrap();
+        assert!(render_batch(&claim(&store, SLUG).unwrap(), Path::new("/d")).contains("accepted your answer"));
     }
 
     #[test]
