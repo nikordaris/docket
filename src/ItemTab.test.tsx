@@ -165,7 +165,7 @@ describe("ItemTab", () => {
     },
   });
 
-  it("shows the worker plan as a graph: each task's agent, start policy, instructions and criteria", () => {
+  it("shows the worker plan as a tree of cards: title, agent and start policy, details on a click", () => {
     tab(planned, "plan");
     expect(viewButton(/Plan/).textContent).toContain("Waiting for you");
     expect(viewButton(/Plan/).closest("li")?.className).toContain("current");
@@ -174,9 +174,18 @@ describe("ItemTab", () => {
     expect(t2.textContent).toContain("build");
     expect(t2.textContent).toContain("asks you first");
     expect(t2.textContent).toContain("build t2: do the work.");
+    expect(t2.textContent).not.toContain("criterion of t2");
+    fireEvent.click(within(t2).getByRole("button", { expanded: false }));
     expect(t2.textContent).toContain("criterion of t2");
     expect(t2.textContent).toContain("Waits for t1");
-    expect(t2.closest(".plan-col")).not.toBe(screen.getByRole("region", { name: "Task t1" }).closest(".plan-col"));
+    expect(t2.closest(".plan-row")).not.toBe(screen.getByRole("region", { name: "Task t1" }).closest(".plan-row"));
+  });
+
+  it("leaves research the worker ran outside the plan out of the tree", () => {
+    tab({ ...planned, tasks: { ...planned.tasks, tasks: planned.tasks.tasks.map((x) => (x.id === "t1" ? { ...x, adHoc: true } : x)) } }, "plan");
+    expect(screen.queryByRole("region", { name: "Task t1" })).toBeNull();
+    fireEvent.click(within(screen.getByRole("region", { name: "Task t2" })).getByRole("button", { expanded: false }));
+    expect(screen.getByRole("region", { name: "Task t2" }).textContent).not.toContain("Waits for");
   });
 
   it("shows the plan doc with its own threads, the worker tasks under it", () => {
@@ -212,8 +221,8 @@ describe("ItemTab", () => {
     const { onChanged } = tab(planned, "plan");
     fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
-      { id: "t2", agent: "build", instructions: "build t2: do the work.", criteria: ["criterion of t2"], dependsOn: ["t1"] },
-      { id: "t3", agent: "build", instructions: "build t3: do the work.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
+      { id: "t2", title: "", agent: "build", instructions: "build t2: do the work.", criteria: ["criterion of t2"], dependsOn: ["t1"] },
+      { id: "t3", title: "", agent: "build", instructions: "build t3: do the work.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
     ], 2));
     expect(onChanged).toHaveBeenCalled();
   });
@@ -230,8 +239,8 @@ describe("ItemTab", () => {
     fireEvent.change(within(screen.getByRole("region", { name: "Edit task t4" })).getByLabelText("Instructions"), { target: { value: "Review." } });
     fireEvent.click(screen.getByRole("button", { name: "Submit plan" }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", [
-      { id: "t3", agent: "plan", instructions: "Only the API keys.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
-      { id: "t4", agent: "build", instructions: "Review.", criteria: [], dependsOn: [] },
+      { id: "t3", title: "", agent: "plan", instructions: "Only the API keys.", criteria: ["criterion of t3"], dependsOn: ["t1"] },
+      { id: "t4", title: "", agent: "build", instructions: "Review.", criteria: [], dependsOn: [] },
     ], 2));
   });
 

@@ -193,6 +193,8 @@ export type TaskState = "planned" | "running" | "done" | "stopped";
 /** A worker task: one agent session's piece of the item's work, or a task in the plan waiting to start. */
 export interface Task {
   id: string;
+  /** A few words saying what the task does, for its card. */
+  title?: string;
   agent: string;
   instructions: string;
   criteria: string[];
@@ -203,6 +205,8 @@ export interface Task {
   summary: string;
   /** Unix seconds; 0 while planned. */
   startedAt: number;
+  /** Started outside the plan, for research: not part of the plan you approve. */
+  adHoc?: boolean;
 }
 
 /** The worker plan's current version, the one you approved (0: none), and who wrote it. */
@@ -220,6 +224,7 @@ export interface Tasks {
 /** A task as you edit it in the plan. */
 export interface PlannedTask {
   id: string;
+  title: string;
   agent: string;
   instructions: string;
   criteria: string[];

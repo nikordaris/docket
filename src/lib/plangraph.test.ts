@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awaitingApproval, editable, layout, nextId, removeTask } from "./plangraph";
+import { awaitingApproval, editable, layout, nextId, planTasks, removeTask, taskTitle } from "./plangraph";
 import type { Task } from "./api";
 
 const t = (id: string, dependsOn: string[] = [], state: Task["state"] = "planned"): Task => ({
@@ -39,14 +39,24 @@ describe("layout", () => {
 
 describe("editing the plan", () => {
   it("edits only planned tasks, and numbers new ones after every task", () => {
-    expect(editable([t("t1", [], "running"), t("t2", ["t1"])])).toEqual([{ id: "t2", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: ["t1"] }]);
+    expect(editable([t("t1", [], "running"), t("t2", ["t1"])])).toEqual([{ id: "t2", title: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: ["t1"] }]);
     expect(nextId(["t1", "t7", "t3"])).toBe("t8");
     expect(nextId([])).toBe("t1");
   });
 
   it("removing a task drops it from what others wait for", () => {
     const plan = editable([t("t1"), t("t2", ["t1"])]);
-    expect(removeTask(plan, "t1")).toEqual([{ id: "t2", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: [] }]);
+    expect(removeTask(plan, "t1")).toEqual([{ id: "t2", title: "", agent: "build", instructions: "Do t2.", criteria: [], dependsOn: [] }]);
+  });
+
+  it("leaves out research run outside the plan", () => {
+    expect(planTasks([{ ...t("t1", [], "done"), adHoc: true }, t("t2", ["t1"])]).map((x) => x.id)).toEqual(["t2"]);
+  });
+
+  it("titles a task with its own title, or the first sentence of its instructions", () => {
+    expect(taskTitle({ title: " Limit /search ", instructions: "Add it." })).toBe("Limit /search");
+    expect(taskTitle({ instructions: "Add a limiter. Then test it.\nMore." })).toBe("Add a limiter.");
+    expect(taskTitle({ instructions: "x".repeat(100) })).toHaveLength(78);
   });
 
   it("waits for you only while the plan as it is isn't approved", () => {

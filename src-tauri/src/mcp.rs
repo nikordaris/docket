@@ -256,7 +256,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
             ),
             tool(
                 "propose_plan",
-                "Propose the worker plan: the worker tasks that do the item's work, each with the agent that runs it, \
+                "Propose the worker plan: the worker tasks that do the item's work, each with a short title, the agent that runs it, \
                  complete instructions (the agent sees only these and the item), the item's criteria it answers for, and \
                  the tasks it waits for. It replaces the tasks planned so far (started ones stay) and waits for the user, \
                  who sees it in Docket as a graph under the plan doc (write_doc with doc \"plan\"), may edit it, and \
@@ -269,12 +269,13 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                                 "type": "object",
                                 "properties": {
                                     "id": { "type": "string", "description": "t1, t2, …: new ids, not those of tasks already started." },
+                                    "title": { "type": "string", "description": "A few words saying what the task does, shown on its card." },
                                     "agent": { "type": "string", "description": "The agent's name, from list_agents." },
                                     "instructions": { "type": "string" },
                                     "criteria": { "type": "array", "items": { "type": "string" } },
                                     "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Ids of the tasks this one waits for." },
                                 },
-                                "required": ["id", "agent", "instructions"],
+                                "required": ["id", "title", "agent", "instructions"],
                             },
                         },
                     }),

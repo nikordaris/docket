@@ -341,13 +341,15 @@ export const ItemPlanEditing: Story = {
   },
 };
 
-/** An approved plan under way: research done, a build running with its latest report, the next one waiting. */
+/** An approved plan under way: a build running, opened to its instructions, criteria and latest report, the next one waiting. */
 export const ItemPlanRunning: Story = {
   parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await c.findByText("You approved version 1.");
+    const t2 = await c.findByRole("region", { name: "Task t2" });
+    await userEvent.click(within(t2).getByRole("button", { expanded: false }));
     (await c.findByRole("region", { name: "Worker tasks" })).scrollIntoView({ block: "start" });
   },
 };

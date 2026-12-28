@@ -1,5 +1,6 @@
-/** The worker plan as a graph: worker tasks in columns by how deep they sit in the dependencies,
+/** The worker plan as a graph: worker tasks in rows by how deep they sit in the dependencies,
  * with an edge from each task to every task that waits for it. Pure; `PlanPane.tsx` draws it.
+ * Research the worker ran outside the plan (`adHoc`) isn't part of it: see `planTasks`.
  *
  * A task's depth is the longest chain of tasks it waits for (0: it waits for none), so every edge
  * points to a later column. Dependencies on tasks that aren't there are ignored, and a cycle (which
@@ -9,7 +10,7 @@ import type { PlannedTask, Task } from "./api";
 type Node = Pick<Task, "id"> & { dependsOn?: string[] };
 
 export interface Layout<T extends Node> {
-  /** Tasks by column, each column in the tasks' own order. */
+  /** Tasks by depth (a row each, top down), each in the tasks' own order. */
   columns: T[][];
   /** `[from, to]`: `to` waits for `from`. */
   edges: [string, string][];
@@ -44,11 +45,24 @@ export function awaitingApproval(plan: { version: number; approved: number }): b
   return plan.version > 0 && plan.approved !== plan.version;
 }
 
+/** The plan's tasks, planned or started: not the research the worker ran outside it. */
+export function planTasks(tasks: Task[]): Task[] {
+  return tasks.filter((t) => !t.adHoc);
+}
+
+/** A task's card title: its own, or the start of its instructions for tasks proposed without one. */
+export function taskTitle(t: Pick<Task, "title" | "instructions">): string {
+  if (t.title?.trim()) return t.title.trim();
+  const first = t.instructions.trim().split("\n")[0] ?? "";
+  const sentence = first.match(/^(.+?[.!?])(\s|$)/)?.[1] ?? first;
+  return sentence.length > 80 ? `${sentence.slice(0, 77).trimEnd()}…` : sentence;
+}
+
 /** The planned tasks, as you edit them. */
 export function editable(tasks: Task[]): PlannedTask[] {
   return tasks
     .filter((t) => t.state === "planned")
-    .map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: [...t.criteria], dependsOn: [...(t.dependsOn ?? [])] }));
+    .map((t) => ({ id: t.id, title: t.title ?? "", agent: t.agent, instructions: t.instructions, criteria: [...t.criteria], dependsOn: [...(t.dependsOn ?? [])] }));
 }
 
 /** The next free task id (`t<n>`), after every task and planned task so far. */

@@ -1,15 +1,18 @@
 // The plan: the worker's Markdown plan for the item's work (`plan.md`), which you edit and comment on
 // to refine it with the worker (`DocPane.tsx`, its threads go to the worker like the item doc's), and
-// under it the worker tasks that carry it out as a graph, in columns by what each one waits for
-// (`lib/plangraph.ts`), with every task's agent and its start policy, instructions, criteria and state.
+// under it the worker tasks that carry it out as a tree, top down by what each one waits for
+// (`lib/plangraph.ts`). Each task is a card with its title, agent, start policy and state; clicking
+// it shows its instructions, criteria, what it waits for and the agent's latest word. Research the
+// worker ran outside the plan isn't shown: the tree is what the plan does once you submit it.
 // The worker writes the plan and proposes the tasks (`propose_plan`); you can edit both, and approve
 // with Submit plan. Agents that change the workspace start only as tasks of the plan you approved
 // (see `src-tauri/src/tasks.rs`); a new proposal waits for you again. The full map is always shown.
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { api, PLAN_DOC, type AgentStart, type Flow, type PlannedTask, type Task } from "./lib/api";
-import { awaitingApproval, editable, layout, nextId, removeTask } from "./lib/plangraph";
+import { awaitingApproval, editable, layout, nextId, planTasks, removeTask, taskTitle } from "./lib/plangraph";
 import { DocPane } from "./DocPane";
+import { renderMarkdown } from "./lib/markdown";
 import { docThreads, queued } from "./lib/flow";
 
 const START_TEXT: Record<AgentStart["start"], string> = { auto: "starts on its own", approve: "asks you first", "not-allowed": "not allowed" };
@@ -21,6 +24,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const waiting = awaitingApproval(plan);
+  const shown = planTasks(tasks);
 
   const submit = async () => {
     setBusy(true);
@@ -78,7 +82,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
             <header>
               <h3>Worker tasks</h3>
               {draft === null ? (
-                tasks.length > 0 && (
+                shown.length > 0 && (
                   <button onClick={() => setDraft(editable(tasks))} title="Change the planned tasks: their agents, instructions, criteria and order">
                     Edit tasks
                   </button>
@@ -91,10 +95,10 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
             </header>
             {draft ? (
               <PlanEditor draft={draft} started={tasks.filter((t) => t.state !== "planned")} agents={flow.agents} onChange={setDraft} />
-            ) : tasks.length === 0 ? (
+            ) : shown.length === 0 ? (
               <p className="muted">The worker proposes the tasks that carry out the plan: each one, the agent that runs it, and what it waits for.</p>
             ) : (
-              <PlanGraph tasks={tasks} agents={flow.agents} />
+              <PlanGraph tasks={shown} agents={flow.agents} />
             )}
           </section>
         }
@@ -103,13 +107,20 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
   );
 }
 
-/** The tasks in columns, with an arrow from each task to those that wait for it. */
+/** The tasks top down, a row per depth, with an arrow from each task to those that wait for it. */
 export function PlanGraph(props: { tasks: Task[]; agents: AgentStart[] }) {
   const g = layout(props.tasks);
   const box = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
   const [paths, setPaths] = useState<string[]>([]);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const key = JSON.stringify(props.tasks);
+  const key = JSON.stringify(props.tasks) + [...open].join();
+  const toggle = (id: string) =>
+    setOpen((o) => {
+      const n = new Set(o);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -122,12 +133,12 @@ export function PlanGraph(props: { tasks: Task[]; agents: AgentStart[] }) {
         const a = rect(from);
         const b = rect(to);
         if (!a || !b) continue;
-        const x1 = a.right - at.left + el.scrollLeft;
-        const y1 = a.top + Math.min(a.height / 2, 28) - at.top + el.scrollTop;
-        const x2 = b.left - at.left + el.scrollLeft;
-        const y2 = b.top + Math.min(b.height / 2, 28) - at.top + el.scrollTop;
-        const mid = (x1 + x2) / 2;
-        next.push(`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2 - 6},${y2}`);
+        const x1 = a.left + a.width / 2 - at.left + el.scrollLeft;
+        const y1 = a.bottom - at.top + el.scrollTop;
+        const x2 = b.left + b.width / 2 - at.left + el.scrollLeft;
+        const y2 = b.top - at.top + el.scrollTop;
+        const mid = (y1 + y2) / 2;
+        next.push(`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 6}`);
       }
       setPaths(next);
       setSize({ w: el.scrollWidth, h: el.scrollHeight });
@@ -136,10 +147,12 @@ export function PlanGraph(props: { tasks: Task[]; agents: AgentStart[] }) {
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    el.querySelectorAll("[data-task]").forEach((c) => ro.observe(c));
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  const shown = new Set(props.tasks.map((t) => t.id));
   return (
     <div className="plan-graph" ref={box}>
       <svg className="plan-edges" width={size.w} height={size.h} aria-hidden>
@@ -152,10 +165,17 @@ export function PlanGraph(props: { tasks: Task[]; agents: AgentStart[] }) {
           <path key={i} d={d} markerEnd="url(#plan-arrow)" />
         ))}
       </svg>
-      {g.columns.map((col, i) => (
-        <div className="plan-col" key={i}>
-          {col.map((t) => (
-            <TaskCard key={t.id} task={t} start={props.agents.find((a) => a.name === t.agent)?.start} />
+      {g.columns.map((row, i) => (
+        <div className="plan-row" key={i}>
+          {row.map((t) => (
+            <TaskCard
+              key={t.id}
+              task={t}
+              waitsFor={(t.dependsOn ?? []).filter((d) => shown.has(d))}
+              start={props.agents.find((a) => a.name === t.agent)?.start}
+              open={open.has(t.id)}
+              onToggle={() => toggle(t.id)}
+            />
           ))}
         </div>
       ))}
@@ -163,25 +183,37 @@ export function PlanGraph(props: { tasks: Task[]; agents: AgentStart[] }) {
   );
 }
 
-function TaskCard({ task, start }: { task: Task; start: AgentStart["start"] | undefined }) {
+function TaskCard(props: { task: Task; waitsFor: string[]; start: AgentStart["start"] | undefined; open: boolean; onToggle: () => void }) {
+  const { task, start, open } = props;
   return (
-    <section className={`plan-task ${task.state}`} data-task={task.id} aria-label={`Task ${task.id}`}>
-      <header>
-        <span className="plan-id">{task.id}</span>
-        <span className="plan-agent">{task.agent}</span>
-        {start && <span className={`plan-start ${start}`}>{START_TEXT[start]}</span>}
-        <span className={`plan-state ${task.state}`}>{task.state}</span>
-      </header>
-      <p className="plan-instructions">{task.instructions}</p>
-      {task.criteria.length > 0 && (
-        <ul className="plan-criteria" aria-label="Criteria">
-          {task.criteria.map((c, i) => (
-            <li key={i}>{c}</li>
-          ))}
-        </ul>
+    <section className={`plan-task ${task.state}${open ? " open" : ""}`} data-task={task.id} aria-label={`Task ${task.id}`}>
+      <button className="plan-task-head" onClick={props.onToggle} aria-expanded={open} title={open ? "Hide the details" : "Show the instructions and criteria"}>
+        <span className="plan-title">{taskTitle(task)}</span>
+        <span className="plan-meta">
+          <span className="plan-agent">{task.agent}</span>
+          {start && <span className={`plan-start ${start}`}>{START_TEXT[start]}</span>}
+          <span className={`plan-state ${task.state}`}>{task.state}</span>
+        </span>
+        {!open && task.summary && <span className="plan-summary-line">{task.summary}</span>}
+      </button>
+      {open && (
+        <div className="plan-details">
+          <div className="plan-instructions md" dangerouslySetInnerHTML={{ __html: renderMarkdown(task.instructions) }} />
+          {task.criteria.length > 0 && (
+            <>
+              <h4>Criteria</h4>
+              <ul className="plan-criteria" aria-label="Criteria">
+                {task.criteria.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {props.waitsFor.length > 0 && <div className="plan-deps muted">Waits for {props.waitsFor.join(", ")}</div>}
+          {task.summary && <div className="plan-summary">{task.summary}</div>}
+          <div className="plan-id muted">{task.id}</div>
+        </div>
       )}
-      {task.dependsOn?.length ? <div className="plan-deps muted">Waits for {task.dependsOn.join(", ")}</div> : null}
-      {task.summary && <div className="plan-summary">{task.summary}</div>}
     </section>
   );
 }
@@ -192,7 +224,7 @@ function PlanEditor(props: { draft: PlannedTask[]; started: Task[]; agents: Agen
   const set = (id: string, patch: Partial<PlannedTask>) => onChange(draft.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   const add = () => {
     const id = nextId([...props.started, ...draft].map((t) => t.id));
-    onChange([...draft, { id, agent: props.agents.find((a) => a.start !== "not-allowed")?.name ?? "", instructions: "", criteria: [], dependsOn: [] }]);
+    onChange([...draft, { id, title: "", agent: props.agents.find((a) => a.start !== "not-allowed")?.name ?? "", instructions: "", criteria: [], dependsOn: [] }]);
   };
   const others = (id: string) => [...props.started.map((t) => t.id), ...draft.map((t) => t.id)].filter((x) => x !== id);
   return (
@@ -212,6 +244,10 @@ function PlanEditor(props: { draft: PlannedTask[]; started: Task[]; agents: Agen
               Remove
             </button>
           </header>
+          <label>
+            Title
+            <input value={t.title} placeholder={taskTitle({ instructions: t.instructions })} onChange={(e) => set(t.id, { title: e.target.value })} />
+          </label>
           <label>
             Instructions
             <textarea rows={4} value={t.instructions} onChange={(e) => set(t.id, { instructions: e.target.value })} />

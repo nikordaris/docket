@@ -7,15 +7,15 @@
 //! ```json
 //! { "plan": { "version": 2, "approved": 2, "by": "you" },
 //!   "tasks": [ { "id": "t1", "agent": "plan", "instructions": "…", "criteria": [],
-//!                "state": "done", "summary": "…", "startedAt": 1766300000 },
-//!              { "id": "t2", "agent": "build", "instructions": "…", "criteria": ["…"],
+//!                "state": "done", "summary": "…", "startedAt": 1766300000, "adHoc": true },
+//!              { "id": "t2", "title": "Keep carts past expiry", "agent": "build", "instructions": "…", "criteria": ["…"],
 //!                "dependsOn": ["t1"], "state": "planned" } ] }
 //! ```
 //!
 //! - `id` is `t1`, `t2`, … and isn't reused until Start over clears the tasks ([`clear`]). The task's
 //!   Herdr agent is `session::task_agent(slug, id)`.
 //! - `agent` is one of the docket's agents (`agent.rs`); `instructions` and `criteria` are what the
-//!   worker gives it; `dependsOn` lists the tasks it waits for; `startedAt` is Unix seconds.
+//!   worker gives it; `title` is a few words for the task's card; `dependsOn` lists the tasks it waits for; `startedAt` is Unix seconds.
 //! - `state` is `planned` (in the worker plan, not started), `running`, `done` (the agent said so)
 //!   or `stopped` (the worker or the user ended it). `summary` is the agent's latest word.
 //!
@@ -27,7 +27,7 @@
 //! submit approves one version ([`approve`]): `plan.approved`. A planned task starts only while the
 //! plan as it is now is approved ([`start_planned`]), so a new proposal waits for the user again;
 //! tasks already running carry on. Agents that change no workspace can also start outside the plan,
-//! for research (`session::start_task`). Dependencies are shown and told to the worker, not
+//! for research (`session::start_task`); those are `adHoc`, and the app leaves them out of the plan. Dependencies are shown and told to the worker, not
 //! enforced at start.
 //!
 //! Only Docket writes the file: the worker through `propose_plan`, `start_agent` and `stop_agent`,
@@ -69,6 +69,9 @@ impl State {
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
+    /// A few words saying what the task does, for its card.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub agent: String,
     pub instructions: String,
     #[serde(default)]
@@ -81,6 +84,9 @@ pub struct Task {
     pub summary: String,
     #[serde(default)]
     pub started_at: u64,
+    /// Started outside the plan, for research: not part of the plan the user approves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ad_hoc: bool,
 }
 
 /// Which version of the worker plan is current, which one you approved (0: none), and who wrote it.
@@ -114,6 +120,8 @@ pub struct Tasks {
 #[serde(rename_all = "camelCase")]
 pub struct PlannedTask {
     pub id: String,
+    #[serde(default)]
+    pub title: String,
     pub agent: String,
     pub instructions: String,
     #[serde(default)]
@@ -149,6 +157,7 @@ pub fn add(store: &Store, slug: &str, agent: &str, instructions: &str, criteria:
     let n = t.tasks.iter().filter_map(|t| t.id[1..].parse::<u32>().ok()).max().unwrap_or(0) + 1;
     let task = Task {
         id: format!("t{n}"),
+        title: String::new(),
         agent: agent.into(),
         instructions: instructions.into(),
         criteria,
@@ -156,6 +165,7 @@ pub fn add(store: &Store, slug: &str, agent: &str, instructions: &str, criteria:
         state: State::Running,
         summary: String::new(),
         started_at: now,
+        ad_hoc: true,
     };
     t.tasks.push(task.clone());
     write(store, slug, &t)?;
@@ -205,6 +215,7 @@ fn set_plan_locked(store: &Store, slug: &str, plan: Vec<PlannedTask>, by: Author
         .into_iter()
         .map(|p| Task {
             id: p.id,
+            title: p.title.trim().to_string(),
             agent: p.agent,
             instructions: p.instructions,
             criteria: p.criteria.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect(),
@@ -212,6 +223,7 @@ fn set_plan_locked(store: &Store, slug: &str, plan: Vec<PlannedTask>, by: Author
             state: State::Planned,
             summary: String::new(),
             started_at: 0,
+            ad_hoc: false,
         })
         .collect();
     let old: Vec<&Task> = t.tasks.iter().filter(|x| x.state == State::Planned).collect();
@@ -387,7 +399,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(store.item_dir(slug).join(FILE)).unwrap()).unwrap();
         assert_eq!(v["tasks"][0], serde_json::json!({
             "id": "t1", "agent": "plan", "instructions": "Plan it.", "criteria": ["works"],
-            "state": "done", "summary": "Planned.", "startedAt": 7,
+            "state": "done", "summary": "Planned.", "startedAt": 7, "adHoc": true,
         }));
         assert_eq!(v["plan"], serde_json::json!({ "version": 0, "approved": 0 }));
         assert!(update(&store, slug, "t9", |_| {}).unwrap_err().contains("no task"));
@@ -403,7 +415,7 @@ mod tests {
     }
 
     fn p(id: &str, agent: &str, deps: &[&str]) -> PlannedTask {
-        PlannedTask { id: id.into(), agent: agent.into(), instructions: format!("Do {id}."), criteria: vec![], depends_on: deps.iter().map(|d| d.to_string()).collect() }
+        PlannedTask { title: format!("Task {id}"), id: id.into(), agent: agent.into(), instructions: format!("Do {id}."), criteria: vec![], depends_on: deps.iter().map(|d| d.to_string()).collect() }
     }
 
     fn setup() -> (tempfile::TempDir, Store, &'static str, Vec<String>) {
@@ -423,6 +435,7 @@ mod tests {
         assert_eq!((t.plan.version, t.plan.approved, t.plan.by), (1, 0, Some(Author::Claude)));
         assert_eq!(t.tasks.iter().map(|x| (x.id.as_str(), x.state)).collect::<Vec<_>>(), [("t1", State::Running), ("t2", State::Planned), ("t3", State::Planned)]);
         assert_eq!(t.tasks[1].depends_on, ["t1"], "a planned task can wait for a started one");
+        assert!(research.ad_hoc && !t.tasks[1].ad_hoc, "research outside the plan is ad hoc; the plan's tasks aren't");
         // The same plan again is no new version; a different one is, and drops what it left out.
         assert_eq!(set_plan(&store, slug, vec![p("t2", "build", &["t1"]), p("t3", "build", &["t2"])], Author::Claude, &agents).unwrap().plan.version, 1);
         let t = set_plan(&store, slug, vec![p("t2", "build", &[])], Author::You, &agents).unwrap();
