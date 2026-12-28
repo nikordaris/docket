@@ -78,13 +78,15 @@ pub const DEFAULTS: &[(&str, &str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/plan/AGENTS.md"), include_str!("../defaults/agents/plan/settings.json")),
     (BUILD, include_str!("../defaults/agents/build/AGENTS.md"), include_str!("../defaults/agents/build/settings.json")),
 ];
-/// Earlier versions of the defaults, word for word, as the flat `agents/<name>.md` they were. A
-/// docket's agent file that still equals one was never edited, so it becomes the current default.
+/// Earlier versions of the defaults, word for word: the flat `agents/<name>.md` they were, then
+/// `agents/<name>/AGENTS.md`. A docket's agent file that still equals one was never edited, so it
+/// becomes the current default.
 const PREVIOUS: &[(&str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/previous/plan-1.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-1.md")),
     (PLAN, include_str!("../defaults/agents/previous/plan-2.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-2.md")),
+    (PLAN, include_str!("../defaults/agents/previous/plan-3.md")),
 ];
 /// Earlier versions of the defaults' `settings.json`, word for word. A docket's that still equals
 /// one was never edited, so it becomes the current default.
@@ -508,7 +510,12 @@ pub fn ensure_defaults(store: &Store, docket: &str) -> io::Result<()> {
                 write_all(&[(s.clone(), settings)])?;
             }
         }
-        // Settings the user never edited follow the default when it changes.
+        // An agent and settings the user never edited follow the default when it changes.
+        if let Ok(was) = std::fs::read_to_string(&p) {
+            if PREVIOUS.iter().any(|(n, t)| n == name && *t == was) {
+                write_all(&[(p.clone(), text)])?;
+            }
+        }
         if let Ok(was) = std::fs::read_to_string(&s) {
             if PREVIOUS_SETTINGS.iter().any(|(n, t)| n == name && *t == was) {
                 write_all(&[(s.clone(), settings)])?;
@@ -636,6 +643,23 @@ mod tests {
         std::fs::write(&s, &mine).unwrap();
         ensure_defaults(&store, "web").unwrap();
         assert_eq!(std::fs::read_to_string(&s).unwrap(), mine);
+    }
+
+    #[test]
+    fn an_unedited_agent_follows_the_default_and_an_edited_one_stays() {
+        let (_t, store) = store();
+        ensure_defaults(&store, "web").unwrap();
+        let p = path(&store, "web", PLAN);
+        let was = PREVIOUS.iter().rev().find(|(n, _)| *n == PLAN).unwrap().1;
+        std::fs::write(&p, was).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), DEFAULTS[0].1);
+        let prompt = load(&store, Some("web"), PLAN).unwrap().instructions();
+        assert!(prompt.contains("Grep") && prompt.contains("Don't `cd`") && prompt.contains("Change no code."), "{prompt}");
+        let mine = was.replace("Change no code.", "Change no code. Be brief.");
+        std::fs::write(&p, &mine).unwrap();
+        ensure_defaults(&store, "web").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), mine);
     }
 
     /// Write a flat `agents/<name>.md`, as dockets had before agents were folders.

@@ -413,7 +413,7 @@ export const DocketAgents: Story = {
     // CodeMirror renders only the lines in view and splits each line into highlight spans, so match
     // whole lines near the top: the prompt body is out of view.
     const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
-    await line(/^description: Researches the item and writes the plan/);
+    await line(/^description: Researches the item for its worker/);
     await line(/^disallowedTools: Edit, Write, NotebookEdit$/);
     await c.findByText("settings.json");
   },
