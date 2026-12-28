@@ -52,7 +52,7 @@ pub fn owners(store: &Store) -> HashMap<String, Owner> {
     let mut out = HashMap::new();
     for i in store.list_items().unwrap_or_default() {
         out.insert(session::agent_name(&i.slug), Owner::Item(i.slug.clone()));
-        for (agent, task) in session::task_agents(&i.slug) {
+        for (agent, task) in session::task_agents(store, &i.slug) {
             out.insert(agent, Owner::Task { slug: i.slug.clone(), task });
         }
     }
