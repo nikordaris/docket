@@ -155,7 +155,7 @@ export const ItemSessionTask: Story = {
     storage: WEB,
     state: (s) => {
       const slug = slugOf(s, "Checkout");
-      s.agents.push({ agent: `dk-${slug}-plan`, slug, task: "plan", status: "blocked" });
+      s.agents.push({ agent: `dk-${slug}-plan`, slug, task: "plan", status: "blocked", kind: "permission", msg: "Bash(gh api repos/acme/web-app/issues/412/timeline)" });
     },
     grids: (s) => ({ [`agent:dk-${slugOf(s, "Checkout")}-plan`]: { cols: 200, rows: 120 } }),
     transcripts: (s) => {
@@ -194,6 +194,21 @@ export const ItemSessionTaskType: Story = {
     await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await userEvent.click(await c.findByRole("button", { name: /plan/ }));
     await userEvent.click(await c.findByRole("button", { name: "Type" }));
+    await c.findByRole("button", { name: "Watch" });
+    await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
+    await transcriptsDone();
+  },
+};
+
+/** A task waiting on a dialog: its row says "needs you" and why, and the item's Answer opens that
+ * task in the panel ready to type into (Watch shows), not the worker. */
+export const ItemAnswerTask: Story = {
+  parameters: ItemSessionTask.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    expect(canvasElement.querySelector(".needs-you")?.textContent).toContain("plan:");
+    await userEvent.click(await c.findByRole("button", { name: "Answer" }));
     await c.findByRole("button", { name: "Watch" });
     await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
     await transcriptsDone();

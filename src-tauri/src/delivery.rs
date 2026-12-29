@@ -12,14 +12,18 @@
 //! session still goes out), and by reading hc's terminals while it's down. Claude Code reports its own state to hc (OSC 7501,
 //! once hc answers its startup probe); a session that hasn't reported is `unknown` and isn't typed
 //! into. Start sends the session's opening prompt the same way.
+//!
+//! A blocked session's state carries Claude's reason (`kind` and `msg`), which the UI shows on the
+//! item's row and header. A new reason on a session that stays blocked is a change too, so it is
+//! reported.
 use crate::flow;
-use crate::session::{self, Herdr};
+use crate::session::{self, AgentStatus, Herdr};
 use crate::store::Store;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
 /// What one session is doing, for the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentState {
     /// The Herdr agent: what the Claude panel attaches to.
@@ -35,6 +39,12 @@ pub struct AgentState {
     pub orchestrator: bool,
     /// `idle`, `working`, `blocked`, `done` or `unknown`.
     pub status: String,
+    /// Why it's blocked: `permission`, `question` or `auth`, when Claude said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// What it's waiting on, in Claude's words, when it said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
 }
 
 /// Who each Docket agent name belongs to.
@@ -61,7 +71,7 @@ pub fn owners(store: &Store) -> HashMap<String, Owner> {
 }
 
 /// The UI's view of `statuses` (from Herdr), for agents Docket knows.
-pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, String)]) -> Vec<AgentState> {
+pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, AgentStatus)]) -> Vec<AgentState> {
     let mut out: Vec<AgentState> = statuses
         .iter()
         .filter_map(|(name, status)| {
@@ -70,7 +80,15 @@ pub fn states(owners: &HashMap<String, Owner>, statuses: &[(String, String)]) ->
                 Owner::Task { slug, task } => (Some(slug.clone()), Some(task.clone()), false),
                 Owner::Orchestrator => (None, None, true),
             };
-            Some(AgentState { agent: name.clone(), slug, task, orchestrator, status: status.clone() })
+            Some(AgentState {
+                agent: name.clone(),
+                slug,
+                task,
+                orchestrator,
+                status: status.state.clone(),
+                kind: status.kind.clone(),
+                msg: status.msg.clone(),
+            })
         })
         .collect();
     out.sort_by(|a, b| (&a.slug, &a.task, a.orchestrator).cmp(&(&b.slug, &b.task, b.orchestrator)));
@@ -84,11 +102,11 @@ fn waiting(status: &str) -> bool {
 
 /// Type each idle item session's waiting batches into it. A batch Herdr refuses (the session went
 /// onto a dialog in between) goes back in the outbox. Returns the agents prompted.
-pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, Owner>, statuses: &[(String, String)]) -> Vec<String> {
+pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, Owner>, statuses: &[(String, AgentStatus)]) -> Vec<String> {
     let mut prompted = vec![];
     for (name, status) in statuses {
         let Some(Owner::Item(slug)) = owners.get(name) else { continue };
-        if !waiting(status) || !flow::has_outbox(store, slug) {
+        if !waiting(&status.state) || !flow::has_outbox(store, slug) {
             continue;
         }
         let dir = flow::doc_dir(store, slug);
@@ -118,9 +136,9 @@ pub fn deliver_tick(store: &Store, herdr: &dyn Herdr, owners: &HashMap<String, O
 /// (rebuilt when an agent shows up that it doesn't know), and the statuses hc's events last pushed.
 #[derive(Default)]
 pub struct Poller {
-    last: BTreeMap<String, String>,
+    last: BTreeMap<String, AgentStatus>,
     owners: HashMap<String, Owner>,
-    pushed: Option<Vec<(String, String)>>,
+    pushed: Option<Vec<(String, AgentStatus)>>,
 }
 
 impl Poller {
@@ -136,17 +154,17 @@ impl Poller {
 
     /// Statuses pushed by hc's events: delivered on and reported at once. `None` means the
     /// subscription is down, so ticks read hc again.
-    pub fn push(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Option<Vec<(String, String)>>) -> Option<Vec<AgentState>> {
+    pub fn push(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Option<Vec<(String, AgentStatus)>>) -> Option<Vec<AgentState>> {
         self.pushed = statuses.clone();
         self.apply(store, herdr, statuses?)
     }
 
-    fn apply(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Vec<(String, String)>) -> Option<Vec<AgentState>> {
+    fn apply(&mut self, store: &Store, herdr: &dyn Herdr, statuses: Vec<(String, AgentStatus)>) -> Option<Vec<AgentState>> {
         if statuses.iter().any(|(n, _)| n.starts_with("dk-") && !self.owners.contains_key(n)) {
             self.owners = owners(store);
         }
         deliver_tick(store, herdr, &self.owners, &statuses);
-        let now: BTreeMap<String, String> = statuses.iter().cloned().collect();
+        let now: BTreeMap<String, AgentStatus> = statuses.iter().cloned().collect();
         if now == self.last {
             return None;
         }
@@ -156,7 +174,7 @@ impl Poller {
 
     /// The last statuses seen, as the UI's view.
     pub fn current(&self) -> Vec<AgentState> {
-        let statuses: Vec<(String, String)> = self.last.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let statuses: Vec<(String, AgentStatus)> = self.last.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         states(&self.owners, &statuses)
     }
 }
@@ -188,7 +206,7 @@ mod tests {
         herdr.agents.lock().unwrap().push(item_agent());
         let mut p = Poller::default();
         let first = p.tick(&store, &herdr).unwrap();
-        assert_eq!(first, vec![AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into() }]);
+        assert_eq!(first, vec![AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into(), ..Default::default() }]);
         let calls = herdr.calls.lock().unwrap().clone();
         assert!(calls.iter().any(|c| c.starts_with(&format!("prompt {}: The user started work", item_agent()))), "{calls:?}");
         assert!(!flow::has_outbox(&store, SLUG));
@@ -278,7 +296,7 @@ mod tests {
         herdr.agents.lock().unwrap().push(crate::orchestrator::AGENT.into());
         let states = Poller::default().tick(&store, &herdr).unwrap();
         let me = crate::orchestrator::AGENT.to_string();
-        assert_eq!(states, vec![AgentState { agent: me.clone(), slug: None, task: None, orchestrator: true, status: "idle".into() }]);
+        assert_eq!(states, vec![AgentState { agent: me.clone(), slug: None, task: None, orchestrator: true, status: "idle".into(), ..Default::default() }]);
         assert_eq!(serde_json::to_value(&states[0]).unwrap(), serde_json::json!({ "agent": me, "orchestrator": true, "status": "idle" }));
     }
 
@@ -292,9 +310,25 @@ mod tests {
         assert_eq!(
             states,
             vec![
-                AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into() },
-                AgentState { agent: plan, slug: Some(SLUG.into()), task: Some("plan".into()), orchestrator: false, status: "blocked".into() },
+                AgentState { agent: item_agent(), slug: Some(SLUG.into()), task: None, orchestrator: false, status: "idle".into(), ..Default::default() },
+                AgentState { agent: plan, slug: Some(SLUG.into()), task: Some("plan".into()), orchestrator: false, status: "blocked".into(), ..Default::default() },
             ]
         );
+    }
+
+    #[test]
+    fn a_blocked_session_comes_with_its_reason_and_a_new_reason_is_reported() {
+        let (_t, store, herdr) = setup();
+        herdr.agents.lock().unwrap().push(item_agent());
+        herdr.statuses.lock().unwrap().insert(item_agent(), "blocked".into());
+        herdr.reasons.lock().unwrap().insert(item_agent(), ("permission".into(), "trust this folder".into()));
+        let mut p = Poller::default();
+        let first = p.tick(&store, &herdr).unwrap();
+        assert_eq!((first[0].kind.as_deref(), first[0].msg.as_deref()), (Some("permission"), Some("trust this folder")));
+        assert_eq!(serde_json::to_value(&first[0]).unwrap()["msg"], "trust this folder");
+
+        herdr.reasons.lock().unwrap().insert(item_agent(), ("permission".into(), "Bash(gh api -X PATCH …)".into()));
+        let next = p.tick(&store, &herdr).expect("still blocked, on another dialog");
+        assert_eq!(next[0].msg.as_deref(), Some("Bash(gh api -X PATCH …)"));
     }
 }

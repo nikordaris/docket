@@ -286,6 +286,12 @@ tr.reviewing td { background: var(--sel); }
 .item-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .item-status.blocked { color: var(--err); }
+.item-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--err); font-size: 12px; }
+.needs-you { display: flex; gap: 6px; align-items: center; margin-top: 2px; font-size: 12px; color: var(--err); min-width: 0; }
+.needs-you .dot { flex: none; }
+.needs-you-label { flex: none; font-weight: 600; }
+.needs-you-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.session-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--err); }
 .item-chat { margin-left: auto; }
 .stepper { display: flex; align-items: center; gap: 0; padding: 4px 16px 8px; border-bottom: 1px solid var(--line); }
 .step-wrap { display: inline-flex; align-items: center; }

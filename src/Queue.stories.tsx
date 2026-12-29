@@ -22,4 +22,18 @@ export const ItemSelected: Story = {
   args: { items: s.items, dockets: s.dockets, docket: "web-app", home: false, selected: slugOf(s, "Checkout") },
 };
 
+/** Sessions waiting on a dialog: a "needs you" line per blocked session, with Claude's reason. */
+export const NeedsYou: Story = {
+  args: {
+    items: s.items,
+    dockets: s.dockets,
+    docket: "web-app",
+    states: [
+      { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "working" },
+      { agent: "dk-checkout-plan", slug: slugOf(s, "Checkout"), task: "plan", status: "blocked", kind: "permission", msg: "Bash(gh api repos/acme/web-app/issues/412/timeline)" },
+      { agent: "dk-checkout-build", slug: slugOf(s, "Checkout"), task: "build", status: "blocked", kind: "question" },
+    ],
+  },
+};
+
 export const Empty: Story = { args: { items: [], dockets: [], docket: ALL_DOCKETS } };

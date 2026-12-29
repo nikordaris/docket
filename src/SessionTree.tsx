@@ -46,6 +46,11 @@ export function SessionTree({
         >
           <span className={`dot ${n.status === "working" ? "busy pulse" : n.status === "blocked" ? "err" : n.status === "unknown" ? "" : "ok"}`} />
           <span className="session-label">{n.label}</span>
+          {n.reason && (
+            <span className="session-reason" title={n.reason}>
+              {n.reason}
+            </span>
+          )}
           <span className="session-status muted">{STATUS[n.status]}</span>
         </button>
         {n.children.length > 0 && <ul>{n.children.map(node)}</ul>}

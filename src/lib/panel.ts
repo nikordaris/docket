@@ -8,7 +8,11 @@
  * read-only: the user stays in the worker's chat, opens an agent only when they choose to, and types
  * into one only to answer a dialog. Selecting an item switches the
  * panel to its worker; the breadcrumb goes back to the orchestrator, and Sessions in the panel
- * header lists the item's sessions to pick from. */
+ * header lists the item's sessions to pick from.
+ *
+ * A blocked session carries Claude's reason (`kind`, `msg`). `blockedSessions` and `reasonText` say
+ * which of an item's sessions need you and why, for its row and header, and `answerTarget` is the
+ * session Answer opens: the worker when it's blocked, else the first blocked task. */
 import type { AgentState, Item } from "./api";
 
 export type PanelTarget =
@@ -55,6 +59,8 @@ export interface SessionNode {
   label: string;
   agent: string;
   status: AgentState["status"];
+  /** Why it's blocked, when it is (see `reasonText`). */
+  reason?: string;
   children: SessionNode[];
 }
 
@@ -70,11 +76,13 @@ export function sessionTree(states: AgentState[], item: Item): SessionNode | nul
     label: "Worker",
     agent: worker?.agent ?? "",
     status: worker?.status ?? "unknown",
+    reason: worker?.status === "blocked" ? reasonText(worker) : undefined,
     children: tasks.map((s) => ({
       target: { kind: "task", slug: item.slug, agent: s.agent, task: s.task! },
       label: s.task!,
       agent: s.agent,
       status: s.status,
+      reason: s.status === "blocked" ? reasonText(s) : undefined,
       children: [],
     })),
   };
@@ -86,4 +94,33 @@ export function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
   if (a.kind === "orchestrator" || a.kind === "settings") return true;
   if (a.kind === "worker") return a.slug === (b as typeof a).slug;
   return a.agent === (b as typeof a).agent;
+}
+
+const KIND_TEXT: Record<string, string> = {
+  permission: "Asking permission",
+  question: "Has a question",
+  auth: "Needs you to sign in",
+};
+
+/** Why a blocked session waits on you: Claude's own words, else a phrase for its kind. */
+export function reasonText(s: Pick<AgentState, "kind" | "msg">): string {
+  return s.msg?.trim() || (s.kind && KIND_TEXT[s.kind]) || "Waiting on you";
+}
+
+/** The item's sessions that are blocked on a dialog: its worker first, then its tasks in order. */
+export function blockedSessions(states: AgentState[], item: Item): AgentState[] {
+  const mine = states.filter((s) => s.slug === item.slug && s.status === "blocked");
+  return [...mine.filter((s) => !s.task), ...mine.filter((s) => s.task)];
+}
+
+/** Which session a blocked one is, as the row and header name it. */
+export function sessionLabel(s: AgentState): string {
+  return s.task ?? "worker";
+}
+
+/** What Answer opens: the item's first blocked session (see `blockedSessions`), or null. */
+export function answerTarget(states: AgentState[], item: Item): PanelTarget | null {
+  const s = blockedSessions(states, item)[0];
+  if (!s) return null;
+  return s.task ? { kind: "task", slug: item.slug, agent: s.agent, task: s.task } : { kind: "worker", slug: item.slug };
 }

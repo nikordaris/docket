@@ -142,3 +142,20 @@ describe("Queue status", () => {
     expect(api.setStatus).toHaveBeenCalledWith("t", "todo");
   });
 });
+
+describe("Queue needs you", () => {
+  it("shows a line per blocked session of an item, with Claude's reason", () => {
+    show({
+      states: [
+        { agent: "dk-a", slug: "a", status: "blocked", kind: "permission", msg: "trust this folder" },
+        { agent: "dk-a-plan", slug: "a", task: "plan", status: "blocked", kind: "question" },
+        { agent: "dk-b", slug: "b", status: "working" },
+      ],
+    });
+    const lines = [...group("web").querySelectorAll(".needs-you")].map((l) => l.textContent);
+    expect(lines).toEqual(["needs youworker: trust this folder", "needs youplan: Has a question"]);
+    const row = screen.getByText("Item a").closest("li")!;
+    expect(row.querySelectorAll(".needs-you").length).toBe(2);
+    expect(screen.getByText("Item b").closest("li")!.querySelector(".needs-you")).toBeNull();
+  });
+});

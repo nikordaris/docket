@@ -446,8 +446,10 @@ export default function App() {
   };
 
   /** Show `t` in the Claude panel, opening the panel if it's hidden. */
-  const showInPanel = (t: PanelTarget) => {
+  // Answer opens a session ready to type into its dialog; otherwise sessions under the worker open read-only.
+  const showInPanel = (t: PanelTarget, opts?: { answer?: boolean }) => {
     setPanel(t);
+    setWatching(!opts?.answer);
     if (!chatOpen) toggleChat();
   };
   const panelItem = inItem ? item : null;
@@ -620,7 +622,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
+        <Queue items={items} dockets={dockets} docket={docket} states={agentStates} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active

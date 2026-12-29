@@ -17,11 +17,12 @@
 //!   connection, [`follow`] subscribes again on a fresh connection, and that reply is the re-read.
 //!   Subscribing before reading means nothing that changes in between is lost.
 //!
-//! [`follow`] hands its caller each terminal's status as `(name, status)` pairs, worded as
-//! [`super::runtime`] words them for the poll, and `None` while it can't subscribe. `app.rs`
+//! [`follow`] hands its caller each terminal's status as `(name, status)` pairs, with a blocked
+//! session's `kind` and `msg`, as [`super::runtime`] reads them for the poll, and `None` while it can't subscribe. `app.rs`
 //! feeds them to `delivery::Poller`, whose 1.5 s poll reads `terminal.list` only while the
 //! subscription is down.
-use super::runtime::status_word;
+use super::runtime::status_from;
+use crate::session::AgentStatus;
 use super::{HcClient, HcError, Result, types};
 use serde::Deserialize;
 use serde_json::Value;
@@ -96,12 +97,27 @@ pub enum Applied {
 struct Entry {
     name: Option<String>,
     live: bool,
-    status: Option<String>,
+    /// The last status reported, as if live (see [`Entry::status`]).
+    status: Option<AgentStatus>,
+}
+
+impl Entry {
+    fn status(&self) -> AgentStatus {
+        match &self.status {
+            Some(s) if self.live => s.clone(),
+            _ => "unknown".into(),
+        }
+    }
+}
+
+/// A reported status with its reason, read as if the terminal were live.
+fn reported(s: &types::Status) -> AgentStatus {
+    status_from(true, Some(s))
 }
 
 impl From<&types::Terminal> for Entry {
     fn from(t: &types::Terminal) -> Self {
-        Entry { name: t.name.clone(), live: t.state == "live", status: t.status.as_ref().map(|s| s.state.clone()) }
+        Entry { name: t.name.clone(), live: t.state == "live", status: t.status.as_ref().map(reported) }
     }
 }
 
@@ -134,7 +150,13 @@ impl Terminals {
             "status" => {
                 let Some(t) = self.by_address.get_mut(&e.terminal) else { return Applied::Resync };
                 let Some(status) = e.data.get("status") else { return Applied::Resync };
-                t.status = status.get("state").and_then(Value::as_str).map(String::from);
+                t.status = match status {
+                    Value::Null => None,
+                    s => match serde_json::from_value::<types::Status>(s.clone()) {
+                        Ok(s) => Some(reported(&s)),
+                        Err(_) => return Applied::Resync,
+                    },
+                };
             }
             "finished" => {
                 let Some(t) = self.by_address.get_mut(&e.terminal) else { return Applied::Resync };
@@ -150,11 +172,8 @@ impl Terminals {
     }
 
     /// Each named terminal's status, as the poll words it.
-    pub fn statuses(&self) -> Vec<(String, String)> {
-        self.by_address
-            .values()
-            .filter_map(|t| Some((t.name.clone()?, status_word(t.live, t.status.as_deref()))))
-            .collect()
+    pub fn statuses(&self) -> Vec<(String, AgentStatus)> {
+        self.by_address.values().filter_map(|t| Some((t.name.clone()?, t.status()))).collect()
     }
 }
 
@@ -164,7 +183,7 @@ impl Terminals {
 /// returns false.
 pub fn follow(
     mut connect: impl FnMut() -> Result<(Subscription, types::SubscribeResult)>,
-    mut on: impl FnMut(Option<Vec<(String, String)>>) -> bool,
+    mut on: impl FnMut(Option<Vec<(String, AgentStatus)>>) -> bool,
     retry: Duration,
 ) {
     let mut wait = retry;
@@ -257,6 +276,17 @@ mod tests {
     }
 
     #[test]
+    fn a_status_event_carries_why_the_session_is_blocked() {
+        let mut t = Terminals::new(&snapshot(1, vec![terminal("t1", "dk-a", "live", Some("working"))]));
+        let why = json!({ "reported": true, "records": {}, "status": { "state": "blocked", "kind": "question", "msg": "Which branch?" } });
+        assert_eq!(t.apply(&event(2, "t1", "status", why)), Applied::Changed);
+        let blocked = AgentStatus { state: "blocked".into(), kind: Some("question".into()), msg: Some("Which branch?".into()) };
+        assert_eq!(t.statuses(), [("dk-a".into(), blocked)]);
+        assert_eq!(t.apply(&status(3, "t1", Some("working"))), Applied::Changed);
+        assert_eq!(t.statuses(), [("dk-a".into(), "working".into())], "the reason goes with the dialog");
+    }
+
+    #[test]
     fn events_from_before_the_snapshot_are_ignored() {
         let mut t = Terminals::new(&snapshot(4, vec![terminal("t1", "dk-a", "live", Some("idle"))]));
         assert_eq!(t.apply(&status(4, "t1", Some("working"))), Applied::Same);
@@ -291,7 +321,7 @@ mod tests {
         (c, params)
     }
 
-    fn run(c: &FakeCore, stop_after: usize) -> Vec<Option<Vec<(String, String)>>> {
+    fn run(c: &FakeCore, stop_after: usize) -> Vec<Option<Vec<(String, AgentStatus)>>> {
         let mut got = vec![];
         let path = c.path.clone();
         let p = types::EventsSubscribeParams { labels: [("docket".into(), "1".into())].into(), ..Default::default() };
@@ -318,7 +348,7 @@ mod tests {
             ],
         )]);
         let got = run(&c, 3);
-        let s = |st: &str| Some(vec![("dk-a".to_string(), st.to_string())]);
+        let s = |st: &str| Some(vec![("dk-a".to_string(), AgentStatus::from(st))]);
         assert_eq!(got, [s("unknown"), s("working"), s("idle")]);
         assert_eq!(params.lock().unwrap()[0]["labels"], json!({ "docket": "1" }));
     }
@@ -417,6 +447,7 @@ mod live {
         while start.elapsed() < Duration::from_secs(90) {
             let Ok(Some(statuses)) = rx.recv_timeout(Duration::from_secs(5)) else { continue };
             let Some((_, st)) = statuses.into_iter().find(|(n, _)| n == name) else { continue };
+            let st = st.state;
             eprintln!("{:>5.1}s {st}", start.elapsed().as_secs_f32());
             seen.push(st.clone());
             if st == "idle" && !prompted {

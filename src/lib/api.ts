@@ -225,6 +225,10 @@ export interface AgentState {
   task?: string;
   orchestrator?: boolean;
   status: "idle" | "working" | "blocked" | "done" | "unknown";
+  /** Why it's blocked: `permission`, `question` or `auth`, when Claude said. */
+  kind?: string;
+  /** What it's waiting on, in Claude's words (e.g. "trust this folder"), when it said. */
+  msg?: string;
 }
 
 export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
