@@ -238,7 +238,7 @@ export const ItemNoSession: Story = {
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
     await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await c.findByRole("button", { name: "Open session" });
-    await c.findByRole("button", { name: "Open the worker in the Claude panel" });
+    await c.findByRole("button", { name: "Open the session in the Claude panel" });
     await c.findByRole("button", { name: "Submit brief" });
   },
 };
@@ -279,18 +279,20 @@ export const ItemNotStarted: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
-    await c.findByText(/the worker starts when you submit the brief/);
+    await c.findByText(/Claude starts planning when you submit the brief/);
     await c.findByRole("button", { name: "Submit brief" });
   },
 };
 
-/** The brief of a running item, edited since it was submitted: the change is marked, and Submit brief
- * sends the worker only that. */
+/** The brief of an item Claude is still planning, edited since it was submitted: the change is
+ * marked, and Submit brief sends the session only that. Once there's a plan, the brief is read-only. */
 export const ItemBriefChanged: Story = {
   parameters: demo({
     storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "brief" }) },
     state: (s) => {
       const f = s.flows[CHECKOUT];
+      // No plan yet: Claude is still planning from the brief.
+      Object.assign(f, { plan: null, planSeen: null, mode: null, doc: null, seen: null, accepted: false });
       f.brief = `${f.briefSubmitted ?? ""}\n## Also\n\nShow a notice when the cart was restored, so people know why it's there.\n`;
     },
   }),
