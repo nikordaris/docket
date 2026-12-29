@@ -576,3 +576,60 @@ export const Empty: Story = {
   }),
   play: async () => transcriptsDone(),
 };
+
+/** Something landed on `main`: the popup that offers it. */
+export const UpdateAvailable: Story = {
+  parameters: demo({
+    state: (s) => {
+      s.update = {
+        state: "available",
+        commit: "9f1c2ab",
+        count: 7,
+        titles: [
+          "Show why a session needs you, and Answer the one that's waiting",
+          "Plan in Claude's plan mode",
+          "Track an item as Brief, Plan, Review",
+          "Show the worker plan as a graph",
+          "Make the worker plan data",
+        ],
+      };
+    },
+    storage: WEB,
+    transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] },
+  }),
+};
+
+/** The update is building, after a click on Update. */
+export const Updating: Story = {
+  ...UpdateAvailable,
+  play: async ({ canvasElement }) => {
+    const popup = await within(canvasElement).findByRole("status", { name: "Update available" });
+    await userEvent.click(within(popup).getByRole("button", { name: "Update" }));
+    await within(canvasElement).findByRole("status", { name: "Updating Docket" });
+  },
+};
+
+/** Later folds the popup into a button in the bottom bar. */
+export const UpdateFolded: Story = {
+  ...UpdateAvailable,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Later" }));
+    await within(canvasElement).findByRole("button", { name: "Update" });
+  },
+};
+
+/** The new commit didn't build; the app you had keeps running. */
+export const UpdateFailed: Story = {
+  parameters: demo({
+    state: (s) => {
+      s.update = {
+        state: "failed",
+        commit: "9f1c2ab",
+        message: "==> Building the app\nerror[E0425]: cannot find value `stor` in this scope\n  --> src/app.rs:228:5\nerror: could not compile `docket` (lib) due to 1 previous error",
+        log: "/Users/me/Library/Application Support/dev.docket.app/update.log",
+      };
+    },
+    storage: WEB,
+    transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] },
+  }),
+};

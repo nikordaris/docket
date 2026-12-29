@@ -43,6 +43,18 @@ elsewhere; click the window to use it. A built app comes to the front as usual.
 Under the hood: `DOCKET_HOME=/some/dir` picks the store (default `~/.docket`) and `DOCKET_HERDR_SESSION=name` picks
 the hc session (default: hc's `default` session). `npm run tauri dev` runs without either, i.e. against your real data.
 
+## Install, and update from `main`
+
+```bash
+npm run install-app      # builds the latest main and puts it at /Applications/Docket.app
+```
+
+The installed app uses your real `~/.docket`. It checks `main` every minute, and when something lands a popup in
+the bottom right offers the update: **Update** builds it in the background and restarts Docket. If the build
+fails, the app you have stays. It all happens in a checkout of its own, so your branches and edits don't matter;
+[`update.rs`](src-tauri/src/update.rs) says where that is and how it works. An app from `npm run dev` or
+`npm run tauri build` doesn't update itself.
+
 ## Concepts
 
 - A **docket** is a queue of work items, and the folder they're worked in (`~/.docket/dockets/<name>/`).

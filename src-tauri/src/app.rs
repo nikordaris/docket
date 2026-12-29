@@ -7,7 +7,8 @@
 //!
 //! Background work: the sync timer runs each source's sync, the file watcher emits `items-changed`
 //! when an item's docs change, and hc's session events, with a 1.5s poll as the fallback, drive
-//! comment delivery and `agent-status` (see `delivery.rs`).
+//! comment delivery and `agent-status` (see `delivery.rs`). An installed app also watches `main` for
+//! updates (see `update.rs`).
 use crate::pty::Ptys;
 use crate::hc::HcRuntime;
 use crate::session::{self, Session};
@@ -66,6 +67,7 @@ pub struct Inner {
     sync_lock: Mutex<()>,
     /// What the user is looking at, as the UI last reported it (`set_focus`), for the orchestrator.
     focus: Mutex<Focus>,
+    updates: crate::update::Updater,
 }
 
 /// The docket shown and the item selected. In memory only: a new run starts with none.
@@ -109,6 +111,7 @@ impl Inner {
             last_run: Mutex::new(HashMap::new()),
             sync_lock: Mutex::new(()),
             focus: Mutex::new(Focus::default()),
+            updates: crate::update::Updater::new(crate::update::Build::current()),
         }
     }
 
@@ -274,6 +277,9 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         report(&h, states);
         std::thread::sleep(Duration::from_millis(1500));
     });
+
+    let (s, h) = (state.clone(), app.clone());
+    std::thread::spawn(move || s.0.updates.watch(|| s.0.tools(), |u| drop(h.emit("update-status", u))));
 
     use notify::{RecursiveMode, Watcher};
     let h = app.clone();
@@ -1367,6 +1373,23 @@ pub async fn check_setup(
     })
     .await
     .map_err(err)
+}
+
+/// Whether `main` has something newer than this app. Changes come as `update-status` events.
+#[tauri::command]
+pub fn update_status(state: State<AppState>) -> crate::update::Status {
+    state.0.updates.status()
+}
+
+/// Start updating to the latest `main`, in the background. Progress and failure come as
+/// `update-status` events; when it's done the app restarts.
+#[tauri::command]
+pub fn install_update(app: AppHandle, state: State<AppState>) {
+    let s = state.0.clone();
+    std::thread::spawn(move || match s.updates.install(&s.tools(), |u| drop(app.emit("update-status", u))) {
+        Ok(()) => app.request_restart(),
+        Err(e) => eprintln!("docket: updating: {e}"),
+    });
 }
 
 /// The tool paths and extra PATH folders from `settings.json`.

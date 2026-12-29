@@ -273,6 +273,16 @@ export interface ToolSettings {
   extraPath: string[];
 }
 
+/** Whether `main` has something newer than this app (`src-tauri/src/update.rs`). `off`: this build
+ * doesn't update itself, as with `npm run dev`. */
+export type UpdateStatus =
+  | { state: "off" }
+  | { state: "current" }
+  /** `count` commits are new (0 when `main` moved back); `titles` are the latest few. */
+  | { state: "available"; commit: string; count: number; titles: string[] }
+  | { state: "updating"; commit: string; step: string }
+  | { state: "failed"; commit: string; message: string; log: string };
+
 export const effectiveTags = (i: Item): Tags => ({ ...i.tags, ...i.userTags });
 
 export const api = {
@@ -395,6 +405,11 @@ export const api = {
     ch.onmessage = onResult;
     return invoke<void>("check_setup", { force, onResult: ch });
   },
+  /** Changes come as `update-status` events. */
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  /** Build the latest `main` in the background and restart into it. Resolves at once; progress and
+   * failure come as `update-status` events. */
+  installUpdate: () => invoke<void>("install_update"),
   getToolSettings: () => invoke<ToolSettings>("get_tool_settings"),
   /** Save and apply to everything started from now on. Resolves to where each tool is now (from disk). */
   saveToolSettings: (settings: ToolSettings) => invoke<ToolCheck[]>("save_tool_settings", { settings }),

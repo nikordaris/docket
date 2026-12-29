@@ -16,6 +16,7 @@ import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from ".
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { AgentChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
 import { SetupBanner } from "./Setup";
+import { UpdateButton, UpdatePopup, useUpdate } from "./Update";
 import { AllDocketsPage } from "./Home";
 import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
@@ -157,6 +158,7 @@ export default function App() {
   const tabDocket = shownTab.docket === NO_DOCKET ? null : shownTab.docket;
   const onSettings = nav.ctx === SETTINGS;
   const settings = useSettingsSession(onSettings);
+  const update = useUpdate();
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
@@ -713,11 +715,13 @@ export default function App() {
             <IconToggle name="Claude" on={chatOpen} onClick={toggleChat} icon={<ChatIcon />} />
           </div>
           <div className="bar-actions">
+            <UpdateButton update={update} />
             <IconToggle name="Files" on={filesOn} onClick={toggleFiles} disabled={inItem && !item} icon={<FolderIcon />} />
             <IconToggle name="Terminal" on={shellOpen} onClick={toggleShell} icon={<TerminalIcon />} />
           </div>
         </div>
       </div>
+      <UpdatePopup update={update} />
     </div>
   );
 }

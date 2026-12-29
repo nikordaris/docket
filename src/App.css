@@ -428,3 +428,14 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
   .threads { width: 38%; min-width: 180px; }
   .doc-main .doc { padding: 12px 16px 40px; }
 }
+
+/* The update popup, over the bottom right corner and clear of the bottom bar. */
+.update-popup { position: fixed; right: 12px; bottom: 38px; z-index: 30; width: 340px; display: flex; flex-direction: column; gap: 8px; padding: 12px; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 20%); }
+.update-popup strong { font-size: 13px; }
+.update-popup strong .muted { font-weight: 400; }
+.update-popup p, .update-popup ul { margin: 0; }
+.update-popup ul { padding: 0; list-style: none; }
+.update-popup li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-popup pre { margin: 0; max-height: 160px; overflow: auto; padding: 8px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px; }
+.update-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.bar.bottom .bar-actions .update-button { color: var(--accent); font-weight: 600; }

@@ -11,6 +11,7 @@
 //! - [`agent`]: a docket's agents; the item session runs its `build` agent.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
+//! - [`update`]: updating an installed app from `main`.
 //! - [`app`]: Tauri commands and background work.
 
 pub mod agent;
@@ -32,6 +33,7 @@ pub mod store;
 pub mod sync;
 pub mod toolconfig;
 pub mod tools;
+pub mod update;
 pub mod docket;
 pub mod events;
 
@@ -176,6 +178,8 @@ pub fn run() {
             app::check_setup,
             app::get_tool_settings,
             app::save_tool_settings,
+            app::update_status,
+            app::install_update,
         ])
         .build(context)
         .expect("error while building tauri application")
