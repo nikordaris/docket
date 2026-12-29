@@ -155,7 +155,7 @@ export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
 
 /** The item doc and its threads. */
 export interface Flow {
-  /** Start has sent the session its opening prompt. */
+  /** The worker was started: by submitting the brief, or Start before there were briefs. */
   started: boolean;
   /** The item doc's text, once it has one. */
   doc: string | null;
@@ -164,6 +164,10 @@ export interface Flow {
   /** Who wrote each line of `doc`. */
   authors: Author[];
   threads: Thread[];
+  /** The brief (`brief.md`): what you want from the item. It starts as the source's copy of the item. */
+  brief: string | null;
+  /** The brief as you last submitted it to the worker; none before the first submit. */
+  briefSubmitted: string | null;
 }
 
 /** One version of the item doc. Every change is one; restoring an old one adds another. */
@@ -264,6 +268,11 @@ export const api = {
   readFlow: (slug: string) => invoke<Flow>("read_flow", { slug }),
   /** Open the item's session and, the first time, send it its opening prompt. */
   startItem: (slug: string) => invoke<Session>("start_item", { slug }),
+  /** Save your edit of the brief as a new version; it isn't sent until you submit it. */
+  saveBrief: (slug: string, text: string) => invoke<void>("save_brief", { slug, text }),
+  /** Save the brief and submit it to the item's worker: the first submit starts the worker with the whole
+   * brief, later ones send what changed. Opens the worker. */
+  submitBrief: (slug: string, text: string) => invoke<Session>("submit_brief", { slug, text }),
   /** Save your edit of the item doc as a new version. */
   saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
   /** You've looked at the item doc: nothing in it is new any more. */

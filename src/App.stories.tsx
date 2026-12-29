@@ -226,8 +226,8 @@ export const OrchestratorOnItem: Story = {
   },
 };
 
-/** An item not started yet, on its Session view: no sessions yet. Start in the tab, or open the
- * worker in the panel first. */
+/** An item not started yet, on its Session view: no sessions yet. Submit the brief in the tab, or
+ * open the worker in the panel first. */
 export const ItemNoSession: Story = {
   parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ "web-app-000000000199": "session" }) } }),
   play: async ({ canvasElement }) => {
@@ -235,24 +235,25 @@ export const ItemNoSession: Story = {
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
     await c.findByRole("button", { name: "Open session" });
     await c.findByRole("button", { name: "Open the worker in the Claude panel" });
-    await c.findByRole("button", { name: "Start" });
+    await c.findByRole("button", { name: "Submit brief" });
   },
 };
 
-/** Ending a started item's worker goes back to the start: Start shows again, to send a new worker
- * its opening prompt. */
+/** Ending a started item's worker goes back to the start: Submit brief shows again, to send a new
+ * worker the whole brief. */
 export const ItemEndSession: Story = {
   parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await waitFor(() => expect(c.queryByRole("button", { name: "Start" })).toBeNull());
+    await waitFor(() => expect(c.queryByRole("button", { name: "Submit brief" })).toBeNull());
     await userEvent.click(await c.findByRole("button", { name: "End session" }));
-    await c.findByRole("button", { name: "Start" });
+    await c.findByRole("button", { name: "Submit brief" });
   },
 };
 
-/** Start over: the worker's doc, notes and threads go after the confirm, and Start comes back. */
+/** Start over: the worker's doc, notes and threads go after the confirm, and the brief, with Submit
+ * brief, comes back. */
 export const ItemStartOver: Story = {
   parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
@@ -260,19 +261,40 @@ export const ItemStartOver: Story = {
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await c.findByText("Checkout keeps the cart across expired sessions");
     await userEvent.click(await c.findByRole("button", { name: "Start over" }));
-    await c.findByRole("button", { name: "Start" });
+    await c.findByRole("button", { name: "Submit brief" });
     await waitFor(() => expect(c.queryByText("Checkout keeps the cart across expired sessions")).toBeNull());
     expect(c.queryByRole("button", { name: "Start over" })).toBeNull();
   },
 };
 
-/** The item tab before any work: the PR, with Start, and the Doc and History views. */
+/** The item tab before any work: the brief, started from the PR's description, with Edit and
+ * Submit brief, which starts the item's worker. */
 export const ItemNotStarted: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
-    await c.findByRole("button", { name: "Start" });
+    await c.findByText(/the worker starts when you submit the brief/);
+    await c.findByRole("button", { name: "Submit brief" });
+  },
+};
+
+/** The brief of a running item, edited since it was submitted: the change is marked, and Submit brief
+ * sends the worker only that. */
+export const ItemBriefChanged: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "brief" }) },
+    state: (s) => {
+      const f = s.flows[CHECKOUT];
+      f.brief = `${f.briefSubmitted ?? ""}\n## Also\n\nShow a notice when the cart was restored, so people know why it's there.\n`;
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText("Changed since you submitted it.");
+    await c.findByRole("button", { name: "Submit brief" });
+    (await c.findByText(/Show a notice when the cart was restored/)).scrollIntoView({ block: "center" });
   },
 };
 

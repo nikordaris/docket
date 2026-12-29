@@ -42,7 +42,7 @@ export interface State {
 }
 
 /** An item at the start: not started, no doc. */
-export const emptyFlow = (): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [] });
+export const emptyFlow = (): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [], brief: null, briefSubmitted: null });
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -174,6 +174,7 @@ export function defaultState(): State {
   const planning = items[6];
   const checkoutDoc = `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT}`;
   const rateLimitAuthors = RATE_LIMIT_PLAN.split("\n").map((l) => (l.startsWith("- **Use middleware") ? "you" : "claude") as "you" | "claude");
+  const copy = (slug: string) => docs[slug]?.find((d) => d.name === "item.md")?.content ?? null;
   const flows: Record<string, Flow> = {
     [live.slug]: {
       started: true,
@@ -181,6 +182,8 @@ export function defaultState(): State {
       seen: `${CHECKOUT_PLAN.trimEnd()}\n\n${CHECKOUT_ARTIFACT_SEEN}`,
       authors: [],
       threads: CHECKOUT_THREADS,
+      brief: copy(live.slug),
+      briefSubmitted: copy(live.slug),
     },
     [planning.slug]: {
       started: true,
@@ -189,6 +192,8 @@ export function defaultState(): State {
       seen: RATE_LIMIT_PLAN.replace(RATE_LIMIT_KEYS, ""),
       authors: rateLimitAuthors,
       threads: [RATE_LIMIT_THREAD],
+      brief: copy(planning.slug),
+      briefSubmitted: copy(planning.slug),
     },
   };
   const v = (id: string, author: "you" | "claude", minutes: number, summary: string, text: string) => ({

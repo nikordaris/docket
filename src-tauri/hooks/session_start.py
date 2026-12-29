@@ -122,6 +122,9 @@ def main():
         )
     lines += [
         f"The source's copy of the item is {os.path.join(data, 'item.md')}; read it for context.",
+        f"The user's brief is {os.path.join(data, 'brief.md')}: what they want from this item, and why. It starts as the item, "
+        "and the user edits it and submits it to you; a submit reaches you as a prompt, with what changed. Work from the "
+        "latest brief you were sent. Only the user edits it.",
         f"Agents can put write-ups, reviews or notes as Markdown files in {os.path.join(data, 'notes')}/ so they show up in Docket's viewer; ask them to.",
     ]
     plugins = [p for p in ctx.get("plugins") or [] if p.get("dirs") or p.get("context")]

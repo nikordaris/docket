@@ -1,10 +1,16 @@
 /** The item tab's views and the item's session, as the item tab needs them. Pure. */
 import { threadOpen, type AgentState, type Flow, type Item } from "./api";
 
-/** What the item tab shows: the item doc, the source's copy of the item, the doc's history, or the
- * item's sessions (its worker and the sessions under it; the Claude panel shows the one picked). */
-export type View = "doc" | "item" | "history" | "session";
-export const VIEWS: View[] = ["doc", "item", "history", "session"];
+/** What the item tab shows: the brief you submit to the worker, the item doc, the source's copy of the
+ * item, the doc's history, or the item's sessions (its worker and the sessions under it; the Claude
+ * panel shows the one picked). */
+export type View = "brief" | "doc" | "item" | "history" | "session";
+export const VIEWS: View[] = ["brief", "doc", "item", "history", "session"];
+
+/** The brief has changes you haven't submitted to the worker. */
+export function briefChanged(flow: Flow): boolean {
+  return flow.briefSubmitted !== null && flow.brief !== null && flow.brief !== flow.briefSubmitted;
+}
 
 /** "Issue" or "PR", from the source's tags. */
 export function sourceKind(item: Item): string {
@@ -30,9 +36,12 @@ export function queued(flow: Flow): number {
   return flow.threads.flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 
-/** The view shown: the one chosen, else the doc once there is one, else the item. */
+/** The view shown: the one chosen, else the doc once there is one, else the brief until the worker
+ * starts, else the item. */
 export function shownView(flow: Flow | null, view: View | undefined): View {
-  return view && VIEWS.includes(view) ? view : flow?.doc ? "doc" : "item";
+  if (view && VIEWS.includes(view)) return view;
+  if (flow?.doc) return "doc";
+  return flow && !flow.started ? "brief" : "item";
 }
 
 /** The state of the item's worker, if Herdr knows it. */

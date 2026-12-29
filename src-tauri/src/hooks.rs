@@ -25,9 +25,10 @@
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
-//!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`) and its history
-//!   too, for its tools as well as its shell commands: Claude changes the doc only through the MCP
-//!   tools, which record each change as a version (see `itemdoc.rs`).
+//!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`), the brief
+//!   (`brief.md`) and their history too, for its tools as well as its shell commands: Claude changes
+//!   the doc only through the MCP tools, which record each change as a version, and the brief is
+//!   the user's alone (see `itemdoc.rs`).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
 //!
 //! # Hooks
@@ -272,13 +273,16 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     if !s.agent.writes_workspace() {
         deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
     }
-    // The item doc changes only through the MCP tools.
+    // The item doc changes only through the MCP tools, and the brief is the user's alone.
     let doc = s.data.join(crate::itemdoc::DOC);
+    let brief = s.data.join(crate::itemdoc::BRIEF);
     deny.extend(edit_rules(&doc));
+    deny.extend(edit_rules(&brief));
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
     let mut sandbox = sandbox_json(s.agent, s.dirs);
     if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
         d.push(json!(doc));
+        d.push(json!(brief));
         d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
     }
     // A `gh api` call that writes asks, even when the agent allows `gh api`; a command whose
@@ -535,7 +539,7 @@ mod tests {
     fn the_item_session_researches_builds_and_changes_the_doc_only_through_its_tools() {
         let v = settings();
         let deny = strs(&v["permissions"]["deny"]);
-        for r in ["Edit(//d/doc.md)"] {
+        for r in ["Edit(//d/doc.md)", "Edit(//d/brief.md)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         assert!(!deny.iter().any(|r| r.contains("/w/code/wt") || r.starts_with("Web")), "the worktree is writable: {deny:?}");
@@ -543,7 +547,7 @@ mod tests {
         assert!(strs(&v["permissions"]["ask"]).contains(&"WebFetch".into()), "you see each URL");
         // Its shell commands can't write the doc or its history either.
         let sb_deny = strs(&v["sandbox"]["filesystem"]["denyWrite"]);
-        assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
+        assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/d/brief.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
         let pre = &v["hooks"]["PreToolUse"];
         assert_eq!((pre[0]["matcher"].as_str(), pre[1]["matcher"].as_str()), (Some("Bash"), Some("mcp__docket__start_agent")), "{pre}");
         let may_start = pre[1]["hooks"][0]["command"].as_str().unwrap();
@@ -560,7 +564,7 @@ mod tests {
         }
         // Its shell commands can't write the worktree either; it's still readable.
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/i/history.git"]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/i/history.git"]));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["sandbox"]["failIfUnavailable"], true);
     }
@@ -758,7 +762,7 @@ mod tests {
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
         assert!(out.contains("Fix retry loop"));
         assert!(out.contains("jira=X-1"));
-        assert!(out.contains("item.md") && out.contains("doc.md"), "{out}");
+        assert!(out.contains("item.md") && out.contains("doc.md") && out.contains("brief.md"), "{out}");
         assert!(out.contains("notes"));
         assert!(out.contains("closed at the source"), "{out}");
 

@@ -299,7 +299,7 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                         if let (Some(slug), Some(f)) = (comps.next(), comps.next()) {
                             match f {
                                 crate::flow::DELIVERED => delivered.push(slug.to_string()),
-                                crate::itemdoc::DOC => docs.push(slug.to_string()),
+                                crate::itemdoc::DOC | crate::itemdoc::BRIEF => docs.push(slug.to_string()),
                                 _ => {}
                             }
                         }
@@ -323,7 +323,7 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                             let slug = comps.next().unwrap_or("").to_string();
                             match comps.next() {
                                 Some("notes") => items = true,
-                                Some(crate::itemdoc::DOC) => {
+                                Some(crate::itemdoc::DOC | crate::itemdoc::BRIEF) => {
                                     items = true;
                                     docs.push(slug);
                                 }
@@ -625,9 +625,13 @@ pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow:
         if let Err(e) = crate::itemdoc::ensure(&tools, &s.store, &slug) {
             eprintln!("docket: item doc of {slug}: {e}");
         }
+        if let Err(e) = crate::itemdoc::ensure_brief(&tools, &s.store, &slug) {
+            eprintln!("docket: brief of {slug}: {e}");
+        }
         let doc = crate::itemdoc::read(&s.store, &slug);
         let authors = crate::itemdoc::authors(&tools, &s.store, &slug);
-        flow::view(&s.store, &slug, doc, authors)
+        let brief = crate::itemdoc::read_brief(&s.store, &slug);
+        flow::view(&s.store, &slug, doc, authors, brief)
     })
     .await
     .map_err(err)
@@ -642,6 +646,36 @@ pub async fn start_item(state: State<'_, AppState>, slug: String) -> Result<Sess
         crate::itemdoc::ensure(&s.tools(), &s.store, &slug)?;
         flow::start(&s.store, &slug)?;
         session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Save your edit of the brief as a version. Saving doesn't send it: Submit does.
+#[tauri::command]
+pub async fn save_brief(state: State<'_, AppState>, slug: String, text: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::write_brief(&s.tools(), &s.store, &slug, &text).map(|_| ()))
+        .await
+        .map_err(err)?
+}
+
+/// Submit the brief: save `text` as a version, send it (or what changed) to the item's worker, and
+/// open the worker, starting it the first time.
+#[tauri::command]
+pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String) -> Result<Session, String> {
+    check_slug(&slug)?;
+    if text.trim().is_empty() {
+        return Err("the brief is empty: say what you want done".into());
+    }
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let tools = s.tools();
+        crate::itemdoc::ensure(&tools, &s.store, &slug)?;
+        crate::itemdoc::write_brief(&tools, &s.store, &slug, &text)?;
+        flow::submit_brief(&s.store, &slug, &text)?;
+        session::open_item(&s.store, &tools, &s.herdr(), &slug).map_err(err)
     })
     .await
     .map_err(err)?

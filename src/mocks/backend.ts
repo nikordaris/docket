@@ -136,7 +136,25 @@ export const handlers = {
     return left;
   },
   sessionAlive: ({ slug }, s) => s.agents.some((a) => a.slug === slug && a.status !== "unknown") || !!findItem(s, slug)?.session,
-  readFlow: ({ slug }, s) => structuredClone(flowOf(s, slug)),
+  readFlow: ({ slug }, s) => {
+    // Like Docket, the brief starts as the source's copy of the item.
+    const f = flowOf(s, slug);
+    f.brief ??= (s.docs[slug] ?? []).find((d) => d.name === "item.md")?.content || `# ${item(s, slug).title}\n`;
+    return structuredClone(f);
+  },
+  saveBrief: ({ slug, text }, s) => {
+    flowOf(s, slug).brief = text;
+    changed("items-changed");
+  },
+  submitBrief: ({ slug, text }, s) => {
+    if (!text.trim()) throw new Error("the brief is empty: say what you want done");
+    const f = flowOf(s, slug);
+    f.brief = text;
+    f.briefSubmitted = text;
+    f.started = true;
+    changed("items-changed");
+    return startSession(s, slug);
+  },
   startItem: ({ slug }, s) => {
     flowOf(s, slug).started = true;
     return startSession(s, slug);
