@@ -2,7 +2,8 @@
 // evidence. Once you approve the plan, Claude builds it and keeps this doc. When it stops, the doc
 // waits for you like the plan did: comment on it or edit it to say how the work should be, then
 // "No, keep building" sends your comments and edits, and Claude changes the code to match the doc.
-// "Accept" accepts the work as the doc says it is (`lib/flow.ts`, `awaitingReview`).
+// "Accept" accepts the work as the doc says it is (`lib/flow.ts`, `awaitingReview`), and tells the
+// session, whose docket skill publishes it by default (`src-tauri/src/events.rs`).
 
 import { api, ITEM_DOC, type AgentState, type Flow } from "./lib/api";
 import { DocPane } from "./DocPane";
@@ -11,14 +12,17 @@ import { awaitingReview, docThreads, queued } from "./lib/flow";
 
 export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState["status"] | null; onChanged: () => void }) {
   const { slug, flow, status } = props;
-  const building = flow.mode !== null && flow.started && status === "working";
+  const working = flow.mode !== null && flow.started && status === "working";
+  const building = working && !flow.accepted;
   const waiting = awaitingReview(flow, status);
   const unsent = queued(flow);
   const sends = [unsent > 0 && yourComments(unsent), flow.docEdited && "your edits to the doc"].filter(Boolean).join(" and ");
   const state = building
     ? "Claude is building the plan. This doc says what it built, and why, as it goes."
     : flow.accepted
-      ? "You accepted the work as this doc says it is."
+      ? working
+        ? "You accepted the work. Claude is publishing it: by default, opening or updating its pull request."
+        : "You accepted the work as this doc says it is."
       : waiting
         ? "Claude has stopped: review what it built. Comment on the doc or edit it to say how the work should be, or accept it."
         : flow.mode !== null
@@ -30,11 +34,11 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
       {state && (
         <div className="plan-bar">
           <span className="muted">
-            {building && <span className="dot busy pulse" />} {state}
+            {working && <span className="dot busy pulse" />} {state}
           </span>
           {waiting && (
             <DecisionButton
-              choices={[{ label: "Accept", detail: "Accept the work as this doc says it is.", run: () => api.acceptWork(slug) }]}
+              choices={[{ label: "Accept", detail: "Accept the work as this doc says it is, and have Claude publish it: open or update its pull request.", run: () => api.acceptWork(slug) }]}
               keep={{
                 label: "No, keep building",
                 detail: `Sends ${sends}; Claude changes the code to match the doc.`,

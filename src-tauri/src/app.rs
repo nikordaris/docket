@@ -700,8 +700,7 @@ pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flo
             return Err("there's no plan to approve yet".to_string());
         }
         flow::approve(&s.store, &slug, approval)?;
-        let plan = flow::doc_dir(&s.store, &slug).join(crate::itemdoc::PLAN);
-        let prompt = flow::approved_prompt(&plan, approval);
+        let prompt = flow::approved_prompt(&s.store, &slug, approval)?;
         if approval.keeps_context() {
             return flow::enqueue_prompt(&s.store, &slug, prompt).map(|_| false);
         }
@@ -716,13 +715,11 @@ pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flo
 #[tauri::command]
 pub fn keep_planning(state: State<AppState>, slug: String) -> Result<usize, String> {
     check_slug(&slug)?;
-    match flow::submit_with(&state.0.store, &slug, Some(flow::KEEP_PLANNING))? {
-        0 => Err("comment on the plan first, to say what to change".into()),
-        n => Ok(n),
-    }
+    flow::keep_planning(&state.0.store, &slug)
 }
 
-/// "Accept": you accept the work as the item doc says it is now. Nothing is sent to the session.
+/// "Accept": you accept the work as the item doc says it is now, and the session gets the
+/// `work.accepted` event (by default: publish it, opening or updating its pull request).
 #[tauri::command]
 pub fn accept_work(state: State<AppState>, slug: String) -> Result<(), String> {
     check_slug(&slug)?;

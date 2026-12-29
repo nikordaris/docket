@@ -31,8 +31,16 @@
 //!
 //! Once Claude stops building, you review the item doc: [`accept`] accepts the work as the doc says
 //! it is (it stays accepted while the doc stays that text), and [`keep_building`] sends your
-//! comments and your edits to the doc (since Claude last wrote it, `itemdoc::your_edits`) with
-//! [`KEEP_BUILDING`]: the doc is the state you want, so the session changes the code to match.
+//! comments and your edits to the doc (since Claude last wrote it, `itemdoc::your_edits`): the doc
+//! is the state you want, so the session changes the code to match. Accept also tells the session,
+//! which by default publishes the work (opens or updates its pull request).
+//!
+//! # Buttons send events
+//!
+//! What each button tells the session (Submit brief, approving the plan, "No, keep planning",
+//! Accept, "No, keep building") is an event rendered from the docket's skill for it, so a docket
+//! can change what happens; see `events.rs`. Docket's own state changes (the mode, what you
+//! accepted) happen here, in code, whatever the skill says.
 //!
 //! # Comments
 //!
@@ -281,31 +289,35 @@ pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
     write_flow(store, slug, &f)
 }
 
-/// What the session is told after your approval. Keeping context, it's the same session, still in
-/// plan mode: calling ExitPlanMode again goes through (`plan_hook.py` answers Claude's approval with
-/// your mode). Clearing context, it's a new session already in your mode.
-pub fn approved_prompt(plan: &Path, a: Approval) -> String {
+/// What the session is told after your approval: the `plan.approved` event (see `events.rs`).
+/// Keeping context, it's the same session, still in plan mode: calling ExitPlanMode again goes
+/// through (`plan_hook.py` answers Claude's approval with your mode). Clearing context, it's a new
+/// session already in your mode.
+pub fn approved_prompt(store: &Store, slug: &str, a: Approval) -> Result<String, String> {
+    let dir = doc_dir(store, slug);
     let edits = if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" };
-    let start = if a.keeps_context() {
-        format!(
-            "The user approved the plan in Docket, with {edits} edits. Read the plan again ({}): it may include their \
-             edits. Then call ExitPlanMode with it; this time it goes through without asking and leaves plan mode.",
-            plan.display()
-        )
-    } else {
-        format!(
-            "The user approved the plan ({}), and this new session runs with {edits} edits. The plan is all you start \
-             from: read it first.",
-            plan.display()
-        )
-    };
-    format!("{start} Then build it, and keep the item doc as the record of what was built and why, including what changed from the plan.")
+    let data = serde_json::json!({
+        "plan": dir.join(PLAN), "doc": dir.join(DOC), "mode": a.mode(), "edits": edits, "sameSession": a.keeps_context(),
+    });
+    crate::events::prompt(store, slug, crate::events::PLAN_APPROVED, data)
 }
 
-/// What the session is told when you choose "No, keep planning". Your queued comments, which say
-/// what to change, go in the same batch (`submit_with`).
-pub const KEEP_PLANNING: &str = "The user chose to keep planning: their comments below say what to change. Reply to \
-     each, revise the plan, then present it again with ExitPlanMode.";
+/// "No, keep planning": send your queued comments, which say what to change, with the
+/// `plan.changes_requested` event. Returns how many went; refuses when none is queued.
+pub fn keep_planning(store: &Store, slug: &str) -> Result<usize, String> {
+    if !has_queued(store, slug) {
+        return Err("comment on the plan first, to say what to change".into());
+    }
+    let data = serde_json::json!({ "plan": doc_dir(store, slug).join(PLAN) });
+    let prompt = crate::events::prompt(store, slug, crate::events::PLAN_CHANGES_REQUESTED, data)?;
+    submit_with(store, slug, Some(&prompt))
+}
+
+/// Whether you have comments or replies waiting for Submit.
+fn has_queued(store: &Store, slug: &str) -> bool {
+    let _g = lock();
+    read_comments(store, slug).threads.iter().any(|t| t.messages.iter().any(|m| m.state == MsgState::Queued))
+}
 
 /// A new thread's first message.
 #[derive(Debug, Clone, Deserialize)]
@@ -420,37 +432,51 @@ pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
     read(store, slug).review_sent.as_deref() == Some(now)
 }
 
-/// "Accept": you accept the work as the item doc (`text`) says it is now.
+/// "Accept": you accept the work as the item doc (`text`) says it is now, and the session gets the
+/// `work.accepted` event, whose default skill publishes it: pushes, and opens the pull request or
+/// updates the one already open, with the line that files it under the item (`Closes
+/// <repo>#<issue>` for a GitHub issue).
 pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let tags = item.effective_tags();
+    let closes = match (tags.get("repo"), tags.get("issue")) {
+        (Some(repo), Some(n)) => format!("Closes {repo}#{n}"),
+        _ => String::new(),
+    };
+    let dir = doc_dir(store, slug);
+    let data = serde_json::json!({
+        "doc": dir.join(DOC),
+        "plan": dir.join(PLAN),
+        "closes": closes,
+        "prs": item.payload.get("prs").cloned().unwrap_or(serde_json::json!([])),
+    });
+    let prompt = crate::events::prompt(store, slug, crate::events::WORK_ACCEPTED, data)?;
     let _g = lock();
     let mut f = read(store, slug);
     f.accepted = Some(text.to_string());
-    write_flow(store, slug, &f)
+    write_flow(store, slug, &f)?;
+    enqueue_prompt(store, slug, prompt)
 }
 
-/// What the session is told when you choose "No, keep building" on the item doc.
-pub const KEEP_BUILDING: &str = "The user reviewed what you built and chose to keep building. The item doc is the \
-     state they want the work in: their comments and edits to it below say what to change. Reply to each comment, \
-     change the code so it matches the doc, update the doc to say what you changed and why, then stop.";
-
 /// "No, keep building": send your queued comments, and your edits to the item doc (`edits`: the doc
-/// as Claude last wrote it, and now), in one batch led by [`KEEP_BUILDING`]. Returns how many
-/// comments went; refuses when there's neither a comment nor an edit to send.
+/// as Claude last wrote it, and now), in one batch led by the `work.changes_requested` event: the
+/// doc is the state you want, so the session changes the code to match. Returns how many comments
+/// went; refuses when there's neither a comment nor an edit to send.
 pub fn keep_building(store: &Store, slug: &str, edits: Option<(String, String)>) -> Result<usize, String> {
-    let mut prompt = KEEP_BUILDING.to_string();
-    if let Some((before, now)) = &edits {
-        let diff = similar::TextDiff::from_lines(before.as_str(), now.as_str())
+    if edits.is_none() && !has_queued(store, slug) {
+        return Err("comment on the doc or edit it first, to say what to change".into());
+    }
+    let diff = edits.as_ref().map(|(before, now)| {
+        similar::TextDiff::from_lines(before.as_str(), now.as_str())
             .unified_diff()
             .context_radius(2)
             .header("item doc (as you wrote it)", "item doc (as the user wants it)")
-            .to_string();
-        prompt.push_str(&format!("\n\nThe user's edits to the item doc ({DOC}):\n\n```diff\n{diff}```"));
-    }
+            .to_string()
+    });
+    let data = serde_json::json!({ "doc": doc_dir(store, slug).join(DOC), "diff": diff });
+    let prompt = crate::events::prompt(store, slug, crate::events::WORK_CHANGES_REQUESTED, data)?;
     let n = submit_with(store, slug, Some(&prompt))?;
     if n == 0 {
-        if edits.is_none() {
-            return Err("comment on the doc or edit it first, to say what to change".into());
-        }
         enqueue_prompt(store, slug, prompt)?;
     }
     if let Some((_, now)) = edits {
@@ -490,36 +516,20 @@ pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
 pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, String> {
     let _g = lock();
     let mut f = read(store, slug);
-    let prompt = match (&f.brief, f.started()) {
+    let diff = match (&f.brief, f.started()) {
         (Some(old), true) if old == text => return Ok(false),
-        (Some(old), true) => brief_changed_prompt(old, text),
-        _ => brief_prompt(text),
+        (Some(old), true) => {
+            Some(similar::TextDiff::from_lines(old.as_str(), text).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string())
+        }
+        _ => None,
     };
+    let data = serde_json::json!({ "brief": doc_dir(store, slug).join(BRIEF), "diff": diff });
+    let prompt = crate::events::prompt(store, slug, crate::events::BRIEF_SUBMITTED, data)?;
     f.started = true;
     f.brief = Some(text.to_string());
     write_flow(store, slug, &f)?;
     enqueue_prompt(store, slug, prompt)?;
     Ok(true)
-}
-
-/// What the session gets when the brief starts its work.
-pub fn brief_prompt(text: &str) -> String {
-    format!(
-        "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item, research what you \
-         need, and plan the work. When the plan is ready, present it with ExitPlanMode: Docket shows it to the user as \
-         the item's Plan doc, where they comment on it and approve it.\n\n<brief>\n{}\n</brief>",
-        text.trim_end()
-    )
-}
-
-/// What a running session gets when the brief changes: the change as a unified diff.
-pub fn brief_changed_prompt(old: &str, new: &str) -> String {
-    let diff = similar::TextDiff::from_lines(old, new).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string();
-    format!(
-        "The user changed the brief ({BRIEF}) and submitted it again. Take the change into the plan and the work, \
-         and say in this chat what it changes.\n\n```diff\n{}```",
-        diff
-    )
 }
 
 /// The user ended the item's session: Start shows again, and starting sends a new session the opening
@@ -944,22 +954,22 @@ mod tests {
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap());
         assert!(read(&store, SLUG).started(), "the session starts");
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
-        assert!(p.contains("submitted the brief") && p.contains("<brief>\n# Login\n\nKeep sessions.\n</brief>"), "{p}");
+        assert!(p.starts_with("Docket event `brief.submitted`") && p.contains("submitted the brief"), "{p}");
+        assert!(p.contains("\"diff\": null") && p.contains(BRIEF), "the whole brief, by its file: {p}");
         assert!(!submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap(), "no change, nothing sent");
         assert!(claim(&store, SLUG).is_none());
 
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
         assert!(p.contains("changed the brief"), "{p}");
-        assert!(p.contains("-Keep sessions.\n+Keep sessions for a week.\n"), "{p}");
-        assert!(!p.contains("<brief>"), "only the change");
+        assert!(p.contains("-Keep sessions.\\n+Keep sessions for a week.\\n"), "{p}");
         let v = view(&store, SLUG, None, vec![], Some("x".into()));
         assert_eq!((v.brief.as_deref(), v.brief_submitted.as_deref()), (Some("x"), Some("# Login\n\nKeep sessions for a week.\n")));
 
         // A new session after End session gets the whole brief again, changed or not.
         end(&store, SLUG).unwrap();
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
-        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>"));
+        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("\"diff\": null"));
     }
 
     #[test]
@@ -968,7 +978,7 @@ mod tests {
         start(&store, SLUG).unwrap();
         claim(&store, SLUG);
         assert!(submit_brief(&store, SLUG, "# Login\n").unwrap());
-        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>\n# Login\n</brief>"));
+        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("\"diff\": null"));
     }
 
     #[test]
@@ -1011,13 +1021,13 @@ mod tests {
     #[test]
     fn keep_planning_sends_your_queued_comments_with_word_to_revise_the_plan() {
         let (_t, store) = setup();
-        assert_eq!(submit_with(&store, SLUG, Some(KEEP_PLANNING)).unwrap(), 0);
+        assert!(keep_planning(&store, SLUG).unwrap_err().contains("comment on the plan"));
         assert!(!has_outbox(&store, SLUG), "no comments, nothing sent");
         let t = add_comment(&store, SLUG, comment("split it in two"), Author::You).unwrap();
-        assert_eq!(submit_with(&store, SLUG, Some(KEEP_PLANNING)).unwrap(), 1);
+        assert_eq!(keep_planning(&store, SLUG).unwrap(), 1);
         let b = claim(&store, SLUG).unwrap();
         let text = render_batch(&b, &doc_dir(&store, SLUG));
-        assert!(text.starts_with(KEEP_PLANNING) && text.contains("ExitPlanMode"), "{text}");
+        assert!(text.starts_with("Docket event `plan.changes_requested`") && text.contains("ExitPlanMode"), "{text}");
         assert!(text.contains(&format!("Thread {}", t.id)) && text.contains("User [new]: split it in two"), "{text}");
     }
 
@@ -1031,19 +1041,27 @@ mod tests {
         assert_eq!(keep_building(&store, SLUG, Some(edits)).unwrap(), 0);
         let b = claim(&store, SLUG).unwrap();
         let text = render_batch(&b, &doc_dir(&store, SLUG));
-        assert!(text.starts_with(KEEP_BUILDING) && text.contains("+A queue, with retries."), "{text}");
+        assert!(text.starts_with("Docket event `work.changes_requested`") && text.contains("+A queue, with retries."), "{text}");
         assert!(review_sent(&store, SLUG, "A queue, with retries.\n"));
         // Comments go in the same batch as the prompt.
         let t = add_comment(&store, SLUG, comment("retry three times"), Author::You).unwrap();
         assert_eq!(keep_building(&store, SLUG, None).unwrap(), 1);
         let text = render_batch(&claim(&store, SLUG).unwrap(), &doc_dir(&store, SLUG));
-        assert!(text.starts_with(KEEP_BUILDING) && text.contains(&format!("Thread {}", t.id)), "{text}");
+        assert!(text.starts_with("Docket event `work.changes_requested`") && text.contains(&format!("Thread {}", t.id)), "{text}");
     }
 
     #[test]
     fn the_work_is_accepted_while_the_doc_stays_as_you_accepted_it() {
         let (_t, store) = setup();
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.tags.insert("repo".into(), "acme/api".into());
+        i.tags.insert("issue".into(), "12".into());
+        store.write_item(&i).unwrap();
         accept(&store, SLUG, "# Built\n").unwrap();
+        // The session is told, to publish it with the line that files the PR under the issue.
+        let p = claim(&store, SLUG).unwrap().prompt.unwrap();
+        assert!(p.starts_with("Docket event `work.accepted`") && p.contains("gh pr create"), "{p}");
+        assert!(p.contains("\"closes\": \"Closes acme/api#12\""), "{p}");
         assert!(view(&store, SLUG, Some("# Built\n".into()), vec![], None).accepted);
         assert!(!view(&store, SLUG, Some("# Built\n\nMore.\n".into()), vec![], None).accepted, "it changed since");
     }

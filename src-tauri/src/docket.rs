@@ -124,9 +124,11 @@ pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
     Ok(rec)
 }
 
-/// Docket `name`'s default agents (`agents/`), leaving the user's own files alone.
+/// Docket `name`'s default agents (`agents/`) and event skills (`.claude/skills/`, see
+/// `events.rs`), leaving the user's own files alone.
 pub fn ensure_agents(store: &Store, name: &str) -> std::io::Result<()> {
-    crate::agent::ensure_defaults(store, name)
+    crate::agent::ensure_defaults(store, name)?;
+    crate::events::ensure_skills(&store.docket_dir(name).join(crate::events::SKILLS))
 }
 
 /// Check the request and record the instance as `creating`. Fast; call [`add`] next.

@@ -76,7 +76,8 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
 - The item doc, the plan, the brief and their history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
-  comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs).
+  comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs). What the buttons tell
+  the session, through each docket's skills: [`events.rs`](src-tauri/src/events.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).

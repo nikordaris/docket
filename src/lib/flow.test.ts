@@ -70,6 +70,8 @@ describe("the tracker", () => {
     const accepted = flow({ ...built, accepted: true });
     expect(awaitingReview(accepted, "idle")).toBe(false);
     expect(stepState(accepted, "review", "idle")).toEqual({ text: "Accepted", done: true, busy: false });
+    // Accept tells the session, which publishes the work by default.
+    expect(stepState(accepted, "review", "working")).toEqual({ text: "Publishing", done: true, busy: true });
   });
 
   it("shows the step you chose while it's open, else the current one; old views fall back", () => {

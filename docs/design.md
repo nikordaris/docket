@@ -56,7 +56,8 @@ Once the plan is approved, the Plan step is done and Review is current. Review i
 
 - While Claude builds, Review shows Building. When it stops, the doc waits for the human the way the plan did.
 - The doc is now the desired state of the finished work. The human comments on it or edits it to say how the work should be.
-- The same split button decides: Accept accepts the work as the doc says it is. "No, keep building" sends the comments and the edits, and the session changes the code to match the doc, updates the doc, and stops again.
+- The same split button decides: Accept accepts the work as the doc says it is, and the session publishes it (by default it opens the item's pull request, or updates the one already open). "No, keep building" sends the comments and the edits, and the session changes the code to match the doc, updates the doc, and stops again.
+- Each button that tells the session something sends an event, which a skill in the docket's `.claude/skills/on-<event>/` handles. Docket ships a default for each; editing a docket's skill changes what that button does for its items, such as how it publishes.
 
 * Each item lists its running sessions in the Claude panel's Sessions switcher.
 * All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's session. Selecting an item switches the panel to its session; the breadcrumb goes back to the orchestrator.

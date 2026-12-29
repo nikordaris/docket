@@ -63,8 +63,8 @@ export function stepState(flow: Flow, step: View, status: AgentState["status"] |
       return s(flow.started ? "Being planned" : "Not yet");
     case "review":
       if (!reviewOpen(flow)) return s("Once you approve the plan");
+      if (flow.accepted) return working ? s("Publishing", true, true) : s("Accepted", true);
       if (flow.mode !== null && working) return s("Building", false, true);
-      if (flow.accepted) return s("Accepted", true);
       if (flow.doc === null) return s("Not yet");
       return s(flow.mode !== null ? "Waiting for you" : unread(flow) ? "New for you" : "Up to date");
   }
