@@ -27,7 +27,8 @@ const ask = vi.hoisted(() => ({ ask: vi.fn(async () => true) }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
 vi.mock("./lib/ask", () => ask);
 vi.mock("./Viewer", () => ({ DocView: ({ doc }: { doc: { content: string } }) => <div>source doc: {doc.content}</div> }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+const openUrl = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
 import { ItemTab } from "./ItemTab";
 import { SessionsMenu } from "./SessionTree";
@@ -83,9 +84,17 @@ afterEach(() => {
 });
 
 describe("ItemTab", () => {
+  it("links to where the item came from, left of the steps, as GH:#1", () => {
+    render(
+      <ItemTab item={{ ...item, tags: { url: "https://github.com/o/r/issues/1" } }} flow={flow()} view={undefined} onView={vi.fn()} states={[]} shown={ORCHESTRATOR} onShow={vi.fn()} onChanged={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "GH:#1" }));
+    expect(openUrl).toHaveBeenCalledWith("https://github.com/o/r/issues/1");
+  });
+
   it("tracks Brief → Plan → Review, opening on the brief until the session starts", () => {
     tab(flow());
-    expect(screen.getByRole("navigation", { name: "Item progress" }).textContent).toBe("1BriefDraft2PlanNot yet3ReviewOnce you approve the planHistory");
+    expect(screen.getByRole("navigation", { name: "Item progress" }).textContent).toBe("GH:#11BriefDraft2PlanNot yet3ReviewOnce you approve the planHistory");
     expect((viewButton(/Review/) as HTMLButtonElement).disabled).toBe(true);
     expect(viewButton(/Brief/).getAttribute("aria-current")).toBe("page");
     expect(viewButton(/Brief/).closest("li")?.className).toContain("current");

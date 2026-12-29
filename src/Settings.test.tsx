@@ -21,12 +21,18 @@ vi.mock("./Term", () => ({
 vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
 vi.mock("./Setup", () => ({ ToolsSection: () => null }));
 
-import { SettingsPage, useSettingsSession } from "./Settings";
+import { AgentChat, SettingsPage, useSettingsSession } from "./Settings";
 
-/** What App does: the session hook, kept while Settings is hidden, and the page showing it. */
+/** What App does: the session hook, kept while Settings is hidden; the page, and the session in
+ * the Claude panel. */
 function Settings({ active }: { active: boolean }) {
   const s = useSettingsSession(active);
-  return active ? <SettingsPage session={s} /> : null;
+  return active ? (
+    <>
+      <SettingsPage />
+      <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} />
+    </>
+  ) : null;
 }
 
 describe("Settings", () => {
@@ -43,18 +49,8 @@ describe("Settings", () => {
         <Settings active />
       </StrictMode>,
     );
-    await screen.findByText("term:dk-settings (watching)");
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the session read-only until you choose to type", async () => {
-    api.openSettingsSession.mockResolvedValue("dk-settings");
-    render(<Settings active />);
-    await screen.findByText("term:dk-settings (watching)");
-    fireEvent.click(screen.getByRole("button", { name: "Type" }));
     await screen.findByText("term:dk-settings (typing)");
-    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
-    await screen.findByText("term:dk-settings (watching)");
+    expect(api.openSettingsSession).toHaveBeenCalledTimes(1);
   });
 
   it("starts again on request after the session ends", async () => {

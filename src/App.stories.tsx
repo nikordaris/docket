@@ -481,8 +481,8 @@ export const SourcePage: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["source:web-app"] }),
-      "docket.active": JSON.stringify({ "docket:web-app": "source:web-app" }),
+      "docket.openTabs": JSON.stringify(["docket:web-app", "source:web-app:web-app"]),
+      "docket.activeTab": "source:web-app:web-app",
     },
   }),
 };
@@ -492,8 +492,8 @@ export const WorkspaceError: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["workspace:design-system"] }),
-      "docket.active": JSON.stringify({ "docket:web-app": "workspace:design-system" }),
+      "docket.openTabs": JSON.stringify(["docket:web-app", "workspace:web-app:design-system"]),
+      "docket.activeTab": "workspace:web-app:design-system",
     },
   }),
 };

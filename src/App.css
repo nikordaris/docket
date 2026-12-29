@@ -259,6 +259,8 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .ftab.on { background: var(--bg); }
 .ftab.on button { color: var(--text); }
 .ftab .x { padding: 0 6px 0 0; font-size: 14px; line-height: 1; }
+/* Long item titles don't crowd out the other tabs; the full title is the tooltip. */
+.ftab button:not(.x) { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .file-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .file-editor .cm-host { flex: 1; min-height: 0; overflow: hidden; }
 .file-editor .cm-editor { height: 100%; font-size: 12px; }
@@ -324,6 +326,9 @@ tr.reviewing td { background: var(--sel); }
 .track-label { white-space: nowrap; }
 .track-step.current .track-state { color: var(--accent); }
 .tracker .step-action { display: flex; gap: 6px; flex-shrink: 0; }
+/* The item's home: where it came from (GH:#50), a link to it, left of the steps. */
+.tracker .item-source { flex-shrink: 0; font-weight: 600; font-family: var(--mono, ui-monospace, monospace); padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+.tracker button.item-source:hover { border-color: var(--accent); }
 /* A narrow viewer keeps the step names and drops where each stands (the step's own view says it). */
 .tracker { container-type: inline-size; }
 @container (max-width: 480px) {
@@ -398,9 +403,6 @@ mark.anchor.active { background: color-mix(in srgb, var(--warn) 45%, transparent
 .session-status { margin-left: auto; font-size: 12px; }
 .session-tree.empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 /* The Settings page's plugin-writing session. */
-.plugin-session-head { display: flex; gap: 12px; align-items: baseline; }
-.plugin-session-head .watch-toggle { margin-left: auto; }
-.session-box { height: 320px; display: flex; flex-direction: column; background: var(--term); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .chat-pane[hidden] { display: none; }
 /* A narrow item pane (chat and files open): the threads column gives the doc more room. */
 .step-body { container-type: inline-size; }

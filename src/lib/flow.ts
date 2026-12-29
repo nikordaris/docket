@@ -6,8 +6,8 @@ import { ITEM_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type Item, 
  * which you refine and approve, and the review of what was built (the item doc). They go one way,
  * and where an item is comes from its docs, not its session: Brief until there's a plan, Plan until
  * you approve it, then Review, where every later round happens (`stage`). A step you've passed
- * stays open to read, read-only; only Start over goes back. The source's copy of the item has its
- * own viewer tab, and sessions are in the Claude panel. */
+ * stays open to read, read-only; only Start over goes back. The item header links to where the
+ * item came from, and sessions are in the Claude panel. */
 export type View = "brief" | "plan" | "review";
 export const VIEWS: View[] = ["brief", "plan", "review"];
 export const STEP_LABEL: Record<View, string> = { brief: "Brief", plan: "Plan", review: "Review" };

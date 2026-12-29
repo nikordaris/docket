@@ -8,11 +8,13 @@
 // item's docs (`lib/flow.ts`, `stage`): a step you've passed opens read-only, and only Start over
 // goes back. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
-// history, behind its History button. The source's copy of the item is its own viewer tab, and the item's sessions are in
-// the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
+// history, behind its History button. Left of the steps, the item's source and id (`GH:#50`) link to
+// where it came from. The item's sessions are in the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
 // header, which brings it up in the panel.
 
 import { useEffect, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { sourceLabel } from "./lib/tabs";
 import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Item } from "./lib/api";
 import { BriefPane } from "./BriefPane";
 import { PlanPane } from "./PlanPane";
@@ -91,6 +93,15 @@ export function ItemTab(props: {
         )}
       </header>
       <nav className="tracker" aria-label="Item progress">
+        {item.tags.url ? (
+          <button className="link item-source" onClick={() => openUrl(item.tags.url!)} title={`Open ${item.id} where it came from: ${item.tags.url}`}>
+            {sourceLabel(item)}
+          </button>
+        ) : (
+          <span className="item-source muted" title={item.id}>
+            {sourceLabel(item)}
+          </span>
+        )}
         <ol>
           {VIEWS.map((v, i) => {
             const st = flow ? stepState(flow, v, status) : { text: "", done: false, busy: false };

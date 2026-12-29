@@ -60,7 +60,8 @@ Once the plan is approved, the Plan step is done and Review is current. Review i
 - Each button that tells the session something sends an event, which a skill in the docket's `.claude/skills/on-<event>/` handles. Docket ships a default for each; editing a docket's skill changes what that button does for its items, such as how it publishes.
 
 * Each item lists its running sessions in the Claude panel's Sessions switcher.
-* All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's session. Selecting an item switches the panel to its session; the breadcrumb goes back to the orchestrator.
+* The content panel has one strip of tabs, and every tab closes. Clicking an item opens it as a tab at the end of the strip, and several items can be open at once; dockets' overviews, their sources and Settings open as tabs the same way. An item's header starts with where it came from (`GH:#1234`), a link to it at its source.
+* All chat happens in one Claude panel, which follows the tab shown: an item's tab shows its session, the Settings tab the Settings session, anything else the orchestrator. A breadcrumb in its header goes back to the orchestrator.
 * The human types to two sessions: the orchestrator, about the app and across dockets, and an item's session, about that item. That keeps each session's history about its own scope: the orchestrator's isn't filled with one item's back-and-forth.
 * The orchestrator can still pass a message to an item's session when the human asks, so one chat can manage many items at once.
 
