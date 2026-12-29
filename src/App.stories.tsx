@@ -294,6 +294,19 @@ export const ItemNoSession: Story = {
   },
 };
 
+/** While a session is ending (deleting its folders takes a while), the panel says so and offers
+ * nothing for it: no Open, End session or Start over. */
+export const ItemEndingSession: Story = {
+  parameters: demo({ state: (s) => void (s.endPending = true), storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("button", { name: "End session" }));
+    await c.findByText("Ending the item's session…");
+    expect(c.queryByRole("button", { name: /(re)?open session|end session|start over/i })).toBeNull();
+  },
+};
+
 /** Ending a started item's session keeps the item where it was: no Submit brief again, and Open
  * session picks it up. */
 export const ItemEndSession: Story = {

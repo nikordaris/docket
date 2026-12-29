@@ -552,6 +552,7 @@ case "$1" in
     if [ -f $CTL/prepare.out ]; then cat $CTL/prepare.out; else mkdir -p wt/one; printf '{{"dirs":["%s/wt/one"],"context":"repo at wt/one"}}' "$PWD"; fi ;;
   release)
     cat > release.in
+    touch $CTL/release.started; while [ -f $CTL/release.hold ]; do sleep 0.02; done
     [ -f $CTL/release.fail ] && {{ echo "worktree busy" >&2; exit 4; }}
     rm -rf wt/one ;;
 esac

@@ -137,7 +137,12 @@ export const handlers = {
     s.selections[slug] = null;
   },
   openItem: ({ slug }, s) => startSession(s, slug),
-  closeItem: ({ slug }, s) => closeSession(s, slug),
+  closeItem: ({ slug }, s) => {
+    if (!s.endPending) return closeSession(s, slug);
+    s.agents = s.agents.filter((a) => a.slug !== slug);
+    void emit("agent-status", structuredClone(s.agents));
+    return new Promise<string[]>(() => {});
+  },
   startOver: ({ slug }, s) => {
     const left = closeSession(s, slug);
     if (flowOf(s, slug).doc !== null)

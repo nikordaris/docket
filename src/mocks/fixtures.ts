@@ -34,6 +34,8 @@ export interface State {
   update: UpdateStatus;
   /** Tools whose check never finishes, to show a row still checking. */
   toolsPending?: string[];
+  /** Ending a session never finishes, to show one ending: Claude has exited, its folders remain. */
+  endPending?: boolean;
   /** Each item's doc and threads; items not listed have no doc yet. */
   flows: Record<string, Flow>;
   /** Each item doc's versions, newest first, with their text. */

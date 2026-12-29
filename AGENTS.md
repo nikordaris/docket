@@ -10,7 +10,7 @@ setup and the code layout.
 
 | What | Command |
 | --- | --- |
-| Run the app | `npm run dev`: isolated data in `.docket-dev/`, Herdr session `docket-dev`. Never `npm run tauri dev`, which uses the real `~/.docket`. |
+| Run the app | `npm run dev`: isolated data in `.docket-dev/`, a Herdr session per checkout. `npm run dev:stop` ends the Claude sessions it leaves running. Never `npm run tauri dev`, which uses the real `~/.docket`. |
 | Typecheck | `npx tsc --noEmit` |
 | JS and plugin tests | `npm test` |
 | Rust tests | `(cd src-tauri && cargo test --lib)` |

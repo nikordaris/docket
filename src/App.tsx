@@ -105,6 +105,19 @@ export default function App() {
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
   /** The item's session, which the Claude panel shows while the item is selected. */
   const [chat, setChat] = useState<Chat>({ state: "none" });
+  // The item whose session is being ended. Claude exits first and deleting its folders takes a
+  // while, so the panel offers nothing for the session until that's done.
+  const [ending, setEnding] = useState<string | null>(null);
+  const whileEnding = async (slug: string, end: () => Promise<void>) => {
+    setEnding(slug);
+    try {
+      await end();
+    } catch (e) {
+      setChat({ state: "error", msg: String(e) });
+    } finally {
+      setEnding((s) => (s === slug ? null : s));
+    }
+  };
   /** What the Claude panel shows (see `lib/panel.ts`). */
   const [panel, setPanel] = useState<PanelTarget>(ORCHESTRATOR);
   /** A legacy agent session under it, shown read-only (Watch, the default) instead of typed into. */
@@ -348,7 +361,7 @@ export default function App() {
       (b ? `The item stays in docket ${b.name} with its notes, brief, plan and review. Opening a session again prepares its folders fresh.` : "Its notes, brief, plan and review are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
-    try {
+    await whileEnding(slug, async () => {
       const problems = await api.closeItem(slug);
       if (problems.length && b) {
         // The folders stay on record, so End session can retry once the problem is fixed.
@@ -367,9 +380,7 @@ export default function App() {
       } else {
         setChat({ state: "none" });
       }
-    } catch (e) {
-      setChat({ state: "error", msg: String(e) });
-    }
+    });
     loadItems();
     // The item stays where it was; Open session picks it up again.
     loadItem();
@@ -388,12 +399,10 @@ export default function App() {
       (item.docket?.dirs.length ? `It also deletes the item's working folders:\n${item.docket.dirs.join("\n")}\n\n` : "") +
       "The item and its source text stay. Start then plans it afresh.";
     if (!(await ask(msg, "Start over"))) return;
-    try {
+    await whileEnding(item.slug, async () => {
       const problems = await api.startOver(item.slug);
       setChat(problems.length ? { state: "error", msg: `Started over, but cleanup failed: ${problems.join("; ")}` } : { state: "none" });
-    } catch (e) {
-      setChat({ state: "error", msg: String(e) });
-    }
+    });
     loadItems();
     loadItem();
   };
@@ -406,6 +415,12 @@ export default function App() {
   const sessionPane = (it: Item) => {
     const c = chat;
     const alive = agentStates.some((a) => a.slug === it.slug && !a.task);
+    if (ending === it.slug)
+      return (
+        <div className="chat-empty">
+          <p>Ending the item's session…</p>
+        </div>
+      );
     return c.state === "live" ? (
       <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} onExit={() => setChat({ state: "ended" })} />
     ) : (
@@ -477,12 +492,12 @@ export default function App() {
       {shown.kind === "worker" && item && (
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
-          {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
+          {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && ending !== item.slug && (
             <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
               End session
             </button>
           )}
-          {chat.state !== "opening" && (flow?.started || flow?.doc != null || chat.state === "live" || !!item.session) && (
+          {chat.state !== "opening" && ending !== item.slug && (flow?.started || flow?.doc != null || chat.state === "live" || !!item.session) && (
             <button className="end-session" onClick={startOver} title="End the session and forget its plan, doc, notes and comments, to plan the item afresh">
               Start over
             </button>

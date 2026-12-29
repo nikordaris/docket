@@ -6,8 +6,8 @@
 //!
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
-//! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
-//! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
+//! (`npm run dev` uses one per checkout, so dev never touches the installed app's agents or another
+//! checkout's: agent names don't say which store they belong to). Agents are named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
 //! Settings. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
 //! the item is in (`flow.rs`), given as `--permission-mode` as well as in the settings. Approving
 //! the plan keeps the same session, which leaves plan mode itself (`plan_hook.py`), unless you
@@ -17,12 +17,30 @@
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
 //! `docket.title` and `docket.task` ([`item_labels`]). These are set when the agent starts and
 //! again each time the item is opened, so a renamed item shows its new title on the next open.
+//!
+//! Starting and ending an item's session take several steps, some slow (deleting a worktree), so
+//! [`open_item`], [`restart_item`], [`close_item`] and [`start_over`] run one at a time per item
+//! ([`item_lock`]). Without that, a session opened while the last one was still ending kept running
+//! with its worktree deleted and no session on the item. Other changes to an item don't wait.
+//! [`sweep`] repairs what still slips through (the app quit halfway, say) at the next start.
+//! Sessions aren't ended for being idle: a session started again is a new conversation.
 use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
 use crate::docket::{self, DocketError};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Held while an item's session is started or ended, by the item's folder (see the module comment).
+static ITEM_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
+
+/// The item's session lock. Read the item only once it's held: whoever had it may have changed it.
+fn item_lock(store: &Store, slug: &str) -> Arc<Mutex<()>> {
+    let mut all = ITEM_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.get_or_insert_default().entry(store.item_dir(slug)).or_default().clone()
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Session {
@@ -56,8 +74,8 @@ pub trait Herdr: Send + Sync {
     /// End and remove the agent with this name, alive or not, whatever its workspace label (it may
     /// carry another, e.g. an item's old slug). No-op when there is none.
     fn close_agent(&self, name: &str) -> Result<(), String>;
-    /// Docket's agents: name, and whether its program is running.
-    fn list_agents(&self) -> Result<Vec<(String, bool)>, String>;
+    /// Docket's agents, running or not.
+    fn list_agents(&self) -> Result<Vec<Agent>, String>;
     /// End and remove every agent with this workspace label (left over from one that has gone).
     fn close_workspaces_labeled(&self, label: &str) -> Result<(), String>;
     /// Where the next agent runs: its folder, workspace label and environment. Returns the handle
@@ -72,6 +90,16 @@ pub trait Herdr: Send + Sync {
     fn agent_statuses(&self) -> Result<Vec<(String, AgentStatus)>, String>;
     /// Type a prompt into an agent and submit it. Refused (`agent_blocked`) while it's on a dialog.
     fn prompt(&self, name: &str, text: &str) -> Result<(), String>;
+}
+
+/// One of Docket's agents, as the runtime lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    pub name: String,
+    /// Whether its program is running.
+    pub running: bool,
+    /// The folder it was started in.
+    pub cwd: PathBuf,
 }
 
 /// What one agent is doing, as Claude reported it to hc (OSC 7501).
@@ -137,6 +165,8 @@ pub fn item_agents(store: &Store, slug: &str) -> Vec<String> {
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
+    let lock = item_lock(store, slug);
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     open(store, tools, herdr, slug, None)
 }
 
@@ -144,25 +174,52 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
 /// (its settings are written afresh), with `prompt` first. Approving the plan with "clear context"
 /// does this (`app::submit_plan`); the other choices keep the same session.
 pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: String) -> Result<Session, OpenError> {
+    let lock = item_lock(store, slug);
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
     open(store, tools, herdr, slug, Some(prompt))
 }
 
-/// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
-/// one left behind when its source was removed or renamed. Live agents are left alone. Returns the
-/// names closed.
-pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
+/// Put right the Docket agents (`dk-*`) that items lost track of. Returns the names closed.
+///
+/// - Claude has exited and no current item would use it (its source was removed or renamed): closed.
+/// - Claude is running for an item with no session on record: recorded again, so the item shows it
+///   and End session reaches it. Its status is left alone.
+/// - Claude is running, no item has it and its folder is gone (its docket was deleted): closed.
+///
+/// A running agent counts only if it was started inside this store: another checkout's dev build, or
+/// another store on the same hc session, has items this one doesn't know.
+pub fn sweep(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
     herdr.ensure_server()?;
-    let mut keep: std::collections::HashSet<String> =
-        store.list_items().map_err(|e| e.to_string())?.iter().flat_map(|i| item_agents(store, &i.slug)).collect();
+    let items = store.list_items().map_err(|e| e.to_string())?;
+    let mut keep: std::collections::HashSet<String> = items.iter().flat_map(|i| item_agents(store, &i.slug)).collect();
     keep.insert(crate::settings_session::AGENT.to_string());
     keep.insert(crate::orchestrator::AGENT.to_string());
+    // Agents start in canonical folders, which can't be worked out again once a folder is gone.
+    let root = store.root.canonicalize().unwrap_or_else(|_| store.root.clone());
     let mut closed = Vec::new();
-    for (name, running) in herdr.list_agents()? {
-        if name.starts_with("dk-") && !running && !keep.contains(&name) {
-            herdr.close_agent(&name)?;
-            closed.push(name);
+    for a in herdr.list_agents()? {
+        if !a.name.starts_with("dk-") {
+            continue;
+        }
+        let ours = a.cwd.starts_with(&root) || a.cwd.starts_with(&store.root);
+        if let Some(i) = items.iter().find(|i| a.running && ours && agent_name(&i.slug) == a.name) {
+            let lock = item_lock(store, &i.slug);
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            // It may have ended while we waited.
+            if herdr.agent_alive(&a.name) {
+                store
+                    .update_item(&i.slug, |now| {
+                        let mut r = now.filter(|r| r.session.is_none())?;
+                        r.session = Some(a.name.clone());
+                        Some(r)
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+        } else if !keep.contains(&a.name) && (!a.running || (ours && !a.cwd.exists())) {
+            herdr.close_agent(&a.name)?;
+            closed.push(a.name);
         }
     }
     Ok(closed)
@@ -174,6 +231,13 @@ pub fn sweep_ended(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, Stri
 /// The session is always ended. If a plugin fails to release its directories, the item keeps them
 /// on record (so ending again retries the cleanup) unless `force`; the failures are returned either way.
 pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
+    let lock = item_lock(store, slug);
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    close(store, herdr, slug, force)
+}
+
+/// [`close_item`], with the item's lock held.
+fn close(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     // Closing the item's Herdr workspace ends its agent (and frees the worktree). The agent's own
@@ -214,7 +278,9 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
 /// stay. Returns `close_item`'s release failures;
 /// the state is cleared either way.
 pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
-    let errors = close_item(store, herdr, slug, force)?;
+    let lock = item_lock(store, slug);
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let errors = close(store, herdr, slug, force)?;
     // Worker tasks from before (`tasks.json` and their session files).
     let _ = std::fs::remove_file(store.item_dir(slug).join("tasks.json"));
     let _ = std::fs::remove_dir_all(store.item_dir(slug).join("tasks"));
@@ -229,6 +295,7 @@ pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, f
     Ok(errors)
 }
 
+/// [`open_item`], with the item's lock held; `prompt` goes first in a session it starts.
 fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Option<String>) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
@@ -312,6 +379,9 @@ pub(crate) mod tests {
         /// Each started agent's workspace label, and the label of the workspace made last.
         pub(crate) labels: Mutex<std::collections::HashMap<String, String>>,
         pub(crate) last_label: Mutex<String>,
+        /// Each started agent's folder, and the folder of the workspace made last.
+        pub(crate) cwds: Mutex<std::collections::HashMap<String, PathBuf>>,
+        pub(crate) last_cwd: Mutex<PathBuf>,
         /// Each agent's labels, from `start_agent` and `label_agent`.
         pub(crate) agent_labels: Mutex<std::collections::HashMap<String, Vec<(String, String)>>>,
         /// Agents' states other than `idle` (live agents default to idle).
@@ -327,9 +397,11 @@ pub(crate) mod tests {
         fn agent_alive(&self, name: &str) -> bool {
             self.agents.lock().unwrap().iter().any(|a| a == name)
         }
-        fn list_agents(&self) -> Result<Vec<(String, bool)>, String> {
-            let live = self.agents.lock().unwrap().iter().map(|a| (a.clone(), true)).collect::<Vec<_>>();
-            Ok(live.into_iter().chain(self.dead.lock().unwrap().iter().map(|a| (a.clone(), false))).collect())
+        fn list_agents(&self) -> Result<Vec<Agent>, String> {
+            let cwds = self.cwds.lock().unwrap();
+            let agent = |name: &String, running| Agent { name: name.clone(), running, cwd: cwds.get(name).cloned().unwrap_or_default() };
+            let live = self.agents.lock().unwrap().iter().map(|a| agent(a, true)).collect::<Vec<_>>();
+            Ok(live.into_iter().chain(self.dead.lock().unwrap().iter().map(|a| agent(a, false))).collect())
         }
         fn close_agent(&self, name: &str) -> Result<(), String> {
             let mut agents = self.agents.lock().unwrap();
@@ -351,12 +423,14 @@ pub(crate) mod tests {
         fn create_workspace(&self, cwd: &Path, label: &str, env: &[(String, String)]) -> Result<String, String> {
             self.calls.lock().unwrap().push(format!("create {label} {} {}", cwd.display(), env[0].0));
             *self.last_label.lock().unwrap() = label.to_string();
+            *self.last_cwd.lock().unwrap() = cwd.into();
             Ok("w1:p1".into())
         }
         fn start_agent(&self, name: &str, pane: &str, args: &[String], labels: &[(String, String)]) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("start {name} {pane} {}", args.join(" ")));
             self.agent_labels.lock().unwrap().insert(name.into(), labels.to_vec());
             self.labels.lock().unwrap().insert(name.into(), self.last_label.lock().unwrap().clone());
+            self.cwds.lock().unwrap().insert(name.into(), self.last_cwd.lock().unwrap().clone());
             self.agents.lock().unwrap().push(name.into());
             Ok(())
         }
@@ -475,9 +549,54 @@ pub(crate) mod tests {
         let mine = agent_name(slug);
         herdr.dead.lock().unwrap().extend([mine.clone(), "dk-orphan".into(), "other".into(), "dk-settings".into()]);
         herdr.agents.lock().unwrap().push("dk-live-orphan".into());
-        assert_eq!(sweep_ended(&store, &herdr).unwrap(), vec!["dk-orphan".to_string()]);
+        assert_eq!(sweep(&store, &herdr).unwrap(), vec!["dk-orphan".to_string()]);
         assert_eq!(*herdr.dead.lock().unwrap(), vec![mine, "other".to_string(), "dk-settings".to_string()]);
         assert_eq!(*herdr.agents.lock().unwrap(), vec!["dk-live-orphan".to_string()]);
+    }
+
+    #[test]
+    fn sweep_puts_a_running_session_back_on_its_item() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        let herdr = FakeHerdr::default();
+        let name = open_item(&store, &Tools::current(), &herdr, slug).unwrap().agent;
+        let lost = |status| store.update_item(slug, |r| r.map(|mut r| (r.session = None, r.status = status, r).2)).unwrap();
+        lost(Status::Done);
+        assert!(sweep(&store, &herdr).unwrap().is_empty());
+        let it = store.read_item(slug).unwrap().unwrap();
+        assert_eq!((it.session, it.status), (Some(name.clone()), Status::Done), "its status is the user's");
+        assert!(herdr.agent_alive(&name));
+
+        // The same item in another checkout's store, on the same hc session.
+        lost(Status::Todo);
+        herdr.cwds.lock().unwrap().insert(name.clone(), "/elsewhere/.docket-dev/items/x".into());
+        assert!(sweep(&store, &herdr).unwrap().is_empty());
+        assert_eq!(store.read_item(slug).unwrap().unwrap().session, None);
+        assert!(herdr.agent_alive(&name));
+    }
+
+    #[test]
+    fn sweep_ends_a_running_session_whose_item_and_folder_are_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        store.init().unwrap();
+        let herdr = FakeHerdr::default();
+        let here = store.root.join("dockets/x");
+        std::fs::create_dir_all(&here).unwrap();
+        for (name, cwd) in [
+            ("dk-gone", store.root.canonicalize().unwrap().join("dockets/deleted")),
+            ("dk-here", here),
+            ("dk-elsewhere", "/elsewhere/.docket-dev/dockets/deleted".into()),
+            ("dk-orchestrator", store.root.join("deleted")),
+        ] {
+            herdr.agents.lock().unwrap().push(name.into());
+            herdr.cwds.lock().unwrap().insert(name.into(), cwd);
+        }
+        assert_eq!(sweep(&store, &herdr).unwrap(), ["dk-gone"]);
+        assert_eq!(*herdr.agents.lock().unwrap(), ["dk-here", "dk-elsewhere", "dk-orchestrator"]);
     }
 
     #[test]
@@ -599,6 +718,37 @@ pub(crate) mod tests {
         assert!(store.docket_item_dir("docket", slug).join("notes/a.md").exists());
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         assert!(store.docket_dir("docket").join("code/wt/one").exists());
+    }
+
+    #[test]
+    fn opening_while_the_session_is_ending_waits_for_the_end() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        docket::tests::ready_docket(&store, "docket");
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        in_docket(&store, slug, "docket");
+        let herdr = FakeHerdr::default();
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        // The plugin is slow to delete the worktree, and the user opens the item again meanwhile.
+        let ctl = store.root.join("ctl");
+        std::fs::write(ctl.join("release.hold"), "").unwrap();
+        std::thread::scope(|s| {
+            let end = s.spawn(|| close_item(&store, &herdr, slug, false).unwrap());
+            while !ctl.join("release.started").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let open = s.spawn(|| open_item(&store, &Tools::current(), &herdr, slug).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::fs::remove_file(ctl.join("release.hold")).unwrap();
+            assert!(end.join().unwrap().is_empty());
+            open.join().unwrap();
+        });
+        let it = store.read_item(slug).unwrap().unwrap();
+        assert!(herdr.agent_alive(&agent_name(slug)));
+        assert_eq!(it.session, Some(agent_name(slug)), "the running session is on record");
+        assert!(store.docket_dir("docket").join("code/wt/one").exists(), "with its worktree");
+        assert_eq!(it.docket.unwrap().dirs.len(), 1);
     }
 
     #[test]
