@@ -168,8 +168,8 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     for label in std::iter::once(slug.to_string()).chain(old_sessions(slug).map(|(_, l)| l)) {
         herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
     }
-    // Back to the start: Start shows again and sends the next session its opening prompt.
-    crate::flow::end(store, slug).map_err(OpenError::Agent)?;
+    // The item stays where it is (`flow.rs`): the next session picks up from its docs, and gets
+    // whatever is still waiting in its outbox.
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
         None => vec![],
@@ -552,9 +552,14 @@ pub(crate) mod tests {
         let herdr = FakeHerdr::default();
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.docket_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
+        crate::flow::submit_brief(&store, slug, "# Do it\n").unwrap();
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
 
         assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
+        let v = crate::flow::view(&store, slug, None, vec![], None);
+        assert!(v.started && v.mode.as_deref() == Some("acceptEdits"), "the item stays where it was: no Submit brief again");
+        assert!(crate::flow::claim(&store, slug).is_some(), "what's waiting goes to the next session");
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
         assert_eq!(it.status, Status::InProgress, "ending the session keeps it in progress");

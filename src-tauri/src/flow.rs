@@ -22,10 +22,10 @@
 //! brief (`brief.md`, see `itemdoc.rs`) starts the work ([`submit_brief`]): it opens the session
 //! and queues the whole brief as its opening prompt. Submitting again sends a running session only
 //! what changed since the last submit, as a diff. Opening a session that has gone (Open session, or
-//! attaching) sends no opening prompt: it picks up from the docs. Ending the session ([`end`]) is
-//! the way back to the start: the next submit sends a new session the whole brief. Start over
-//! (`session::start_over`) also forgets the threads, the outbox and what you submitted
-//! ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
+//! attaching) sends no opening prompt: it picks up from the docs, and gets whatever is still
+//! waiting in the outbox. Ending the session keeps the item where it is (brief, plan, approval,
+//! review). Start over (`session::start_over`) is the way back to the start: it forgets the
+//! threads, the outbox and what you submitted ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
 //!
 //! # Review
 //!
@@ -123,8 +123,11 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Whether the work has begun. Ending the session doesn't undo that; Start over does. A brief
+    /// you submitted or a plan you approved counts too, for items whose session was ended back when
+    /// ending it went back to the start.
     fn started(&self) -> bool {
-        self.started || self.stage.as_deref().is_some_and(|s| s != "read")
+        self.started || self.brief.is_some() || self.mode.is_some() || self.stage.as_deref().is_some_and(|s| s != "read")
     }
 }
 
@@ -532,26 +535,6 @@ pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, Strin
     Ok(true)
 }
 
-/// The user ended the item's session: Start shows again, and starting sends a new session the opening
-/// prompt. An opening prompt it never took is dropped, so the next session gets one, not two;
-/// comments waiting in the outbox stay for the next session. The doc, threads and plan stay too.
-pub fn end(store: &Store, slug: &str) -> Result<(), String> {
-    let _g = lock();
-    let mut f = read(store, slug);
-    if f.started() {
-        f.started = false;
-        f.stage = None;
-        write_flow(store, slug, &f)?;
-    }
-    for p in std::fs::read_dir(outbox_dir(store, slug)).into_iter().flatten().flatten().map(|e| e.path()) {
-        let b: Batch = read_json(&p);
-        if b.prompt.is_some() && b.message_ids.is_empty() {
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-    Ok(())
-}
-
 /// The item starts over (`session::start_over`): its threads, what you saw of the doc, and every
 /// batch, delivered or not, are gone. Start shows again.
 pub fn reset(store: &Store, slug: &str) -> Result<(), String> {
@@ -917,27 +900,6 @@ mod tests {
     }
 
     #[test]
-    fn ending_the_session_brings_start_back() {
-        let (_t, store) = setup();
-        assert!(start(&store, SLUG).unwrap());
-        // Ended before the session took its opening prompt: that prompt goes with it.
-        end(&store, SLUG).unwrap();
-        assert!(!read(&store, SLUG).started(), "Start shows again");
-        assert!(claim(&store, SLUG).is_none(), "no stale opening prompt");
-        assert!(start(&store, SLUG).unwrap(), "and starts afresh");
-        assert_eq!(claim(&store, SLUG).unwrap().prompt.as_deref(), Some(OPENING));
-        // Comments you submitted still reach the next session.
-        claim(&store, SLUG);
-        enqueue(&store, SLUG, &Batch { id: "9-c".into(), message_ids: vec!["m1".into()], ..Default::default() }).unwrap();
-        let mut f = read(&store, SLUG);
-        f.stage = Some("build".into());
-        write_flow(&store, SLUG, &f).unwrap();
-        end(&store, SLUG).unwrap();
-        assert!(!read(&store, SLUG).started(), "an old stage doesn't count as started any more");
-        assert_eq!(claim(&store, SLUG).unwrap().message_ids, vec!["m1"]);
-    }
-
-    #[test]
     fn start_queues_the_opening_prompt_once() {
         let (_t, store) = setup();
         assert!(!read(&store, SLUG).started());
@@ -965,11 +927,6 @@ mod tests {
         assert!(p.contains("-Keep sessions.\\n+Keep sessions for a week.\\n"), "{p}");
         let v = view(&store, SLUG, None, vec![], Some("x".into()));
         assert_eq!((v.brief.as_deref(), v.brief_submitted.as_deref()), (Some("x"), Some("# Login\n\nKeep sessions for a week.\n")));
-
-        // A new session after End session gets the whole brief again, changed or not.
-        end(&store, SLUG).unwrap();
-        assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
-        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("\"diff\": null"));
     }
 
     #[test]

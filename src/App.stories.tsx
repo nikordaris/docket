@@ -243,8 +243,8 @@ export const ItemNoSession: Story = {
   },
 };
 
-/** Ending a started item's worker goes back to the start: Submit brief shows again, to send a new
- * worker the whole brief. */
+/** Ending a started item's session keeps the item where it was: no Submit brief again, and Open
+ * session picks it up. */
 export const ItemEndSession: Story = {
   parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
@@ -252,7 +252,8 @@ export const ItemEndSession: Story = {
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await waitFor(() => expect(c.queryByRole("button", { name: "Submit brief" })).toBeNull());
     await userEvent.click(await c.findByRole("button", { name: "End session" }));
-    await c.findByRole("button", { name: "Submit brief" });
+    await c.findByRole("button", { name: /(Re)?open session/i });
+    expect(c.queryByRole("button", { name: "Submit brief" })).toBeNull();
   },
 };
 

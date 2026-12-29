@@ -100,8 +100,7 @@ function closeSession(s: State, slug: string): string[] {
   s.agents = s.agents.filter((a) => a.slug !== slug);
   void emit("agent-status", structuredClone(s.agents));
   if (i.docket) i.docket.dirs = [];
-  // As `flow::end`: Start shows again.
-  flowOf(s, slug).started = false;
+  // The item's flow stays where it was, as in `session::close_item`.
   changed("items-changed");
   return [];
 }

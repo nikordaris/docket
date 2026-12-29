@@ -124,7 +124,7 @@ export function ItemTab(props: {
         </ol>
         <span className="step-action">
           {flow && !flow.started && shown !== "brief" && (
-            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's Claude session with the brief: it plans the work in plan mode for you to approve. After End session, submitting starts a new session">
+            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's Claude session with the brief: it plans the work in plan mode for you to approve.">
               {busy ? "Submitting…" : "Submit brief"}
             </button>
           )}

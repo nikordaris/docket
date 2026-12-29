@@ -15,6 +15,9 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
   const working = flow.mode !== null && flow.started && status === "working";
   const building = working && !flow.accepted;
   const waiting = awaitingReview(flow, status);
+  // Once accepted, the same button can publish again (the work.accepted event), and you can still
+  // ask for changes.
+  const decide = waiting || (flow.accepted && flow.mode !== null && flow.doc !== null && status !== "working");
   const unsent = queued(flow);
   const sends = [unsent > 0 && yourComments(unsent), flow.docEdited && "your edits to the doc"].filter(Boolean).join(" and ");
   const state = building
@@ -22,7 +25,7 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
     : flow.accepted
       ? working
         ? "You accepted the work. Claude is publishing it: by default, opening or updating its pull request."
-        : "You accepted the work as this doc says it is."
+        : "You accepted the work as this doc says it is. Publish again if Claude didn't finish publishing it."
       : waiting
         ? "Claude has stopped: review what it built. Comment on the doc or edit it to say how the work should be, or accept it."
         : flow.mode !== null
@@ -36,9 +39,15 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
           <span className="muted">
             {working && <span className="dot busy pulse" />} {state}
           </span>
-          {waiting && (
+          {decide && (
             <DecisionButton
-              choices={[{ label: "Accept", detail: "Accept the work as this doc says it is, and have Claude publish it: open or update its pull request.", run: () => api.acceptWork(slug) }]}
+              choices={[
+                {
+                  label: flow.accepted ? "Publish again" : "Accept",
+                  detail: "Accept the work as this doc says it is, and have Claude publish it: open or update its pull request.",
+                  run: () => api.acceptWork(slug),
+                },
+              ]}
               keep={{
                 label: "No, keep building",
                 detail: `Sends ${sends}; Claude changes the code to match the doc.`,
@@ -65,7 +74,7 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
         authors={flow.authors}
         threads={docThreads(flow, ITEM_DOC)}
         queued={unsent}
-        sentBy={waiting ? "No, keep building sends them" : undefined}
+        sentBy={decide ? "No, keep building sends them" : undefined}
       />
     </div>
   );

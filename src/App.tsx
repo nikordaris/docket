@@ -355,7 +355,7 @@ export default function App() {
       (b?.dirs.length
         ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
         : "") +
-      (b ? `The item stays in docket ${b.name} with its notes. Starting a session again prepares it fresh.` : "Its notes are kept.");
+      (b ? `The item stays in docket ${b.name} with its notes, brief, plan and review. Opening a session again prepares its folders fresh.` : "Its notes, brief, plan and review are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
     try {
@@ -381,7 +381,7 @@ export default function App() {
       setChat({ state: "error", msg: String(e) });
     }
     loadItems();
-    // Ending the session brings Start back (the flow's `started` is cleared).
+    // The item stays where it was; Open session picks it up again.
     loadItem();
   };
 
