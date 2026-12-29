@@ -860,7 +860,8 @@ mod tests {
         assert!(out.contains("`edit_doc`") && out.contains("`write_doc`") && out.contains("`read_doc`"), "{out}");
         assert!(out.contains("## Existing work") && out.contains("no terminal") && out.contains("`start_agent`"), "{out}");
         assert!(out.contains("don't search code") && !out.contains("Grep"), "code research is an agent's: {out}");
-        assert!(out.contains("You have started no worker tasks yet."), "{out}");
+        assert!(out.contains("You have proposed no worker plan and started no worker tasks yet."), "{out}");
+        assert!(out.contains("`propose_plan`") && out.contains("only as tasks of the approved plan"), "{out}");
         assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
         assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         // No GitHub tags: nothing to say about existing PRs.
@@ -884,6 +885,17 @@ mod tests {
         assert!(out.contains("you may have been restarted") && out.contains("`list_tasks`"), "{out}");
         assert!(out.contains("- t1 (plan, done): Find the existing PRs. Criteria: Retries stop. Last report: Plan is in the doc."), "{out}");
         assert!(out.contains("- t2 (build, running): Build it."), "{out}");
+        assert!(!out.contains("Worker plan version"), "no plan yet: {out}");
+
+        // With a plan: its approval, and what each planned task waits for.
+        let plan = vec![crate::tasks::PlannedTask { id: "t3".into(), agent: "build".into(), instructions: "Test it.".into(), criteria: vec![], depends_on: vec!["t2".into()] }];
+        crate::tasks::set_plan(&store, "s-abc", plan, crate::flow::Author::Claude, &["build".into()]).unwrap();
+        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
+        assert!(out.contains("Worker plan version 1: waiting for the user to approve it."), "{out}");
+        assert!(out.contains("- t3 (build, planned): Test it. Waits for: t2."), "{out}");
+        crate::tasks::approve(&store, "s-abc", 1).unwrap();
+        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
+        assert!(out.contains("Worker plan version 1: approved by the user"), "{out}");
     }
 
     #[test]

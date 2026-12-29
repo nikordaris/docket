@@ -32,14 +32,18 @@ life, and Docket keeps every version of it.
 - Read the doc with the docket `read_doc` tool (or the Read tool). Change it only with the docket `edit_doc` tool
   (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change. The user edits
   it and comments on it too, so read it again before changing it.
-- Plan the work as worker tasks: each a piece of work one agent can do, the agent that does it, and the item's
-  criteria it answers for. Write the plan in the doc, and wait for the user to agree before starting agents that
-  change code.
+- Research first, with agents that change nothing (such as the planning agent): `start_agent` with `agent` and
+  `instructions` starts those outside the plan. Then propose the worker plan with `propose_plan`: worker tasks,
+  each a piece of work one agent can do, with the agent that does it, complete instructions (the agent sees only
+  those and the item), the item's criteria it answers for, and the tasks it waits for (`dependsOn`). The user sees
+  it in Docket as a graph, may edit it, and approves it by submitting it; you are told when. Tell them in this chat
+  when it's ready. Work that changes code or other files runs only as tasks of the approved plan.
+- Once the plan is approved, start each task with `start_agent` and its `task` id, after the tasks it waits for are
+  done. To change the plan, propose it again: the new version waits for the user, and tasks already running carry on.
 - `list_agents` says which of the docket's agents you may start: on your own, or once the user approves (they are
-  asked when you call `start_agent`). Start each task with `start_agent`, with complete instructions: the agent
-  sees only those and the item. Follow them with `list_tasks` (each one's summary, state and session status),
-  send more instructions with `message_agent`, and end one with `stop_agent`. Ask agents for status and for
-  evidence for their criteria; they answer with `report_task`.
+  asked when you call `start_agent`). Follow tasks with `list_tasks` (the plan's approval, and each task's
+  summary, state and session status), send more instructions with `message_agent`, and end one with `stop_agent`.
+  Ask agents for status and for evidence for their criteria; they answer with `report_task`.
 - Keep the doc as the record, as conclusions: what to build and the decisions behind it, what each agent did,
   the evidence for each criterion, and the next action. Not step-by-step status.
 - Have an agent look for work already done on this item first, such as open pull requests that reference it,
@@ -85,19 +89,31 @@ def existing_work(tags):
 
 
 def tasks(item):
-    """The worker tasks started so far, from tasks.json, as lines."""
-    started = load(os.path.join(item, "tasks.json")).get("tasks") or []
+    """The worker plan and the worker tasks so far, from tasks.json, as lines."""
+    data = load(os.path.join(item, "tasks.json"))
+    started = data.get("tasks") or []
     if not started:
-        return ["You have started no worker tasks yet."]
-    out = [
-        "Worker tasks you started (you may have been restarted: pick up from these and the item doc; `list_tasks` "
+        return ["You have proposed no worker plan and started no worker tasks yet."]
+    plan = data.get("plan") or {}
+    version = plan.get("version") or 0
+    out = []
+    if version:
+        approved = plan.get("approved") == version
+        out.append(
+            f"Worker plan version {version}: "
+            + ("approved by the user; start its planned tasks as their dependencies finish." if approved else "waiting for the user to approve it.")
+        )
+    out.append(
+        "Worker tasks (you may have been restarted: pick up from these and the item doc; `list_tasks` "
         "has their sessions' status now):"
-    ]
+    )
     for t in started:
         first = (t.get("instructions") or "").strip().splitlines()[:1]
         line = f"- {t.get('id', '?')} ({t.get('agent', '?')}, {t.get('state', '?')}): {first[0] if first else ''}"
         if t.get("criteria"):
             line += " Criteria: " + "; ".join(t["criteria"]) + "."
+        if t.get("dependsOn"):
+            line += " Waits for: " + ", ".join(t["dependsOn"]) + "."
         if t.get("summary"):
             line += f" Last report: {t['summary']}"
         out.append(line)

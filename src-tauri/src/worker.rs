@@ -35,8 +35,13 @@
 //! The worker starts an agent with the MCP tool `start_agent`, which refuses an agent [`may_start`]
 //! doesn't allow. For `approve`, the user says yes in the worker's chat: the item session's
 //! settings run `docket hook may-start` ([`hook_main`]) before each `start_agent` call, and it
-//! answers Claude's PreToolUse hook with `allow`, `ask` or `deny` ([`decision`]). A hook's `ask`
-//! prompts even where a rule would allow the tool, and the session can't change its settings.
+//! answers Claude's PreToolUse hook with `allow`, `ask` or `deny` ([`decision`]), for the agent
+//! the call names or its plan task's. A hook's `ask` prompts even where a rule would allow the
+//! tool, and the session can't change its settings.
+//!
+//! This is on top of the worker plan (`tasks.rs`): an agent that changes the workspace starts only
+//! as a task of the plan you approved, and `approve` still asks when that task starts. Approving
+//! the plan says the worker understood; starting each risky agent is still its own yes.
 //!
 //! # Decisions
 //!
@@ -170,14 +175,24 @@ pub fn hook_main(args: &[String]) -> i32 {
     let mut input = String::new();
     let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
     let event: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-    let agent = event["tool_input"]["agent"].as_str().unwrap_or_default();
-    let out = if crate::app::check_slug(&slug).is_err() || agent.is_empty() {
+    let store = Store::new(&root);
+    let agent = if crate::app::check_slug(&slug).is_err() { String::new() } else { agent_of(&store, &slug, &event["tool_input"]) };
+    let out = if agent.is_empty() {
         serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no agent named" } })
     } else {
-        decision(&Store::new(&root), &slug, agent)
+        decision(&store, &slug, &agent)
     };
     println!("{out}");
     0
+}
+
+/// The agent a `start_agent` call would start: the one it names, or its plan task's (`tasks.rs`).
+fn agent_of(store: &Store, slug: &str, input: &serde_json::Value) -> String {
+    match (input["task"].as_str(), input["agent"].as_str()) {
+        (Some(id), _) => crate::tasks::read(store, slug).tasks.into_iter().find(|t| t.id == id).map(|t| t.agent).unwrap_or_default(),
+        (None, Some(a)) => a.to_string(),
+        (None, None) => String::new(),
+    }
 }
 
 /// Write the default `worker.md` into `docket`, unless it has one.
@@ -259,5 +274,13 @@ mod tests {
         assert_eq!((d("plan"), d("deploy"), d("build")), ("allow".into(), "ask".into(), "deny".into()));
         std::fs::write(path(&store, "web"), "---\nagents: [\n---\n").unwrap();
         assert_eq!(d("plan"), "deny", "a broken worker.md starts nothing");
+
+        // A plan task is asked about as its agent.
+        std::fs::create_dir_all(store.item_dir(slug)).unwrap();
+        let plan = vec![crate::tasks::PlannedTask { id: "t1".into(), agent: "deploy".into(), instructions: "Ship.".into(), criteria: vec![], depends_on: vec![] }];
+        crate::tasks::set_plan(&store, slug, plan, crate::flow::Author::Claude, &["deploy".into()]).unwrap();
+        assert_eq!(agent_of(&store, slug, &serde_json::json!({ "task": "t1" })), "deploy");
+        assert_eq!(agent_of(&store, slug, &serde_json::json!({ "task": "t9" })), "", "no such task: nothing to allow");
+        assert_eq!(agent_of(&store, slug, &serde_json::json!({ "agent": "plan" })), "plan");
     }
 }
