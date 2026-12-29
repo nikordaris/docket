@@ -9,9 +9,10 @@ Edit this skill to publish the way this docket's workspaces want (branch names, 
 
 For each git worktree you changed (`item.dirs`):
 
-1. Commit what's uncommitted on the item's branch, with a message that says what changed and why.
-2. Push the branch: `cd` to the worktree in one Bash command, then run `git push -u origin <branch>` as a command of its own. Pushing asks the user. If it fails, don't try another way (HTTPS, tokens, credential helpers): say why, and give the user the command.
-3. **Check for a pull request that's already open** for the branch (`gh pr list --head <branch> --state open`, and `data.prs`).
+1. **Follow the repository's own way of publishing first.** If its instructions (AGENTS.md, CLAUDE.md, CONTRIBUTING.md) say how to open pull requests, such as `gh stack`, do it that way, and skip the steps below that it covers.
+2. Commit what's uncommitted on the item's branch, with a message that says what changed and why.
+3. Push the branch: `git push -u origin <branch>`. Pushing asks the user. GitHub remotes go over HTTPS with `gh`'s login in this session, SSH ones included. If it fails, don't work around it (the GitHub API, tokens, other remotes): say why, and give the user the command.
+4. **Check for a pull request that's already open** for the branch (`gh pr list --head <branch> --state open`, and `data.prs`).
    - One is open: don't open another. Update its title and body if they no longer describe the work (`gh pr edit`), and make sure the body has `data.closes`.
    - None: open one with `gh pr create`, into the base the plan's Existing work section names (else the repository's default branch). Title: what it does. Body: a short summary for a reviewer, from the item doc (what changed and why, and how it was checked), then `data.closes` on a line of its own when it isn't empty.
 

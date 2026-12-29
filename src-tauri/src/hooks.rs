@@ -25,7 +25,8 @@
 //!   `blockReadsOutsideWorkingDirectories`: it asks about every shell command whose paths it can't
 //!   check up front (a `cd`, a subshell), which a hook can't answer, so sessions stalled on a dialog
 //!   while planning. Shell commands also read
-//!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, and git's config), the
+//!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, its extensions such as
+//!   `gh stack`, and git's config), the
 //!   package caches and the clone's shared `.git`. An agent that
 //!   needs more, such as a toolchain in the home folder, lists it in its settings'
 //!   `sandbox.filesystem.allowRead`.
@@ -36,6 +37,7 @@
 //!   (`plan.md`), the brief (`brief.md`) and their history too, for its tools as well as its shell
 //!   commands: Claude changes the docs only through the MCP tools, which record each change as a
 //!   version, and the brief is the user's alone (see `itemdoc.rs`).
+//! - **Git remotes:** GitHub remotes go over HTTPS with `gh`'s login, not SSH ([`git_env`]).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
 //!
 //! # Hooks
@@ -101,7 +103,29 @@ pub fn package_caches(home: &Path) -> Vec<PathBuf> {
 /// `login.keychain-db` it reports its token invalid. Only that file, not the folder: other
 /// keychains stay closed, and the keychain's own access rules still decide which items a
 /// program may read.
-pub const TOOL_CONFIGS: &[&str] = &[".config/gh", ".gitconfig", ".config/git", "Library/Keychains/login.keychain-db"];
+pub const TOOL_CONFIGS: &[&str] =
+    &[".config/gh", ".local/share/gh", ".gitconfig", ".config/git", "Library/Keychains/login.keychain-db"];
+
+/// Environment for an item session's git: GitHub remotes go over HTTPS with `gh`'s login instead
+/// of SSH, which the sandbox blocks (`~/.ssh` is never readable). The session can already use that
+/// login through `gh`, so this opens nothing new. Set through `GIT_CONFIG_*`, so the user's git
+/// config and the clone's stay as they are. Pushing still asks (`Bash(git push:*)`).
+pub fn git_env(tools: &Tools) -> Vec<(String, String)> {
+    let gh = tools.which("gh").map(|p| p.display().to_string()).unwrap_or_else(|| "gh".into());
+    let pairs = [
+        ("url.https://github.com/.insteadOf", "git@github.com:".to_string()),
+        ("url.https://github.com/.insteadOf", "ssh://git@github.com/".to_string()),
+        // An empty helper first clears any other helper for GitHub, as `gh auth setup-git` does.
+        ("credential.https://github.com.helper", String::new()),
+        ("credential.https://github.com.helper", format!("!{} auth git-credential", sh_quote(&gh))),
+    ];
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (k, v)) in pairs.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), v));
+    }
+    env
+}
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
@@ -543,6 +567,22 @@ mod tests {
         assert!(sb["network"]["allowedDomains"].as_array().unwrap().contains(&json!("github.com")));
         assert!(sb["credentials"]["envVars"].as_array().unwrap().contains(&json!({"name": "GITHUB_TOKEN", "mode": "deny"})));
         assert_eq!(sb["filesystem"]["allowWrite"][0], json!("/w/code/wt"));
+    }
+
+    #[test]
+    fn git_in_the_session_reaches_github_over_https_with_gh_and_gh_stack_loads() {
+        let t = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").args(args).current_dir(t.path()).envs(git_env(&Tools::current())).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@github.com:acme/api.git"]);
+        assert_eq!(git(&["ls-remote", "--get-url", "origin"]), "https://github.com/acme/api.git", "not SSH, which the sandbox blocks");
+        let helpers = git(&["config", "--get-all", "credential.https://github.com.helper"]);
+        assert!(helpers.ends_with("auth git-credential"), "{helpers}");
+        // gh's extensions (gh stack) are readable to shell commands.
+        assert!(TOOL_CONFIGS.contains(&".local/share/gh"));
     }
 
     #[test]

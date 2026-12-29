@@ -249,7 +249,8 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
         // Clear out whatever is left of an ended session, so the new agent can take the name.
         herdr.close_agent(&name).map_err(OpenError::Herdr)?;
         herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
-        let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
+        let mut env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
+        env.extend(hooks::git_env(tools));
         let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
