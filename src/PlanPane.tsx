@@ -5,12 +5,14 @@
 // takes it in one click; the arrow shows the rest. Approving tells the session, which leaves plan
 // mode in the permission mode you chose (`plan_hook.py` answers Claude's own approval) and builds
 // the plan; clearing context starts a new session instead. "No, keep planning" instead submits your queued comments, which say what to
-// change, so the comments' own Submit button gives way to it while the plan waits.
+// change, so the comments' own Submit button gives way to it while the plan waits. Once approved,
+// the plan and its threads are read-only: later rounds happen on Review, and only Start over goes
+// back.
 
 import { api, PLAN_APPROVALS, PLAN_DOC, type AgentState, type Approval, type Flow } from "./lib/api";
 import { DocPane } from "./DocPane";
 import { DecisionButton, yourComments } from "./DecisionButton";
-import { awaitingApproval, docThreads, queued } from "./lib/flow";
+import { awaitingApproval, briefSubmitted, docThreads, queued, stepPassed } from "./lib/flow";
 
 const MODE_TEXT: Record<string, string> = {
   acceptEdits: "You approved the plan: Claude builds it and auto-accepts edits.",
@@ -27,7 +29,8 @@ export function PlanPane(props: {
   onApproved?: () => void;
 }) {
   const { slug, flow } = props;
-  const planning = flow.mode === null && flow.started && props.status === "working";
+  const passed = stepPassed(flow, "plan");
+  const planning = !passed && briefSubmitted(flow) && props.status === "working";
   const waiting = awaitingApproval(flow) && !planning;
   const unsent = queued(flow);
   const state =
@@ -37,7 +40,7 @@ export function PlanPane(props: {
         ? "Claude is planning, in plan mode."
         : waiting
           ? "Claude's plan is waiting for you. Comment on it to refine it, or approve it."
-          : flow.started
+          : briefSubmitted(flow)
           ? "Claude is planning, in plan mode."
           : "No plan yet: submit the brief first.";
 
@@ -54,8 +57,9 @@ export function PlanPane(props: {
         slug={slug}
         doc={PLAN_DOC}
         text={flow.plan}
+        readOnly={passed ? "Read-only: you approved it. Start over to plan again." : undefined}
         empty={
-          flow.started
+          briefSubmitted(flow)
             ? "Claude presents the plan here once it has looked into the brief: the approach, the criteria and the decisions behind them. Select text to comment on it; Claude refines the plan with you."
             : "The plan shows here once you submit the brief: Claude researches it in plan mode and presents how the work will be done, for you to refine and approve."
         }

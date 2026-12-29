@@ -20,6 +20,8 @@ describe("mock backend", () => {
     const s = defaultState();
     remove = installBackend(s);
     const slug = s.items[0].slug;
+    // The brief is read-only once there's a plan: brief commands go to an item without one.
+    const fresh = s.items.find((i) => !s.flows[i.slug]?.plan && !s.flows[i.slug]?.mode)!.slug;
     const calls: Record<keyof typeof api, () => Promise<unknown>> = {
       listItems: () => api.listItems(),
       readDocs: () => api.readDocs(slug),
@@ -35,11 +37,11 @@ describe("mock backend", () => {
       sessionAlive: () => api.sessionAlive(slug),
       readFlow: () => api.readFlow(slug),
       startItem: () => api.startItem(slug),
-      saveBrief: () => api.saveBrief(slug, "# Brief\n"),
-      submitBrief: () => api.submitBrief(slug, "# Brief\n"),
+      saveBrief: () => api.saveBrief(fresh, "# Brief\n"),
+      submitBrief: () => api.submitBrief(fresh, "# Brief\n"),
       submitPlan: async () => {
-        await api.saveDoc(slug, "# Plan\n", PLAN_DOC);
-        return api.submitPlan(slug, "accept-edits");
+        await api.saveDoc(fresh, "# Plan\n", PLAN_DOC);
+        return api.submitPlan(fresh, "accept-edits");
       },
       keepPlanning: async () => {
         await api.addComment(slug, { quote: "x", body: "Split it in two." });

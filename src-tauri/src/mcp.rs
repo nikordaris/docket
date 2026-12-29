@@ -1374,12 +1374,12 @@ mod tests {
         let tools = inner.tools();
         write_brief(&tools, &inner.store, slug, "# One\n").unwrap();
         write_brief(&tools, &inner.store, slug, "# Two\n").unwrap();
-        write_file(&tools, &inner.store, slug, PLAN, "# Plan one\n", crate::flow::Author::Claude, "").unwrap();
-        write_file(&tools, &inner.store, slug, PLAN, "# Plan two\n", crate::flow::Author::Claude, "").unwrap();
         let h = versions(&tools, &inner.store, slug, BRIEF).unwrap();
         assert_eq!(file_at(&tools, &inner.store, slug, BRIEF, &h[1].id).unwrap(), "# One\n");
         crate::app::restore_version(&tools, &inner.store, slug, BRIEF, &h[1].id).unwrap();
         assert_eq!(crate::itemdoc::read_brief(&inner.store, slug).unwrap(), "# One\n");
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan one\n", crate::flow::Author::Claude, "").unwrap();
+        write_file(&tools, &inner.store, slug, PLAN, "# Plan two\n", crate::flow::Author::Claude, "").unwrap();
         let p = versions(&tools, &inner.store, slug, PLAN).unwrap();
         crate::app::restore_version(&tools, &inner.store, slug, PLAN, &p[1].id).unwrap();
         assert_eq!(read_file(&inner.store, slug, PLAN).unwrap(), "# Plan one\n");

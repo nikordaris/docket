@@ -37,6 +37,12 @@
 //! the app's editor ([`write_brief`]) or any other editor, which the watcher records as yours. No
 //! session edits it (`hooks.rs`), and no MCP tool writes it.
 //!
+//! # One way
+//!
+//! The steps go Brief → Plan → Review, and each doc is read-only once the next step starts
+//! ([`check_writable`]): the brief once there's a plan, the plan once you approve it. Every later
+//! round happens on the item doc. Start over ([`clear`], `flow::reset`) is the only way back.
+//!
 //! # The plan
 //!
 //! `plan.md` is the session's plan for the item's work, in Markdown: approach, criteria, decisions.
@@ -235,10 +241,25 @@ pub fn write(tools: &Tools, store: &Store, slug: &str, text: &str, author: Autho
 /// Write the item doc or the plan (`file`) as `author`, as a version.
 pub fn write_file(tools: &Tools, store: &Store, slug: &str, file: &str, text: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
     check_shared(file)?;
+    check_writable(store, slug, file)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
     write_atomic(&file_path(store, slug, file), text.as_bytes()).map_err(|e| e.to_string())?;
     commit_file(tools, store, slug, file, author, summary)
+}
+
+/// The item's steps go one way, Brief → Plan → Review, and each step's doc is read-only once the
+/// next one starts: the brief once there's a plan, the plan once you approve it. From then on the
+/// work changes through the item doc. Only Start over goes back.
+pub fn check_writable(store: &Store, slug: &str, file: &str) -> Result<(), String> {
+    let approved = crate::flow::read(store, slug).mode.is_some();
+    match file {
+        BRIEF if approved || file_path(store, slug, PLAN).exists() => {
+            Err("the plan was made from this brief, so it's read-only now. Start over to change it".into())
+        }
+        PLAN if approved => Err("you approved this plan, so it's read-only now: change the work through the item doc on Review, or start over".into()),
+        _ => Ok(()),
+    }
 }
 
 /// The docs the user and Claude both write: the item doc and the plan.
@@ -284,6 +305,7 @@ pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all:
 #[allow(clippy::too_many_arguments)]
 pub fn edit_file(tools: &Tools, store: &Store, slug: &str, file: &str, old: &str, new: &str, all: bool, summary: &str) -> Result<Option<Version>, String> {
     check_shared(file)?;
+    check_writable(store, slug, file)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
     let text = read_file(store, slug, file).unwrap_or_default();
@@ -468,6 +490,7 @@ pub fn ensure_brief(tools: &Tools, store: &Store, slug: &str) -> Result<(), Stri
 
 /// Write the brief as you, as a version. `None` when the text didn't change.
 pub fn write_brief(tools: &Tools, store: &Store, slug: &str, text: &str) -> Result<Option<Version>, String> {
+    check_writable(store, slug, BRIEF)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
     write_atomic(&brief_path(store, slug), text.as_bytes()).map_err(|e| e.to_string())?;
@@ -585,15 +608,35 @@ mod tests {
     }
 
     #[test]
+    fn each_step_is_read_only_once_the_next_starts_until_start_over() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write_brief(&tools, &store, slug, "# Brief\n").unwrap();
+        write_file(&tools, &store, slug, PLAN, "# Plan\n", Author::Claude, "").unwrap();
+        assert!(write_brief(&tools, &store, slug, "# Other\n").unwrap_err().contains("Start over"), "a plan: the brief is done");
+        write_file(&tools, &store, slug, PLAN, "# Plan, refined\n", Author::You, "").unwrap();
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        assert!(write_file(&tools, &store, slug, PLAN, "# Plan 3\n", Author::Claude, "").unwrap_err().contains("read-only"));
+        assert!(edit_file(&tools, &store, slug, PLAN, "Plan", "Plot", false, "").unwrap_err().contains("read-only"));
+        write(&tools, &store, slug, "# Built\n", Author::Claude, "").unwrap();
+        write(&tools, &store, slug, "# Built, more\n", Author::You, "").unwrap();
+        // Start over goes back to the brief.
+        clear(&tools, &store, slug).unwrap();
+        crate::flow::reset(&store, slug).unwrap();
+        write_brief(&tools, &store, slug, "# Again\n").unwrap();
+    }
+
+    #[test]
     fn clearing_removes_every_doc_but_the_brief_and_keeps_their_history() {
         let t = tempfile::tempdir().unwrap();
         let (store, slug) = item(&t);
         let tools = Tools::current();
         clear(&tools, &store, slug).unwrap();
         assert!(history(&tools, &store, slug).unwrap().is_empty(), "no doc, nothing to do");
+        write_brief(&tools, &store, slug, "# Brief\n").unwrap();
         let v1 = write(&tools, &store, slug, "# Notes\n", Author::Claude, "Wrote the doc").unwrap().unwrap();
         let p1 = write_file(&tools, &store, slug, PLAN, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
-        write_brief(&tools, &store, slug, "# Brief\n").unwrap();
         // A doc an older Docket kept (the plan's record, plan.json) goes too.
         std::fs::write(crate::flow::doc_dir(&store, slug).join("plan.json"), "[]\n").unwrap();
         commit_file(&tools, &store, slug, "plan.json", Author::Claude, "Version 1").unwrap();

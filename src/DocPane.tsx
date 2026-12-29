@@ -36,6 +36,8 @@ export function DocPane(props: {
   queued: number;
   /** Where they're sent from, when not the comments' own Submit button (`Threads`). */
   sentBy?: string;
+  /** Why the doc can't be changed any more (a step you've passed): no editing or new comments. */
+  readOnly?: string;
 }) {
   const { slug, text } = props;
   const doc = props.doc ?? ITEM_DOC;
@@ -96,7 +98,8 @@ export function DocPane(props: {
           </button>
         )}
         {error && <span className="error">{error}</span>}
-        {draft === null && (
+        {props.readOnly && <span className="muted">{props.readOnly}</span>}
+        {draft === null && !props.readOnly && (
           <button onClick={() => setDraft(text ?? "")} title="Edit the doc's Markdown; saving makes a new version">
             {text === null ? "Write it" : "Edit"}
           </button>
@@ -130,6 +133,7 @@ export function DocPane(props: {
             }
           }}
           onMouseUp={() => {
+            if (props.readOnly) return;
             const s = body.current && selectionIn(body.current, doc);
             if (!s) return;
             setCompose({ quote: s.text, heading: s.heading ?? null });
@@ -146,6 +150,7 @@ export function DocPane(props: {
           missing={missing}
           queued={props.queued}
           sentBy={props.sentBy}
+          readOnly={props.readOnly}
           draft={compose}
           onDraftDone={() => {
             setCompose(null);

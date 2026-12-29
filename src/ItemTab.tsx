@@ -4,7 +4,9 @@
 // Claude's own choices (`PlanPane.tsx`). Review is the item doc (`ReviewPane.tsx`): what was built, the
 // decisions and the evidence, with comment threads. It opens once you approve the plan, shows
 // Building while Claude works, then waits for you to accept the work or keep building. Submitting
-// the brief moves you to the plan, and approving the plan to Review; the brief and the plan can always be opened again, since work goes back and forth. The tracker
+// the brief moves you to the plan, and approving the plan to Review. The steps go one way, by the
+// item's docs (`lib/flow.ts`, `stage`): a step you've passed opens read-only, and only Start over
+// goes back. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. The source's copy of the item is its own viewer tab, and the item's sessions are in
 // the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
@@ -16,7 +18,7 @@ import { BriefPane } from "./BriefPane";
 import { PlanPane } from "./PlanPane";
 import { ReviewPane } from "./ReviewPane";
 import { History } from "./History";
-import { currentStep, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
+import { currentStep, stage, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
 import { sameTarget, type PanelTarget } from "./lib/panel";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
@@ -76,7 +78,7 @@ export function ItemTab(props: {
         <span className="item-title" title={item.title}>
           {item.title}
         </span>
-        {flow?.started && (
+        {status !== null && (
           <span className={`item-status ${status ?? ""}`}>
             <span className={`dot ${status === "working" ? "busy pulse" : status === "blocked" ? "err" : "ok"}`} />
             {statusText(status)}
@@ -123,7 +125,7 @@ export function ItemTab(props: {
           })}
         </ol>
         <span className="step-action">
-          {flow && !flow.started && shown !== "brief" && (
+          {flow && stage(flow) === "brief" && flow.briefSubmitted === null && shown !== "brief" && (
             <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's Claude session with the brief: it plans the work in plan mode for you to approve.">
               {busy ? "Submitting…" : "Submit brief"}
             </button>

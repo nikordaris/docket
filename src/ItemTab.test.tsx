@@ -266,8 +266,16 @@ describe("ItemTab", () => {
     expect(screen.getByText(/You approved the plan: Claude builds it and asks before each edit/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Yes, auto-accept edits" })).toBeNull();
     expect(viewButton(/Plan/).textContent).toBe("✓PlanApproved");
+    // An approved plan is read-only, and so is the brief it came from.
+    expect(screen.getByText(/Read-only: you approved it/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     cleanup();
-    tab(flow({ started: true }), "plan");
+    tab(planned, "brief");
+    expect(screen.getByText(/read-only now: Start over to change it/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit brief" })).toBeNull();
+    cleanup();
+    tab(flow({ started: true, briefSubmitted: "# B\n", brief: "# B\n" }), "plan");
     expect(screen.getByText(/Claude is planning/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Yes, auto-accept edits" })).toBeNull();
   });

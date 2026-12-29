@@ -22,6 +22,8 @@ export function Threads(props: {
   queued: number;
   /** Where your unsent messages are sent from instead of the Submit button, when it's elsewhere. */
   sentBy?: string;
+  /** Why the doc's threads can't take replies any more (a step you've passed). */
+  readOnly?: string;
   draft: Draft | null;
   onDraftDone: () => void;
   active: string | null;
@@ -49,7 +51,7 @@ export function Threads(props: {
 
   return (
     <aside className="threads" aria-label="Comments">
-      {props.queued > 0 && (
+      {props.queued > 0 && !props.readOnly && (
         <div className="submit-bar">
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
@@ -86,7 +88,7 @@ export function Threads(props: {
         />
       )}
       {!threads.length && !props.draft && (
-        <p className="muted threads-empty">Select text in the doc to comment on it.</p>
+        <p className="muted threads-empty">{props.readOnly ? "No comments." : "Select text in the doc to comment on it."}</p>
       )}
       {[...open, ...done].map((t) => (
         <ThreadCard
@@ -98,6 +100,7 @@ export function Threads(props: {
           onDeactivate={() => props.active === t.id && props.onActive(null)}
           run={run}
           slug={slug}
+          readOnly={props.readOnly}
         />
       ))}
     </aside>
@@ -112,6 +115,7 @@ function ThreadCard(props: {
   onActive: () => void;
   onDeactivate: () => void;
   run: (f: () => Promise<unknown>) => Promise<boolean>;
+  readOnly?: string;
 }) {
   const { thread: t, slug, run } = props;
   const [replying, setReplying] = useState(false);
@@ -181,8 +185,8 @@ function ThreadCard(props: {
           )}
         </div>
       ))}
-      {t.readonly ? (
-        <p className="muted small">Read-only: this thread was on the plan when it locked.</p>
+      {t.readonly || props.readOnly ? (
+        <p className="muted small">{props.readOnly ? "Read-only." : "Read-only: this thread was on the plan when it locked."}</p>
       ) : replying ? (
         <Composer
           placeholder={t.resolved ? "Reply to reopen…" : "Reply…"}

@@ -93,6 +93,11 @@ function addDocVersion(s: State, slug: string, doc: string, text: string, author
   list.unshift({ version: { id: (++nextId).toString(16).padStart(40, "0"), author, at: nowSecs(), summary }, text });
 }
 
+/** As `itemdoc::check_writable`: the brief is read-only once there's a plan. */
+function briefOpen(f: Flow) {
+  if (f.plan !== null || f.mode !== null) throw new Error("the plan was made from this brief, so it's read-only now. Start over to change it");
+}
+
 /** End the item's session, as `session::close_item`. */
 function closeSession(s: State, slug: string): string[] {
   const i = item(s, slug);
@@ -155,6 +160,7 @@ export const handlers = {
   submitPlan: ({ slug, approval }, s) => {
     const f = flowOf(s, slug);
     if (f.plan === null) throw new Error("there's no plan to approve yet");
+    if (f.mode !== null) throw new Error("you already approved the plan");
     f.mode = approval === "manual-edits" ? "default" : "acceptEdits";
     changed("items-changed");
     return approval === "clear-accept-edits";
@@ -179,6 +185,7 @@ export const handlers = {
     return n;
   },
   saveBrief: ({ slug, text }, s) => {
+    briefOpen(flowOf(s, slug));
     flowOf(s, slug).brief = text;
     addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
     changed("items-changed");
@@ -186,6 +193,7 @@ export const handlers = {
   submitBrief: ({ slug, text }, s) => {
     if (!text.trim()) throw new Error("the brief is empty: say what you want done");
     const f = flowOf(s, slug);
+    briefOpen(f);
     f.brief = text;
     f.briefSubmitted = text;
     addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
@@ -200,6 +208,7 @@ export const handlers = {
   saveDoc: ({ slug, text, doc }, s) => {
     if (doc === PLAN_DOC) {
       const f = flowOf(s, slug);
+      if (f.mode !== null) throw new Error("you approved this plan, so it's read-only now");
       f.plan = f.planSeen = text;
       addDocVersion(s, slug, PLAN_DOC, text, "you", "Edited the plan");
     } else {

@@ -23,13 +23,13 @@ Four kinds of doc, all versioned. An item's own three are its progress: Brief �
 
 - **Plan.** What the item's session presents in plan mode after researching the brief: the approach, the acceptance criteria and the decisions behind them, in Markdown. The human edits it and comments on it, and the session refines it with them. Submitting it is approval (see Plan approval).
 - **Item doc.** Shared by the human and the item's session once the plan is approved: the active work state, and what the human reviews. Status, acceptance criteria, agent outputs, decisions, open questions, evidence, and a stated next action. It is free-form Markdown for people and AI to read; the app does not parse it. What the app needs as data, such as status, criteria and evidence, the AI reports through the Docket MCP server. The AI changes the doc only through MCP tools, and every change, by either side, is a version.
-- **Brief.** The doc the human writes to start an item's work with its session, holding intent and context. Submitting it starts the session planning, and the human then works with it through the plan, the item doc and its chat. To iterate, edit the brief and submit again.
+- **Brief.** The doc the human writes to start an item's work with its session, holding intent and context. Submitting it starts the session planning, and the human then works with it through the plan, the item doc and its chat. Until the plan is presented, the human can edit the brief and submit it again.
 - **Agent memory doc.** Written by an agent. The human can only comment. Comments queue and are delivered at the agent's next checkpoint, each marked pending or delivered. The raw log is kept separately.
 
 How changes work:
 
 - Changes are bundled. Each side edits a draft and submits it as one change, authored by a human or an AI. Reverting restores an old version as a new change.
-- Progress, not stages. The item moves Brief → Plan → Review, and Review opens once the plan is approved. The brief and the plan can always be opened, edited and submitted again: work can be messy, with many iterations and returns to earlier ideas, and version history covers that.
+- One way through. The item moves Brief → Plan → Review, and where it is comes from its docs, not its session or its status: Plan once the session presents a plan, Review once the human approves it. Each step's doc is read-only once the next starts: the brief once there's a plan, the plan once it's approved. Every later round, however many, happens on Review against the item doc. The only way back is Start over.
 - **Submit is approval.** It shows the changes since the last submit and any open threads. Resolved threads count as accepted; submitting with open threads needs confirmation. Approval authorizes the stated next action within the permissions of the agents it uses. Closing an item is proposed as a next action and approved the same way.
 - Concurrent edits to the item doc are resolved at submit with a three-way merge and a visible notice.
 

@@ -284,10 +284,22 @@ impl Approval {
     }
 }
 
-/// You approved the plan: the session runs in `a`'s mode from now on.
+/// Once you approve the plan, it and its threads are read-only (`itemdoc::check_writable`).
+fn check_plan_open(store: &Store, slug: &str, doc: &str) -> Result<(), String> {
+    if doc == PLAN && read(store, slug).mode.is_some() {
+        return Err("you approved the plan, so it's read-only now: comment on the item doc on Review instead".into());
+    }
+    Ok(())
+}
+
+/// You approved the plan: the session runs in `a`'s mode from now on. Approving is once: the plan is
+/// read-only after it, and only Start over goes back.
 pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
     let _g = lock();
     let mut f = read(store, slug);
+    if f.mode.is_some() {
+        return Err("you already approved the plan".into());
+    }
     f.mode = Some(a.mode().to_string());
     write_flow(store, slug, &f)
 }
@@ -308,6 +320,7 @@ pub fn approved_prompt(store: &Store, slug: &str, a: Approval) -> Result<String,
 /// "No, keep planning": send your queued comments, which say what to change, with the
 /// `plan.changes_requested` event. Returns how many went; refuses when none is queued.
 pub fn keep_planning(store: &Store, slug: &str) -> Result<usize, String> {
+    check_plan_open(store, slug, PLAN)?;
     if !has_queued(store, slug) {
         return Err("comment on the plan first, to say what to change".into());
     }
@@ -616,6 +629,7 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
     if !doc_dir(store, slug).join(&c.doc).exists() {
         return Err(format!("there's no {} yet", doc_label(&c.doc).trim_start_matches("the ")));
     }
+    check_plan_open(store, slug, &c.doc)?;
     let _g = lock();
     let mut all = read_comments(store, slug);
     let thread = Thread {
@@ -653,6 +667,9 @@ pub fn reply(store: &Store, slug: &str, thread: &str, body: &str, author: Author
     if t.readonly {
         return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
+    if t.doc == PLAN && read(store, slug).mode.is_some() {
+        return Err(format!("thread `{thread}` is read-only: it's on the plan, which you approved"));
+    }
     if t.resolved {
         if author == Author::Claude {
             return Err(format!("thread `{thread}` is resolved"));
@@ -678,6 +695,9 @@ pub fn resolve(store: &Store, slug: &str, thread: &str) -> Result<Thread, String
     let t = all.thread_mut(thread)?;
     if t.readonly {
         return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
+    }
+    if t.doc == PLAN && read(store, slug).mode.is_some() {
+        return Err(format!("thread `{thread}` is read-only: it's on the plan, which you approved"));
     }
     let accepted = !t.resolved && t.messages.last().is_some_and(|m| m.author == Author::Claude);
     t.resolved = true;
@@ -897,6 +917,19 @@ mod tests {
 
     fn comment(body: &str) -> NewComment {
         NewComment { quote: "Use middleware".into(), heading: Some("Approach".into()), body: body.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_approved_plan_and_its_threads_are_read_only() {
+        let (_t, store) = setup();
+        std::fs::write(doc_dir(&store, SLUG).join(PLAN), "# Plan\n\n## Approach\n\nUse middleware.\n").unwrap();
+        let t = add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("why?") }, Author::You).unwrap();
+        approve(&store, SLUG, Approval::AcceptEdits).unwrap();
+        assert!(approve(&store, SLUG, Approval::ManualEdits).unwrap_err().contains("already"), "approving is once");
+        assert!(add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("x") }, Author::You).unwrap_err().contains("read-only"));
+        assert!(reply(&store, SLUG, &t.id, "more", Author::You).unwrap_err().contains("read-only"));
+        assert!(keep_planning(&store, SLUG).unwrap_err().contains("read-only"));
+        add_comment(&store, SLUG, comment("the item doc is open"), Author::You).unwrap();
     }
 
     #[test]

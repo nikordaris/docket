@@ -8,11 +8,11 @@
 import { api, ITEM_DOC, type AgentState, type Flow } from "./lib/api";
 import { DocPane } from "./DocPane";
 import { DecisionButton, yourComments } from "./DecisionButton";
-import { awaitingReview, docThreads, queued } from "./lib/flow";
+import { awaitingReview, briefSubmitted, docThreads, queued } from "./lib/flow";
 
 export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState["status"] | null; onChanged: () => void }) {
   const { slug, flow, status } = props;
-  const working = flow.mode !== null && flow.started && status === "working";
+  const working = flow.mode !== null && status === "working";
   const building = working && !flow.accepted;
   const waiting = awaitingReview(flow, status);
   // Once accepted, the same button can publish again (the work.accepted event), and you can still
@@ -66,7 +66,7 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
         slug={slug}
         text={flow.doc}
         empty={
-          flow.started
+          briefSubmitted(flow)
             ? "Review: what Claude built, the decisions behind it and the evidence for each criterion, as it works."
             : "Review: what Claude built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
         }
