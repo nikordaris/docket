@@ -8,8 +8,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { baseName, rangeHeading, readOnlyReason, type FileTab } from "./lib/files";
 import { capSelection, type Selection } from "./lib/selection";
-
-const dark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+import { useDark } from "./lib/theme";
 
 /** One open file in CodeMirror: Cmd+S saves, selecting text sends a highlight to Claude. */
 export function FileEditor(props: {
@@ -25,14 +24,7 @@ export function FileEditor(props: {
   const save = useRef(props.onSave);
   save.current = props.onSave;
   const [lang, setLang] = useState<Extension | null>(null);
-  const [isDark, setDark] = useState(dark);
-
-  useEffect(() => {
-    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const on = () => setDark(dark());
-    mq?.addEventListener("change", on);
-    return () => mq?.removeEventListener("change", on);
-  }, []);
+  const isDark = useDark();
 
   // Language support is loaded on demand from the file name.
   useEffect(() => {
