@@ -1,6 +1,6 @@
 /** The item tab's progress tracker (Brief → Plan → Review) and the item's session, as the item tab
  * needs them. Pure. */
-import { ITEM_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type Item, type SharedDoc } from "./api";
+import { ITEM_DOC, PLAN_DOC, threadOpen, type AgentState, type Flow, type Item, type Progress, type SharedDoc } from "./api";
 
 /** The item tab's steps: the brief you submit to the session, the plan it presents in plan mode,
  * which you refine and approve, and the review of what was built (the item doc). They go one way,
@@ -144,17 +144,14 @@ export function stateFor(states: AgentState[], item: Item): AgentState["status"]
   return states.find((x) => x.slug === item.slug && !x.task)?.status ?? null;
 }
 
-/** What the header says about the item's session. */
-export function statusText(status: AgentState["status"] | null): string {
-  switch (status) {
-    case "working":
-      return "Claude is working";
-    case "blocked":
-      return "Claude is waiting on you";
-    case "idle":
-    case "done":
-      return "Claude is idle";
-    default:
-      return "No session";
-  }
+/** The open item's progress, from its flow: the same as `flow::progress` gives the side panel. */
+export function progressOf(flow: Flow): Progress {
+  return {
+    started: flow.started,
+    briefSubmitted: flow.briefSubmitted !== null,
+    plan: flow.plan !== null,
+    doc: flow.doc !== null,
+    approved: flow.mode !== null,
+    accepted: flow.accepted,
+  };
 }

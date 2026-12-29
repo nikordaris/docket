@@ -101,6 +101,7 @@ describe("ItemTab", () => {
     expect(screen.getByText("Users land on /home.")).toBeTruthy();
     expect(screen.getByText(/Claude starts planning when you submit the brief/)).toBeTruthy();
     expect(screen.queryByText(/Claude is/)).toBeNull();
+    expect(screen.getByText("Not started")).toBeTruthy();
   });
 
   it("Submit brief starts the item's worker with the brief, and moves on to the plan", async () => {
@@ -141,10 +142,21 @@ describe("ItemTab", () => {
     expect(screen.getByText("Users land on /home.")).toBeTruthy();
   });
 
+  it("says what the item needs from you: approving the plan, verifying what was built, or nothing past Accept", () => {
+    tab(flow({ started: true, briefSubmitted: "x", brief: "x", plan: "# Plan\n" }), undefined, [{ agent: "dk-1", slug: "s-1", status: "idle" }]);
+    expect(document.querySelector(".item-status")?.textContent).toBe("Needs you");
+    cleanup();
+    tab(flow({ started: true, briefSubmitted: "x", plan: "# Plan\n", mode: "acceptEdits", doc: "# Built\n" }), undefined, [{ agent: "dk-1", slug: "s-1", status: "idle" }]);
+    expect(document.querySelector(".item-status")?.textContent).toBe("Ready to verify");
+    cleanup();
+    tab(flow({ started: true, briefSubmitted: "x", plan: "# Plan\n", mode: "acceptEdits", doc: "# Built\n", accepted: true }));
+    expect(document.querySelector(".item-status")?.textContent).toBe("Blocked externally");
+  });
+
   it("once started, says what the session is doing, and moves on to the plan", () => {
     tab(flow({ started: true, briefSubmitted: "x", brief: "x" }), undefined, [{ agent: "dk-1", slug: "s-1", status: "working" }]);
     expect(screen.queryByRole("button", { name: "Submit brief" })).toBeNull();
-    expect(screen.getByText("Claude is working")).toBeTruthy();
+    expect(screen.getByText("Running")).toBeTruthy();
     expect(viewButton(/Brief/).textContent).toBe("✓BriefSubmitted");
     expect(viewButton(/Plan/).getAttribute("aria-current")).toBe("page");
     expect(viewButton(/Plan/).textContent).toContain("Planning");
@@ -322,7 +334,7 @@ describe("ItemTab", () => {
   it("offers Answer while the worker waits on a dialog, which shows it in the panel", () => {
     const blocked: AgentState[] = [{ agent: "dk-1", slug: "s-1", status: "blocked" }];
     const { onShow } = tab(flow({ started: true, doc: "# Plan\n" }), "review", blocked);
-    expect(screen.getByText("Claude is waiting on you")).toBeTruthy();
+    expect(screen.getByText("Needs you")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
     expect(onShow).toHaveBeenCalledWith(WORKER, { answer: true });
     cleanup();

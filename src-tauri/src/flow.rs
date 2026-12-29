@@ -35,6 +35,13 @@
 //! is the state you want, so the session changes the code to match. Accept also tells the session,
 //! which by default publishes the work (opens or updates its pull request).
 //!
+//! # Progress
+//!
+//! [`progress`] says where an item's work stands from its files alone (started, brief submitted,
+//! plan presented, approved, item doc, accepted), without git, so the side panel can read it for
+//! every item (`app::item_progress`). The frontend derives the attention status from it and the
+//! sessions' states (`src/lib/attention.ts`).
+//!
 //! # Buttons send events
 //!
 //! What each button tells the session (Submit brief, approving the plan, "No, keep planning",
@@ -439,6 +446,41 @@ pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::
         mode: f.mode,
         accepted: f.accepted.is_some() && f.accepted == doc_now,
         doc_edited: false,
+    }
+}
+
+/// Where an item's work stands, by its docs alone: what the attention status needs for every
+/// item in the list (`app::item_progress`, `src/lib/attention.ts`). Cheap: file reads, no git.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// The work has begun (see `Flow::started`).
+    pub started: bool,
+    /// You submitted a brief.
+    pub brief_submitted: bool,
+    /// Claude presented a plan (`plan.md`).
+    pub plan: bool,
+    /// There's an item doc (`doc.md`).
+    pub doc: bool,
+    /// You approved the plan.
+    pub approved: bool,
+    /// You accepted the work, and the item doc is still the text you accepted.
+    pub accepted: bool,
+}
+
+pub fn progress(store: &Store, slug: &str) -> Progress {
+    // Read the docs before taking the lock (see [`LOCK`]).
+    let doc = crate::itemdoc::read(store, slug);
+    let plan = crate::itemdoc::read_file(store, slug, PLAN).is_some();
+    let _g = lock();
+    let f = read(store, slug);
+    Progress {
+        started: f.started(),
+        brief_submitted: f.brief.is_some(),
+        plan,
+        approved: f.mode.is_some(),
+        accepted: f.accepted.is_some() && f.accepted == doc,
+        doc: doc.is_some(),
     }
 }
 
@@ -930,6 +972,26 @@ mod tests {
         assert!(reply(&store, SLUG, &t.id, "more", Author::You).unwrap_err().contains("read-only"));
         assert!(keep_planning(&store, SLUG).unwrap_err().contains("read-only"));
         add_comment(&store, SLUG, comment("the item doc is open"), Author::You).unwrap();
+    }
+
+    #[test]
+    fn progress_follows_the_docs() {
+        let (_t, store) = setup();
+        std::fs::remove_file(doc_dir(&store, SLUG).join(DOC)).unwrap();
+        assert_eq!(progress(&store, SLUG), Progress::default(), "a fresh item");
+        submit_brief(&store, SLUG, "# Login\n").unwrap();
+        let p = progress(&store, SLUG);
+        assert!(p.started && p.brief_submitted && !p.plan && !p.doc);
+        std::fs::write(doc_dir(&store, SLUG).join(PLAN), "# Plan\n").unwrap();
+        assert!(progress(&store, SLUG).plan && !progress(&store, SLUG).approved);
+        approve(&store, SLUG, Approval::AcceptEdits).unwrap();
+        std::fs::write(doc_dir(&store, SLUG).join(DOC), "# Built\n").unwrap();
+        let p = progress(&store, SLUG);
+        assert!(p.approved && p.doc && !p.accepted);
+        accept(&store, SLUG, "# Built\n").unwrap();
+        assert!(progress(&store, SLUG).accepted);
+        std::fs::write(doc_dir(&store, SLUG).join(DOC), "# Built, then changed\n").unwrap();
+        assert!(!progress(&store, SLUG).accepted, "an edited doc isn't the work you accepted");
     }
 
     #[test]
