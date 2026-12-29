@@ -681,6 +681,7 @@ export default function App() {
                       shown={shown}
                       onShow={showInPanel}
                       onChanged={loadItem}
+                      onRestarted={() => setChat({ state: "live", n: Date.now() })}
                     />
                   ),
                 },

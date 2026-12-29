@@ -63,9 +63,10 @@ function tab(f: Flow | null, view?: View, states: AgentState[] = [], shown: Pane
   const onView = vi.fn();
   const onShow = vi.fn();
   const onChanged = vi.fn();
-  const props = { item, flow: f, view, onView, states, shown, onShow, onChanged };
+  const onRestarted = vi.fn();
+  const props = { item, flow: f, view, onView, states, shown, onShow, onChanged, onRestarted };
   const r = render(<ItemTab {...props} />);
-  return { onView, onShow, onChanged, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
+  return { onView, onShow, onChanged, onRestarted, rerender: (f2: Flow) => r.rerender(<ItemTab {...props} flow={f2} />) };
 }
 
 const WORKER: PanelTarget = { kind: "worker", slug: "s-1" };
@@ -176,10 +177,11 @@ describe("ItemTab", () => {
   });
 
   it("approves in one click with Claude's first choice, named on the button", async () => {
-    const { onChanged } = tab(planned, "plan");
+    const { onChanged, onRestarted } = tab(planned, "plan");
     fireEvent.click(screen.getByRole("button", { name: "Yes, auto-accept edits" }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "accept-edits"));
     expect(onChanged).toHaveBeenCalled();
+    expect(onRestarted).toHaveBeenCalled();
   });
 
   it("offers Claude's other choices, in its words, and keep planning, which sends your comments", async () => {

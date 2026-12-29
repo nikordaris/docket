@@ -35,6 +35,8 @@ export function ItemTab(props: {
   onShow: (t: PanelTarget) => void;
   /** A doc changed here (a save, submit or restore): read it again. */
   onChanged: () => void;
+  /** Approving the plan started the item's session again: attach the Claude panel to the new one. */
+  onRestarted?: () => void;
 }) {
   const { item, flow } = props;
   const [busy, setBusy] = useState(false);
@@ -134,16 +136,16 @@ export function ItemTab(props: {
           (history ? (
             <StepHistory step={shown} slug={item.slug} flow={flow} onChanged={props.onChanged} onDone={() => setHistory(false)} />
           ) : (
-            <Step step={shown} item={item} flow={flow} onChanged={props.onChanged} />
+            <Step step={shown} item={item} flow={flow} onChanged={props.onChanged} onRestarted={props.onRestarted} />
           ))}
       </div>
     </div>
   );
 }
 
-function Step({ step, item, flow, onChanged }: { step: View; item: Item; flow: Flow; onChanged: () => void }) {
+function Step({ step, item, flow, onChanged, onRestarted }: { step: View; item: Item; flow: Flow; onChanged: () => void; onRestarted?: () => void }) {
   if (step === "brief") return <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} />;
-  if (step === "plan") return <PlanPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} />;
+  if (step === "plan") return <PlanPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} onRestarted={onRestarted} />;
   return (
     <DocPane
       key={item.slug}

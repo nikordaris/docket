@@ -16,7 +16,7 @@ const MODE_TEXT: Record<string, string> = {
   default: "You approved the plan: Claude builds it and asks before each edit.",
 };
 
-export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => void }) {
+export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => void; onRestarted?: () => void }) {
   const { slug, flow } = props;
   const waiting = awaitingApproval(flow);
   const unsent = queued(flow);
@@ -33,7 +33,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
     <div className="plan-pane">
       <div className="plan-bar">
         <span className="muted">{state}</span>
-        {waiting && <ApproveButton slug={slug} queued={unsent} onChanged={props.onChanged} />}
+        {waiting && <ApproveButton slug={slug} queued={unsent} onChanged={props.onChanged} onRestarted={props.onRestarted} />}
       </div>
       <DocPane
         key={slug}
@@ -56,7 +56,7 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
 }
 
 /** Approve: the main button is Claude's first choice, named; the arrow shows the others. */
-export function ApproveButton(props: { slug: string; queued: number; onChanged: () => void }) {
+export function ApproveButton(props: { slug: string; queued: number; onChanged: () => void; onRestarted?: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +73,8 @@ export function ApproveButton(props: { slug: string; queued: number; onChanged: 
       setBusy(false);
     }
   };
-  const approve = (a: Approval) => run(() => api.submitPlan(props.slug, a));
+  // Approving ends the session and starts a new one in the chosen mode; the panel follows it.
+  const approve = (a: Approval) => run(() => api.submitPlan(props.slug, a).then(() => props.onRestarted?.()));
   const [first] = PLAN_APPROVALS;
 
   return (
