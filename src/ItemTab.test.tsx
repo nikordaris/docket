@@ -266,8 +266,8 @@ describe("ItemTab", () => {
     tab({ ...built, accepted: true }, "review", idle);
     expect(viewButton(/Review/).textContent).toBe("✓ReviewAccepted");
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
-    // Accepted, Claude can be asked to publish again.
-    expect(screen.getByRole("button", { name: "Publish again" })).toBeTruthy();
+    // Accepted, you can still have Claude publish it: Docket can't tell whether that worked.
+    expect(screen.getByRole("button", { name: "Publish" })).toBeTruthy();
   });
 
   it("has nothing to submit once the plan is approved, or before there is one", () => {

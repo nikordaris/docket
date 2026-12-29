@@ -15,8 +15,8 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
   const working = flow.mode !== null && status === "working";
   const building = working && !flow.accepted;
   const waiting = awaitingReview(flow, status);
-  // Once accepted, the same button can publish again (the work.accepted event), and you can still
-  // ask for changes.
+  // Once accepted, Publish sends the work.accepted event again: Docket doesn't know whether
+  // publishing worked (a push can fail), so you can ask again. You can still ask for changes.
   const decide = waiting || (flow.accepted && flow.mode !== null && flow.doc !== null && status !== "working");
   const unsent = queued(flow);
   const sends = [unsent > 0 && yourComments(unsent), flow.docEdited && "your edits to the doc"].filter(Boolean).join(" and ");
@@ -25,7 +25,7 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
     : flow.accepted
       ? working
         ? "You accepted the work. Claude is publishing it: by default, opening or updating its pull request."
-        : "You accepted the work as this doc says it is. Publish again if Claude didn't finish publishing it."
+        : "You accepted the work as this doc says it is. Docket can't tell whether Claude published it: check the chat, and press Publish to have Claude try."
       : waiting
         ? "Claude has stopped: review what it built. Comment on the doc or edit it to say how the work should be, or accept it."
         : flow.mode !== null
@@ -43,8 +43,10 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
             <DecisionButton
               choices={[
                 {
-                  label: flow.accepted ? "Publish again" : "Accept",
-                  detail: "Accept the work as this doc says it is, and have Claude publish it: open or update its pull request.",
+                  label: flow.accepted ? "Publish" : "Accept",
+                  detail: flow.accepted
+                    ? "Have Claude publish the work: push it, and open its pull request or update the one already open."
+                    : "Accept the work as this doc says it is, and have Claude publish it: push it, and open or update its pull request.",
                   run: () => api.acceptWork(slug),
                 },
               ]}
