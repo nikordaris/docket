@@ -300,9 +300,10 @@ export const api = {
   /** Save the brief and submit it to the item's session: the first submit starts it with the whole
    * brief, later ones send what changed. Opens the session. */
   submitBrief: (slug: string, text: string) => invoke<Session>("submit_brief", { slug, text }),
-  /** Approve the plan with one of Claude's choices: the session starts again in that permission mode
-   * and builds the plan. */
-  submitPlan: (slug: string, approval: Approval) => invoke<void>("submit_plan", { slug, approval }),
+  /** Approve the plan with one of Claude's choices, and the session builds it: the same session leaves
+   * plan mode in that permission mode, or a new one starts when you clear context. Resolves to
+   * whether a new session started. */
+  submitPlan: (slug: string, approval: Approval) => invoke<boolean>("submit_plan", { slug, approval }),
   /** "No, keep planning": submit your queued comments with word to revise the plan. Resolves to how many went. */
   keepPlanning: (slug: string) => invoke<number>("keep_planning", { slug }),
   /** Save your edit of the item doc (or the plan) as a new version. */

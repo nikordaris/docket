@@ -249,7 +249,7 @@ impl Approval {
             Approval::ManualEdits => "default",
         }
     }
-    /// Whether the session keeps its context (`--continue`).
+    /// Whether the same session builds it (or a new one, from the plan alone).
     pub fn keeps_context(self) -> bool {
         self != Approval::ClearAcceptEdits
     }
@@ -263,16 +263,25 @@ pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
     write_flow(store, slug, &f)
 }
 
-/// What the session is told when it starts again after your approval.
+/// What the session is told after your approval. Keeping context, it's the same session, still in
+/// plan mode: calling ExitPlanMode again goes through (`plan_hook.py` answers Claude's approval with
+/// your mode). Clearing context, it's a new session already in your mode.
 pub fn approved_prompt(plan: &Path, a: Approval) -> String {
-    let how = if a.keeps_context() { "" } else { " This is a new session: the plan is all you start from." };
-    format!(
-        "The user approved the plan ({}), and this session now runs with {} edits.{how} Read the plan again first: it may \
-         include their edits. Then build it, and keep the item doc as the record of what was built and why, including \
-         what changed from the plan.",
-        plan.display(),
-        if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" }
-    )
+    let edits = if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" };
+    let start = if a.keeps_context() {
+        format!(
+            "The user approved the plan in Docket, with {edits} edits. Read the plan again ({}): it may include their \
+             edits. Then call ExitPlanMode with it; this time it goes through without asking and leaves plan mode.",
+            plan.display()
+        )
+    } else {
+        format!(
+            "The user approved the plan ({}), and this new session runs with {edits} edits. The plan is all you start \
+             from: read it first.",
+            plan.display()
+        )
+    };
+    format!("{start} Then build it, and keep the item doc as the record of what was built and why, including what changed from the plan.")
 }
 
 /// What the session is told when you choose "No, keep planning". Your queued comments, which say

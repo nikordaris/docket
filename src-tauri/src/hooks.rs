@@ -46,9 +46,12 @@
 //! commands it can see, because Claude otherwise asks before any command with a variable or a loop,
 //! sandbox or not; deny and ask rules still apply over a hook's `allow`. The item's session also
 //! gets `SessionStart` (the item's context), `UserPromptSubmit` (the saved highlight, comments),
-//! and a `PreToolUse` on `ExitPlanMode` (`plan_hook.py`): it hands the plan to Docket, which records
-//! it as `plan.md` by Claude (`itemdoc::PRESENTED`), and declines the call, so the plan waits for
-//! you in Docket instead of in Claude's dialog.
+//! and `PreToolUse` and `PermissionRequest` on `ExitPlanMode` (`plan_hook.py`). Before you approve,
+//! it hands the plan to Docket, which records it as `plan.md` by Claude (`itemdoc::PRESENTED`), and
+//! declines the call, so the plan waits for you in Docket instead of in Claude's dialog. Once you
+//! approve, the session calls it again and the hook answers Claude's approval for you, switching
+//! the same session to the mode you chose (`setMode`). Neither a PreToolUse allow nor an allow rule
+//! can change the mode; only a PermissionRequest answer can.
 //!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
 //! their network list, so a hijacked session could send data out through GitHub.
@@ -304,13 +307,15 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     // A `gh api` call that writes asks, even when the agent allows `gh api`; a command whose
     // commands can be seen runs without Claude's dialog for variables and loops.
     let bash = json!({ "matcher": "Bash", "hooks": [cmd("bash_hook.py")] });
-    // The plan Claude presents becomes the Plan doc, and waits for you there.
+    // The plan Claude presents becomes the Plan doc, and waits for you there; once you approve it,
+    // the same hook approves Claude's dialog in the mode you chose.
     let plan_hook = json!({ "matcher": "ExitPlanMode", "hooks": [cmd("plan_hook.py")] });
     let hooks = json!({
         "SessionStart": hook("session_start.py"),
         // The saved highlight, and comments submitted in Docket (see `delivery`).
         "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
-        "PreToolUse": [bash, plan_hook],
+        "PreToolUse": [bash, plan_hook.clone()],
+        "PermissionRequest": [plan_hook],
         "PostToolUse": hook("comments_hook.py"),
         "Stop": hook("comments_hook.py"),
     });
@@ -556,6 +561,7 @@ mod tests {
         let pre = &v["hooks"]["PreToolUse"];
         assert_eq!((pre[0]["matcher"].as_str(), pre[1]["matcher"].as_str()), (Some("Bash"), Some("ExitPlanMode")), "{pre}");
         assert!(pre[1]["hooks"][0]["command"].as_str().unwrap().contains("plan_hook.py"), "{pre}");
+        assert_eq!(v["hooks"]["PermissionRequest"], json!([pre[1]]), "the same hook answers Claude's plan approval");
     }
 
     #[test]
@@ -618,6 +624,31 @@ mod tests {
         let out: serde_json::Value = serde_json::from_str(&run_hook_with(&pre, &event.to_string())).unwrap();
         assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
         assert_eq!(std::fs::read_to_string(data.join(crate::itemdoc::PRESENTED)).unwrap(), "# Plan\n\nDo it.\n", "kept");
+        // Before you approve, Claude's approval step isn't answered (it never gets there anyway).
+        let ask = json!({ "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "tool_input": { "plan": "# Plan" } });
+        assert_eq!(run_hook_with(&pre, &ask.to_string()).trim(), "");
+    }
+
+    #[test]
+    fn once_you_approve_the_same_session_leaves_plan_mode_in_your_mode() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t);
+        let slug = "manual-aaaaaaaaaaaa";
+        let data = store.docket_item_dir("web", slug);
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        let cmd = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let input = json!({ "plan": "# Plan\n\nDo it.", "planFilePath": "/d/.plans/p.md" });
+        // PreToolUse lets the call through, and doesn't present it again.
+        let pre = json!({ "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_input": input });
+        assert_eq!(run_hook_with(&cmd, &pre.to_string()).trim(), "");
+        assert!(!data.join(crate::itemdoc::PRESENTED).exists());
+        // PermissionRequest approves it, with its own input, and switches the session's mode.
+        let ask = json!({ "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "tool_input": input });
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&cmd, &ask.to_string())).unwrap();
+        let d = &out["hookSpecificOutput"]["decision"];
+        assert_eq!(d["behavior"], "allow");
+        assert_eq!(d["updatedInput"], input);
+        assert_eq!(d["updatedPermissions"], json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));
     }
 
     #[test]

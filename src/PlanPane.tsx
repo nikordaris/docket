@@ -2,8 +2,9 @@
 // when Claude calls ExitPlanMode, see `src-tauri/hooks/plan_hook.py`). You edit and comment on it
 // like the item doc (`DocPane.tsx`), and approve it with a split button of Claude Code's own plan
 // approval choices, in its words (`PLAN_APPROVALS`). The main button names the default choice and
-// takes it in one click; the arrow shows the rest. Approving restarts the session in the permission mode you chose, and
-// it builds the plan. "No, keep planning" instead submits your queued comments, which say what to
+// takes it in one click; the arrow shows the rest. Approving tells the session, which leaves plan
+// mode in the permission mode you chose (`plan_hook.py` answers Claude's own approval) and builds
+// the plan; clearing context starts a new session instead. "No, keep planning" instead submits your queued comments, which say what to
 // change, so the comments' own Submit button gives way to it while the plan waits.
 
 import { useState } from "react";
@@ -73,8 +74,8 @@ export function ApproveButton(props: { slug: string; queued: number; onChanged: 
       setBusy(false);
     }
   };
-  // Approving ends the session and starts a new one in the chosen mode; the panel follows it.
-  const approve = (a: Approval) => run(() => api.submitPlan(props.slug, a).then(() => props.onRestarted?.()));
+  // Clearing context starts a new session; the panel follows it.
+  const approve = (a: Approval) => run(() => api.submitPlan(props.slug, a).then((restarted) => restarted && props.onRestarted?.()));
   const [first] = PLAN_APPROVALS;
 
   return (

@@ -35,7 +35,7 @@ export function ItemTab(props: {
   onShow: (t: PanelTarget) => void;
   /** A doc changed here (a save, submit or restore): read it again. */
   onChanged: () => void;
-  /** Approving the plan started the item's session again: attach the Claude panel to the new one. */
+  /** Approving the plan with clear context started a new session: attach the Claude panel to it. */
   onRestarted?: () => void;
 }) {
   const { item, flow } = props;

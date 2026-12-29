@@ -684,11 +684,12 @@ pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String
     .map_err(err)?
 }
 
-/// Approve the plan with one of Claude's own choices (`flow::Approval`): the item's session
-/// starts again in that permission mode, keeping its context or not, and is told to build the plan
-/// (`plan.md`, with any edits you made).
+/// Approve the plan with one of Claude's own choices (`flow::Approval`), and tell the session to
+/// build it (`plan.md`, with any edits you made). Keeping context, the same session leaves plan mode
+/// for the mode you chose (`plan_hook.py`). Clearing context, a new session starts in that mode.
+/// Returns whether the session was started again.
 #[tauri::command]
-pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flow::Approval) -> Result<(), String> {
+pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flow::Approval) -> Result<bool, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -697,8 +698,11 @@ pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flo
         }
         flow::approve(&s.store, &slug, approval)?;
         let plan = flow::doc_dir(&s.store, &slug).join(crate::itemdoc::PLAN);
-        let r = session::Restart { keep_context: approval.keeps_context(), prompt: flow::approved_prompt(&plan, approval) };
-        session::restart_item(&s.store, &s.tools(), &s.herdr(), &slug, r).map(|_| ()).map_err(err)
+        let prompt = flow::approved_prompt(&plan, approval);
+        if approval.keeps_context() {
+            return flow::enqueue_prompt(&s.store, &slug, prompt).map(|_| false);
+        }
+        session::restart_item(&s.store, &s.tools(), &s.herdr(), &slug, prompt).map(|_| true).map_err(err)
     })
     .await
     .map_err(err)?

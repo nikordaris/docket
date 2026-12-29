@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
   startItem: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   submitBrief: vi.fn(async () => ({ agent: "dk-x", cwd: "/d" })),
   saveBrief: vi.fn(async () => {}),
-  submitPlan: vi.fn(async () => {}),
+  submitPlan: vi.fn(async (_slug: string, a: string) => a === "clear-accept-edits"),
   keepPlanning: vi.fn(async () => {}),
   markSeen: vi.fn(async () => {}),
   saveDoc: vi.fn(async () => {}),
@@ -181,7 +181,7 @@ describe("ItemTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Yes, auto-accept edits" }));
     await waitFor(() => expect(api.submitPlan).toHaveBeenCalledWith("s-1", "accept-edits"));
     expect(onChanged).toHaveBeenCalled();
-    expect(onRestarted).toHaveBeenCalled();
+    expect(onRestarted).not.toHaveBeenCalled();
   });
 
   it("offers Claude's other choices, in its words, and keep planning, which sends your comments", async () => {

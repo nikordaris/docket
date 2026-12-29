@@ -9,9 +9,9 @@
 //! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
 //! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
 //! Settings. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
-//! the item is in (`flow.rs`); approving the plan restarts it in the mode you chose
-//! ([`restart_item`]). The mode goes in `--permission-mode` as well as the settings, because
-//! `--continue` restores the conversation's last mode (plan), which beats the settings' defaultMode.
+//! the item is in (`flow.rs`), given as `--permission-mode` as well as in the settings. Approving
+//! the plan keeps the same session, which leaves plan mode itself (`plan_hook.py`), unless you
+//! clear context: then [`restart_item`] starts a new one in the mode you chose.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -124,20 +124,13 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
     open(store, tools, herdr, slug, None)
 }
 
-/// How [`restart_item`] starts the session again: with the last conversation (`--continue`) or a
-/// new one, and its first prompt.
-pub struct Restart {
-    pub keep_context: bool,
-    pub prompt: String,
-}
-
-/// End the item's session and start it again, in the permission mode the item is in now (its
-/// settings are written afresh), with `r`'s context and prompt. Approving the plan does this
-/// (`app::submit_plan`): a mode change needs a new Claude process.
-pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, r: Restart) -> Result<Session, OpenError> {
+/// End the item's session and start a new conversation, in the permission mode the item is in now
+/// (its settings are written afresh), with `prompt` first. Approving the plan with "clear context"
+/// does this (`app::submit_plan`); the other choices keep the same session.
+pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: String) -> Result<Session, OpenError> {
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
-    open(store, tools, herdr, slug, Some(r))
+    open(store, tools, herdr, slug, Some(prompt))
 }
 
 /// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
@@ -220,7 +213,7 @@ pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, f
     Ok(errors)
 }
 
-fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, restart: Option<Restart>) -> Result<Session, OpenError> {
+fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Option<String>) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let name = agent_name(slug);
@@ -264,14 +257,10 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, restart: Op
         // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
         let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         args.extend(agent.cli_args());
-        // The mode is in the settings too, but `--continue` brings back the conversation's last mode
-        // (plan, before you approve), and that wins over the settings' defaultMode. The flag wins over both.
+        // The mode is in the settings too; the flag also wins over a resumed conversation's own mode.
         args.extend(["--permission-mode".into(), crate::flow::read(store, slug).mode.unwrap_or_else(|| "plan".into())]);
-        if let Some(r) = restart {
-            if r.keep_context {
-                args.push("--continue".into());
-            }
-            args.push(r.prompt);
+        if let Some(p) = prompt {
+            args.push(p);
         }
         herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
@@ -676,16 +665,14 @@ pub(crate) mod tests {
         assert!(!v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "a terminal of its own");
 
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
-        restart_item(&store, &Tools::current(), &herdr, slug, Restart { keep_context: true, prompt: "Build it.".into() }).unwrap();
+        // Clearing context: a new conversation, in the approved mode, with the prompt first.
+        restart_item(&store, &Tools::current(), &herdr, slug, "Fresh.".into()).unwrap();
         assert_eq!(settings(&store, slug)["permissions"]["defaultMode"], "acceptEdits");
         let calls = herdr.calls.lock().unwrap().clone();
         let last = calls.iter().rev().find(|c| c.starts_with("start ")).unwrap();
-        assert!(last.ends_with("--agent build --permission-mode acceptEdits --continue Build it."), "{last}");
+        assert!(last.ends_with("--agent build --permission-mode acceptEdits Fresh."), "{last}");
+        assert!(!last.contains("--continue"), "{last}");
         assert_eq!(calls.iter().filter(|c| c.starts_with("start ")).count(), 2);
-
-        restart_item(&store, &Tools::current(), &herdr, slug, Restart { keep_context: false, prompt: "Fresh.".into() }).unwrap();
-        let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls.iter().rev().find(|c| c.starts_with("start ")).unwrap().ends_with("--agent build --permission-mode acceptEdits Fresh."), "no --continue");
     }
 
     #[test]

@@ -30,8 +30,9 @@ The item doc is {doc}: the record of the work once you build. Docket keeps every
   doc instead of asking in this chat. The user comments on it and edits it there, and their comments reach you as
   messages: revise it and present it again. Stop and wait after presenting it.
 - The user approves the plan in Docket with one of Claude's choices (auto-accept edits, manually approve edits, or
-  clear context and auto-accept edits). This session then starts again in that mode and you're told to build the
-  plan; read it again first, since the user may have edited it.
+  clear context and auto-accept edits). You're then told to read the plan again (they may have edited it) and call
+  ExitPlanMode once more: it goes through and leaves plan mode in their mode. Then build the plan. If they cleared
+  context, a new session starts already in that mode instead.
 - Start the plan with an "## Existing work" section: work already done on this item, such as open pull requests
   that reference it, each with its link, branch, author, last update, how far along it is, and its review and CI
   state, and where the work picks up (continue on a PR's branch, build on it, or start fresh) and why. If you found

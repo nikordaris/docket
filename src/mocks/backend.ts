@@ -158,6 +158,7 @@ export const handlers = {
     if (f.plan === null) throw new Error("there's no plan to approve yet");
     f.mode = approval === "manual-edits" ? "default" : "acceptEdits";
     changed("items-changed");
+    return approval === "clear-accept-edits";
   },
   keepPlanning: (args, s) => {
     const n = handlers.submitComments(args, s) as number;
