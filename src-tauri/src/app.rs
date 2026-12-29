@@ -631,7 +631,9 @@ pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow:
         let doc = crate::itemdoc::read(&s.store, &slug);
         let authors = crate::itemdoc::authors(&tools, &s.store, &slug);
         let brief = crate::itemdoc::read_brief(&s.store, &slug);
-        flow::view(&s.store, &slug, doc, authors, brief)
+        let mut v = flow::view(&s.store, &slug, doc, authors, brief);
+        v.agents = agent_starts(&s.store, &slug);
+        v
     })
     .await
     .map_err(err)
@@ -676,6 +678,28 @@ pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String
         crate::itemdoc::write_brief(&tools, &s.store, &slug, &text)?;
         flow::submit_brief(&s.store, &slug, &text)?;
         session::open_item(&s.store, &tools, &s.herdr(), &slug).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// The item's docket's agents, each with its start policy; none when `worker.md` can't be read.
+fn agent_starts(store: &crate::store::Store, slug: &str) -> Vec<flow::AgentStart> {
+    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
+    let (Ok(names), Ok(w)) = (crate::mcp::agent_names(store, slug), crate::worker::load(store, docket.as_deref())) else { return vec![] };
+    names.into_iter().map(|n| flow::AgentStart { start: w.start(&n), name: n }).collect()
+}
+
+/// Submit the worker plan you looked at (`version`), with your edits: it's approved, and the
+/// worker is told to start its tasks.
+#[tauri::command]
+pub async fn submit_plan(state: State<'_, AppState>, slug: String, tasks: Vec<crate::tasks::PlannedTask>, version: u32) -> Result<(), String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let agents = crate::mcp::agent_names(&s.store, &slug)?;
+        let (t, edited) = crate::tasks::submit(&s.store, &slug, tasks, version, &agents)?;
+        flow::enqueue_prompt(&s.store, &slug, crate::tasks::approved_prompt(&t, edited))
     })
     .await
     .map_err(err)?

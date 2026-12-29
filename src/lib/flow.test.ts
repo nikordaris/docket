@@ -10,6 +10,8 @@ const flow = (o: Partial<Flow> = {}): Flow => ({
   threads: [],
   brief: "# Brief\n",
   briefSubmitted: null,
+  tasks: { plan: { version: 0, approved: 0 }, tasks: [] },
+  agents: [{ name: "build", start: "approve" }, { name: "plan", start: "auto" }],
   ...o,
 });
 

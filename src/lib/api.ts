@@ -168,6 +168,55 @@ export interface Flow {
   brief: string | null;
   /** The brief as you last submitted it to the worker; none before the first submit. */
   briefSubmitted: string | null;
+  /** The worker plan and the item's worker tasks (`src-tauri/src/tasks.rs`). */
+  tasks: Tasks;
+  /** The docket's agents, with whether the worker may start each one (`worker.md`). */
+  agents: AgentStart[];
+}
+
+/** A worker task's state: `planned` is in the worker plan, waiting to start. */
+export type TaskState = "planned" | "running" | "done" | "stopped";
+
+/** A worker task: one agent session's piece of the item's work, or a task in the plan waiting to start. */
+export interface Task {
+  id: string;
+  agent: string;
+  instructions: string;
+  criteria: string[];
+  /** The tasks this one waits for. */
+  dependsOn?: string[];
+  state: TaskState;
+  /** The agent's latest word on what it's doing or did. */
+  summary: string;
+  /** Unix seconds; 0 while planned. */
+  startedAt: number;
+}
+
+/** The worker plan's current version, the one you approved (0: none), and who wrote it. */
+export interface PlanMeta {
+  version: number;
+  approved: number;
+  by?: Author;
+}
+
+export interface Tasks {
+  plan: PlanMeta;
+  tasks: Task[];
+}
+
+/** A task as you edit it in the plan. */
+export interface PlannedTask {
+  id: string;
+  agent: string;
+  instructions: string;
+  criteria: string[];
+  dependsOn: string[];
+}
+
+/** One of the docket's agents: on its own (`auto`), only once you confirm (`approve`), or not at all. */
+export interface AgentStart {
+  name: string;
+  start: "auto" | "approve" | "not-allowed";
 }
 
 /** One version of the item doc. Every change is one; restoring an old one adds another. */
@@ -273,6 +322,9 @@ export const api = {
   /** Save the brief and submit it to the item's worker: the first submit starts the worker with the whole
    * brief, later ones send what changed. Opens the worker. */
   submitBrief: (slug: string, text: string) => invoke<Session>("submit_brief", { slug, text }),
+  /** Submit the worker plan you looked at (`version`), with your edits: it's approved, and the worker is
+   * told to start its tasks. Refused when the worker changed the plan since. */
+  submitPlan: (slug: string, tasks: PlannedTask[], version: number) => invoke<void>("submit_plan", { slug, tasks, version }),
   /** Save your edit of the item doc as a new version. */
   saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
   /** You've looked at the item doc: nothing in it is new any more. */

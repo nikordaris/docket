@@ -130,6 +130,7 @@ pub fn run() {
             app::start_item,
             app::save_brief,
             app::submit_brief,
+            app::submit_plan,
             app::save_doc,
             app::doc_history,
             app::doc_version,

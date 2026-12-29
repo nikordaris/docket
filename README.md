@@ -77,7 +77,7 @@ Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
 - The item doc, the brief and their history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs).
-- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs). Worker tasks: [`tasks.rs`](src-tauri/src/tasks.rs).
+- The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs). Worker tasks and the worker plan: [`tasks.rs`](src-tauri/src/tasks.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
@@ -92,7 +92,8 @@ Some topics:
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
    docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
-   then Submit brief to start the item's worker. It opens in its docket; PR items get a worktree on the PR branch, and
+   then Submit brief to start the item's worker. Its worker plan shows in the Plan view, and work that changes code
+   starts once you submit the plan. The worker opens in its docket; PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
    panel, which shows the item's worker.
 

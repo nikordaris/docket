@@ -210,6 +210,16 @@ pub struct FlowView {
     /// The brief's text, and the text you last submitted.
     pub brief: Option<String>,
     pub brief_submitted: Option<String>,
+    /// The worker plan and tasks (`tasks.rs`), and the docket's agents with their start policy.
+    pub tasks: crate::tasks::Tasks,
+    pub agents: Vec<AgentStart>,
+}
+
+/// One of the docket's agents, and whether the worker may start it (`worker.md`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AgentStart {
+    pub name: String,
+    pub start: crate::worker::Start,
 }
 
 /// A new thread's first message.
@@ -299,6 +309,8 @@ pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::
         threads: read_comments(store, slug).threads,
         brief,
         brief_submitted: f.brief,
+        tasks: crate::tasks::read(store, slug),
+        agents: vec![],
     }
 }
 

@@ -306,6 +306,35 @@ tr.reviewing td { background: var(--sel); }
 .doc-tools .muted { margin-right: auto; }
 .doc-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; }
 
+/* The worker plan: worker tasks in columns, arrows to the tasks that wait for them */
+.plan-graph { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; gap: 40px; padding: 16px; align-items: flex-start; }
+.plan-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.plan-edges path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.plan-edges marker path { fill: var(--muted); stroke: none; }
+.plan-col { display: flex; flex-direction: column; gap: 16px; width: 240px; flex-shrink: 0; }
+.plan-task { position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.plan-task.planned { border-style: dashed; }
+.plan-task.running { border-color: var(--accent); }
+.plan-task.done, .plan-task.stopped { opacity: 0.75; }
+.plan-task header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.plan-id { font-family: var(--mono, ui-monospace, monospace); color: var(--muted); }
+.plan-agent { font-weight: 600; }
+.plan-start, .plan-state { font-size: 10px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+.plan-start.approve { border-color: var(--warn); color: var(--warn); }
+.plan-start.not-allowed { border-color: var(--err, #d33); color: var(--err, #d33); }
+.plan-state { margin-left: auto; }
+.plan-state.running { border-color: var(--accent); color: var(--accent); }
+.plan-instructions { margin: 0; white-space: pre-wrap; }
+.plan-criteria { margin: 0; padding-left: 16px; }
+.plan-summary { border-top: 1px solid var(--line); padding-top: 4px; color: var(--muted); white-space: pre-wrap; }
+.plan-editor { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.plan-editor label { display: flex; flex-direction: column; gap: 2px; }
+.plan-editor textarea { font: inherit; resize: vertical; }
+.plan-remove { margin-left: auto; }
+.plan-deps-edit { display: flex; flex-wrap: wrap; gap: 8px; border: none; padding: 0; margin: 0; }
+.plan-deps-edit label { flex-direction: row; align-items: center; gap: 4px; }
+.plan-add { align-self: flex-start; }
+
 /* Comment threads beside the item doc */
 .doc-pane.with-threads { flex-direction: row; }
 .doc-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Task, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // The agents and worker config every docket starts with (the app's own defaults).
@@ -42,7 +42,44 @@ export interface State {
 }
 
 /** An item at the start: not started, no doc. */
-export const emptyFlow = (): Flow => ({ started: false, doc: null, seen: null, authors: [], threads: [], brief: null, briefSubmitted: null });
+export const emptyFlow = (): Flow => ({
+  started: false,
+  doc: null,
+  seen: null,
+  authors: [],
+  threads: [],
+  brief: null,
+  briefSubmitted: null,
+  tasks: { plan: { version: 0, approved: 0 }, tasks: [] },
+  agents: [],
+});
+
+/** A worker task for the fixtures. */
+const task = (id: string, agent: string, state: Task["state"], instructions: string, criteria: string[], dependsOn: string[] = [], summary = ""): Task => ({
+  id,
+  agent,
+  instructions,
+  criteria,
+  dependsOn,
+  state,
+  summary,
+  startedAt: state === "planned" ? 0 : Math.floor(NOW / 1000) - 600,
+});
+
+/** The rate-limit item's plan, waiting for you: research done, two builds after it, a review after both. */
+export const RATE_LIMIT_TASKS: Task[] = [
+  task("t1", "plan", "done", "Find how the search endpoint is served today and where a limiter fits.", [], [], "The endpoint is an Express route behind the API gateway; middleware fits before the handler."),
+  task("t2", "build", "planned", "Add a per-client token-bucket limiter as Express middleware on /search: 60 requests a minute, 429 with Retry-After past it.", ["Clients past 60 requests a minute get 429 with Retry-After"], ["t1"]),
+  task("t3", "build", "planned", "Let API keys raise their limit: read the key's tier and use its rate.", ["Keys on the partner tier get 600 a minute"], ["t1"]),
+  task("t4", "plan", "planned", "Review both changes against the criteria, and load-test /search at 2x the limit.", ["Load test shows no 5xx at 2x the limit"], ["t2", "t3"]),
+];
+
+/** The checkout item's plan, approved and under way. */
+export const CHECKOUT_TASKS: Task[] = [
+  task("t1", "plan", "done", "Look for work already done on this PR, and how the cart is stored.", [], [], "The PR saves the cart; restore and the expired-token path are missing."),
+  task("t2", "build", "running", "Restore the cart after re-login, from localStorage keyed by user.", ["The cart survives an expired session"], ["t1"], "Restore works; writing the test."),
+  task("t3", "build", "planned", "Show a notice when the cart was restored.", ["People see why the cart is back"], ["t2"]),
+];
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
   name,
@@ -184,6 +221,8 @@ export function defaultState(): State {
       threads: CHECKOUT_THREADS,
       brief: copy(live.slug),
       briefSubmitted: copy(live.slug),
+      tasks: { plan: { version: 1, approved: 1, by: "claude" }, tasks: CHECKOUT_TASKS },
+      agents: [],
     },
     [planning.slug]: {
       started: true,
@@ -194,6 +233,8 @@ export function defaultState(): State {
       threads: [RATE_LIMIT_THREAD],
       brief: copy(planning.slug),
       briefSubmitted: copy(planning.slug),
+      tasks: { plan: { version: 1, approved: 0, by: "claude" }, tasks: RATE_LIMIT_TASKS },
+      agents: [],
     },
   };
   const v = (id: string, author: "you" | "claude", minutes: number, summary: string, text: string) => ({
