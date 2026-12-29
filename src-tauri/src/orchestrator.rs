@@ -169,7 +169,7 @@ fn close_docket_sessions(store: &Store, herdr: &dyn Herdr) -> Result<(), String>
 /// Its Herdr status; `unknown` until Claude reports one (while it starts, and on the trust dialog).
 fn status(herdr: &dyn Herdr) -> String {
     let all = herdr.agent_statuses().unwrap_or_default();
-    all.into_iter().find(|(a, _)| a == AGENT).map_or_else(|| "unknown".into(), |(_, s)| s)
+    all.into_iter().find(|(a, _)| a == AGENT).map_or_else(|| "unknown".into(), |(_, s)| s.state)
 }
 
 #[cfg(not(test))]

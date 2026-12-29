@@ -39,6 +39,7 @@ function pane(o: Partial<Parameters<typeof DocPane>[0]> = {}) {
       authors={[]}
       threads={[]}
       queued={0}
+      sentBy="No, keep building sends them"
       {...o}
     />,
   );
@@ -65,7 +66,7 @@ afterEach(() => {
 });
 
 describe("DocPane threads", () => {
-  it("selecting text opens a comment, which queues until Submit", async () => {
+  it("selecting text opens a comment, which queues for the step's decision button", async () => {
     pane();
     selectText("then gives up");
     fireEvent.change(screen.getByPlaceholderText("Comment on this passage…"), { target: { value: "Tell the user" } });
@@ -75,8 +76,9 @@ describe("DocPane threads", () => {
     );
     cleanup();
     pane({ queued: 2 });
-    fireEvent.click(screen.getByRole("button", { name: "Submit (2)" }));
-    await waitFor(() => expect(api.submitComments).toHaveBeenCalledWith("s-1"));
+    expect(screen.getByText("2 unsent comments")).toBeTruthy();
+    expect(screen.getByText("No, keep building sends them")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Submit/ })).toBeNull();
   });
 
   it("marks the passage and says when its text is gone", () => {
@@ -148,6 +150,7 @@ describe("DocPane threads", () => {
       seen: null,
       authors: [],
       queued: 0,
+      sentBy: "No, keep building sends them",
     };
     const r = render(<DocPane {...props} threads={[thread()]} />);
     fireEvent.click(screen.getByText("Why three?"));

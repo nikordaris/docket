@@ -1,10 +1,12 @@
 // The queue: every docket as a foldable group with its items under it. Clicking a docket's header
 // opens its page: its sources and workspaces, its Claude session, and a shell in its folder.
 // Active items (triage, todo, in progress) show by default, and the status filter applies to
-// every group.
+// every group. An item whose worker or one of its tasks waits on a dialog gets a "needs you" line
+// per blocked session, with Claude's reason.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Status, type Tags } from "./lib/api";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Status, type Tags } from "./lib/api";
+import { blockedSessions, reasonText } from "./lib/panel";
 import { docketDot } from "./lib/dots";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
@@ -59,6 +61,7 @@ export function Queue({
   onSelect,
   home,
   showFilters = true,
+  states = [],
 }: {
   items: Item[];
   dockets: Docket[];
@@ -73,6 +76,8 @@ export function Queue({
   onSelect: (slug: string) => void;
   /** Whether the filters show. Hidden, not unmounted, so they keep applying while folded away. */
   showFilters?: boolean;
+  /** What each Claude session is doing, for the "needs you" lines. */
+  states?: AgentState[];
 }) {
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
@@ -129,6 +134,16 @@ export function Queue({
         )}
         {i.session && <span className="badge live">session</span>}
       </div>
+      {blockedSessions(states, i).map((s) => (
+        <div key={s.agent} className="needs-you" title={`${s.task ? `The ${s.task} session` : "The item's session"} is waiting on you: ${reasonText(s)}`}>
+          <span className="dot err" />
+          <span className="needs-you-label">needs you</span>
+          <span className="needs-you-why">
+            {s.task && <b>{s.task}: </b>}
+            {reasonText(s)}
+          </span>
+        </div>
+      ))}
       {i.slug === selected && (
         <div className="tags" onClick={(e) => e.stopPropagation()}>
           {editing === i.slug ? (

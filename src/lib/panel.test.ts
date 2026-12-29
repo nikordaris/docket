@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentState, Item } from "./api";
-import { crumbs, ORCHESTRATOR, sameTarget, sessionTree, shownTarget } from "./panel";
+import { answerTarget, blockedSessions, crumbs, ORCHESTRATOR, reasonText, sameTarget, sessionTree, shownTarget } from "./panel";
 
 const item = (slug: string, title = "Fix the cart") => ({ slug, title }) as Item;
 const st = (s: Partial<AgentState> & { agent: string }): AgentState => ({ status: "idle", ...s });
@@ -64,4 +64,38 @@ it("compares targets by session", () => {
   expect(sameTarget({ kind: "worker", slug: "a" }, { kind: "worker", slug: "a" })).toBe(true);
   expect(sameTarget({ kind: "worker", slug: "a" }, ORCHESTRATOR)).toBe(false);
   expect(sameTarget({ kind: "task", slug: "a", agent: "x", task: "plan" }, { kind: "task", slug: "a", agent: "y", task: "plan" })).toBe(false);
+});
+
+describe("why a session needs you", () => {
+  it("says Claude's own words, else a phrase for the kind", () => {
+    expect(reasonText({ kind: "permission", msg: "trust this folder" })).toBe("trust this folder");
+    expect(reasonText({ kind: "permission", msg: "  " })).toBe("Asking permission");
+    expect(reasonText({ kind: "question" })).toBe("Has a question");
+    expect(reasonText({ kind: "auth" })).toBe("Needs you to sign in");
+    expect(reasonText({ kind: "something new" })).toBe("Waiting on you");
+    expect(reasonText({})).toBe("Waiting on you");
+  });
+
+  it("lists the item's blocked sessions, worker first", () => {
+    const states = [
+      st({ agent: "dk-1-build", slug: "a", task: "build", status: "blocked" }),
+      st({ agent: "dk-1", slug: "a", status: "blocked" }),
+      st({ agent: "dk-1-plan", slug: "a", task: "plan", status: "working" }),
+      st({ agent: "dk-2", slug: "b", status: "blocked" }),
+    ];
+    expect(blockedSessions(states, item("a")).map((s) => s.agent)).toEqual(["dk-1", "dk-1-build"]);
+  });
+
+  it("answers the worker when it's blocked, else the first blocked task, else nothing", () => {
+    const task = st({ agent: "dk-1-plan", slug: "a", task: "plan", status: "blocked" });
+    expect(answerTarget([st({ agent: "dk-1", slug: "a", status: "working" }), task], item("a"))).toEqual({ kind: "task", slug: "a", agent: "dk-1-plan", task: "plan" });
+    expect(answerTarget([st({ agent: "dk-1", slug: "a", status: "blocked" }), task], item("a"))).toEqual({ kind: "worker", slug: "a" });
+    expect(answerTarget([st({ agent: "dk-1", slug: "a", status: "working" })], item("a"))).toBeNull();
+  });
+
+  it("puts the reason on a blocked node of the session tree", () => {
+    const tree = sessionTree([st({ agent: "dk-1", slug: "a" }), st({ agent: "dk-1-plan", slug: "a", task: "plan", status: "blocked", msg: "Allow gh api?" })], item("a"))!;
+    expect(tree.reason).toBeUndefined();
+    expect(tree.children[0].reason).toBe("Allow gh api?");
+  });
 });

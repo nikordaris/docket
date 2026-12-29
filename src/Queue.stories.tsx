@@ -22,4 +22,17 @@ export const ItemSelected: Story = {
   args: { items: s.items, dockets: s.dockets, docket: "web-app", home: false, selected: slugOf(s, "Checkout") },
 };
 
+/** Items whose session waits on a dialog: a "needs you" line on each, with Claude's reason. */
+export const NeedsYou: Story = {
+  args: {
+    items: s.items,
+    dockets: s.dockets,
+    docket: "web-app",
+    states: [
+      { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "blocked", kind: "permission", msg: "Bash(npm test -- cart)" },
+      { agent: "dk-rate-limit", slug: slugOf(s, "Rate-limit"), status: "blocked", kind: "question" },
+    ],
+  },
+};
+
 export const Empty: Story = { args: { items: [], dockets: [], docket: ALL_DOCKETS } };

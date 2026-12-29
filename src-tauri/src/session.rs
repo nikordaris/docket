@@ -68,11 +68,27 @@ pub trait Herdr: Send + Sync {
     fn start_agent(&self, name: &str, pane: &str, args: &[String], labels: &[(String, String)]) -> Result<(), String>;
     /// Set labels on a running agent, replacing those with the same keys.
     fn label_agent(&self, name: &str, labels: &[(String, String)]) -> Result<(), String>;
-    /// Each registered agent's state: `idle`, `working`, `blocked` (on a dialog), `done` or
-    /// `unknown`.
-    fn agent_statuses(&self) -> Result<Vec<(String, String)>, String>;
+    /// Each registered agent's status: see [`AgentStatus`].
+    fn agent_statuses(&self) -> Result<Vec<(String, AgentStatus)>, String>;
     /// Type a prompt into an agent and submit it. Refused (`agent_blocked`) while it's on a dialog.
     fn prompt(&self, name: &str, text: &str) -> Result<(), String>;
+}
+
+/// What one agent is doing, as Claude reported it to hc (OSC 7501).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentStatus {
+    /// `idle`, `working`, `blocked` (on a dialog), `done` or `unknown` (not reported, or not live).
+    pub state: String,
+    /// Why it's blocked: `permission`, `question` or `auth`, when Claude said.
+    pub kind: Option<String>,
+    /// What it's waiting on, in Claude's words (e.g. "trust this folder"), when it said.
+    pub msg: Option<String>,
+}
+
+impl From<&str> for AgentStatus {
+    fn from(state: &str) -> Self {
+        AgentStatus { state: state.into(), ..Default::default() }
+    }
 }
 
 /// hc session from `$DOCKET_HERDR_SESSION` (set by `npm run dev` so a dev build never touches
@@ -300,6 +316,8 @@ pub(crate) mod tests {
         pub(crate) agent_labels: Mutex<std::collections::HashMap<String, Vec<(String, String)>>>,
         /// Agents' states other than `idle` (live agents default to idle).
         pub(crate) statuses: Mutex<std::collections::HashMap<String, String>>,
+        /// Why a blocked agent is blocked: `(kind, msg)`.
+        pub(crate) reasons: Mutex<std::collections::HashMap<String, (String, String)>>,
     }
 
     impl Herdr for FakeHerdr {
@@ -347,9 +365,19 @@ pub(crate) mod tests {
             self.agent_labels.lock().unwrap().insert(name.into(), labels.to_vec());
             Ok(())
         }
-        fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
+        fn agent_statuses(&self) -> Result<Vec<(String, AgentStatus)>, String> {
             let st = self.statuses.lock().unwrap();
-            let live = self.agents.lock().unwrap().iter().map(|a| (a.clone(), st.get(a).cloned().unwrap_or_else(|| "idle".into()))).collect::<Vec<_>>();
+            let why = self.reasons.lock().unwrap();
+            let live = self
+                .agents
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    let (kind, msg) = why.get(a).cloned().map_or((None, None), |(k, m)| (Some(k), Some(m)));
+                    (a.clone(), AgentStatus { state: st.get(a).cloned().unwrap_or_else(|| "idle".into()), kind, msg })
+                })
+                .collect::<Vec<_>>();
             Ok(live.into_iter().chain(self.dead.lock().unwrap().iter().map(|a| (a.clone(), "unknown".into()))).collect())
         }
         fn prompt(&self, name: &str, text: &str) -> Result<(), String> {

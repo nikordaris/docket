@@ -9,8 +9,10 @@
 // goes back. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. Left of the steps, the item's source and id (`GH:#50`) link to
-// where it came from. The item's sessions are in the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
-// header, which brings it up in the panel.
+// where it came from. The item's sessions are in the Claude panel (its Sessions switcher). When a
+// session is waiting on a dialog, the header says why and offers "Answer", which brings that
+// session up in the panel: the session itself if it's the one blocked, else the task, ready to type
+// into.
 
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -21,7 +23,7 @@ import { PlanPane } from "./PlanPane";
 import { ReviewPane } from "./ReviewPane";
 import { History } from "./History";
 import { currentStep, stage, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
-import { sameTarget, type PanelTarget } from "./lib/panel";
+import { answerTarget, blockedSessions, reasonText, sameTarget, sessionLabel, type PanelTarget } from "./lib/panel";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
 const WRITING_MS = 20_000;
@@ -38,7 +40,8 @@ export function ItemTab(props: {
   states: AgentState[];
   /** What the Claude panel shows (App owns it), and how to show another session there. */
   shown: PanelTarget;
-  onShow: (t: PanelTarget) => void;
+  /** `answer`: opened by Answer, to type into its dialog. */
+  onShow: (t: PanelTarget, opts?: { answer?: boolean }) => void;
   /** A doc changed here (a save, submit or restore): read it again. */
   onChanged: () => void;
   /** Approving the plan with clear context started a new session: attach the Claude panel to it. */
@@ -53,7 +56,6 @@ export function ItemTab(props: {
   const status = stateFor(props.states, item);
   const writing = useWriting(flow ? flow.doc : undefined) && status === "working";
   const writingPlan = useWriting(flow ? flow.plan : undefined) && status === "working";
-  const worker: PanelTarget = { kind: "worker", slug: item.slug };
 
   const submit = async () => {
     if (!flow?.brief) return;
@@ -73,6 +75,8 @@ export function ItemTab(props: {
     setHistory(false);
     props.onView(v);
   };
+  const blocked = blockedSessions(props.states, item)[0];
+  const answer = answerTarget(props.states, item);
 
   return (
     <div className="item-tab">
@@ -86,8 +90,18 @@ export function ItemTab(props: {
             {statusText(status)}
           </span>
         )}
-        {status === "blocked" && !sameTarget(props.shown, worker) && (
-          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's session is waiting on a dialog: show it in the Claude panel">
+        {blocked && (blocked.task || blocked.msg || blocked.kind) && (
+          <span className="item-reason" title={`${sessionLabel(blocked)}: ${reasonText(blocked)}`}>
+            {blocked.task && <b>{blocked.task}: </b>}
+            {reasonText(blocked)}
+          </span>
+        )}
+        {answer && !sameTarget(props.shown, answer) && (
+          <button
+            className="item-chat primary"
+            onClick={() => props.onShow(answer, { answer: true })}
+            title={answer.kind === "task" ? `The ${answer.task} session is waiting on a dialog: show it in the Claude panel, to type into` : "The item's session is waiting on a dialog: show it in the Claude panel"}
+          >
             Answer
           </button>
         )}

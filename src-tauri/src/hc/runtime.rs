@@ -10,7 +10,8 @@
 //!   for Herdr clients to show (an item session's are [`crate::session::item_labels`]); a
 //!   label change makes Docket's event stream resync once.
 //! - **Status:** a live terminal's status is whatever Claude reported through OSC 7501, and
-//!   `unknown` when it hasn't (core never guesses). Claude Code reports by itself once hc answers
+//!   `unknown` when it hasn't (core never guesses). A blocked report keeps its `kind`
+//!   (`permission`, `question` or `auth`) and `msg`, which the UI shows as the reason. Claude Code reports by itself once hc answers
 //!   its startup probe, so Docket adds no status hook. A finished terminal is `unknown`.
 //! - **Session:** `session` becomes `HC_SESSION` for every `hc` command and picks the socket, so
 //!   `npm run dev` gets a core of its own.
@@ -33,7 +34,7 @@
 //!   one, so the terminal comes back live running a shell. Docket would then count it as a live
 //!   agent and send prompts to the shell.
 use super::{HcClient, HcError, socket_path, types};
-use crate::session::Herdr;
+use crate::session::{AgentStatus, Herdr};
 use crate::tools::Tools;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -160,15 +161,20 @@ fn message(e: HcError) -> String {
     }
 }
 
-/// A terminal's state for the UI and delivery: its reported status while live, else `unknown`.
-fn status_of(t: &types::Terminal) -> String {
-    status_word(t.state == "live", t.status.as_ref().map(|s| s.state.as_str()))
+/// A terminal's status for the UI and delivery: what it reported while live, else `unknown`.
+fn status_of(t: &types::Terminal) -> AgentStatus {
+    status_from(t.state == "live", t.status.as_ref())
 }
 
-/// The reported `status` while the terminal is live, else `unknown`.
-pub(crate) fn status_word(live: bool, status: Option<&str>) -> String {
+/// The reported status, with its `kind` and `msg`, while the terminal is live; else `unknown`
+/// with no reason. An empty `msg` counts as none.
+pub(crate) fn status_from(live: bool, status: Option<&types::Status>) -> AgentStatus {
     match status {
-        Some(s) if live => s.into(),
+        Some(s) if live => AgentStatus {
+            state: s.state.clone(),
+            kind: s.kind.clone().filter(|k| !k.is_empty()),
+            msg: s.msg.clone().filter(|m| !m.trim().is_empty()),
+        },
         _ => "unknown".into(),
     }
 }
@@ -241,7 +247,7 @@ impl Herdr for HcRuntime {
         self.with(|c| c.label(&p)).map(|_| ())
     }
 
-    fn agent_statuses(&self) -> Result<Vec<(String, String)>, String> {
+    fn agent_statuses(&self) -> Result<Vec<(String, AgentStatus)>, String> {
         Ok(self.list(&[MARK])?.iter().filter_map(|t| Some((t.name.clone()?, status_of(t)))).collect())
     }
 
@@ -386,14 +392,15 @@ mod tests {
 
     #[test]
     fn statuses_come_from_what_claude_reported() {
-        let (c, _) = core(vec![
-            terminal("t1", "dk-a", "live", Some("blocked"), "a"),
-            terminal("t2", "dk-b", "live", None, "b"),
-            terminal("t3", "dk-c", "finished", Some("done"), "c"),
-        ]);
+        let mut blocked = terminal("t1", "dk-a", "live", Some("blocked"), "a");
+        blocked["status"] = json!({ "state": "blocked", "kind": "permission", "msg": "trust this folder" });
+        let mut gone = terminal("t3", "dk-c", "finished", Some("blocked"), "c");
+        gone["status"] = json!({ "state": "blocked", "kind": "permission", "msg": "stale" });
+        let (c, _) = core(vec![blocked, terminal("t2", "dk-b", "live", None, "b"), gone]);
         let h = runtime(&c);
         let st = h.agent_statuses().unwrap();
-        assert_eq!(st, [("dk-a".into(), "blocked".into()), ("dk-b".into(), "unknown".into()), ("dk-c".into(), "unknown".into())]);
+        let blocked = AgentStatus { state: "blocked".into(), kind: Some("permission".into()), msg: Some("trust this folder".into()) };
+        assert_eq!(st, [("dk-a".into(), blocked), ("dk-b".into(), "unknown".into()), ("dk-c".into(), "unknown".into())]);
         assert_eq!(h.list_agents().unwrap(), [("dk-a".into(), true), ("dk-b".into(), true), ("dk-c".into(), false)]);
     }
 

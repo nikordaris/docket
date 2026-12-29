@@ -8,7 +8,8 @@ export interface Draft {
 }
 
 /**
- * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue until Submit (one way to send);
+ * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue, and the step's
+ * decision button sends them (No, keep planning or No, keep building: one way to send), so there's no Submit here.
  * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same, and tells the session.
  */
 export function Threads(props: {
@@ -18,10 +19,10 @@ export function Threads(props: {
   threads: Thread[];
   /** Threads whose quoted text is no longer in the doc. */
   missing: Set<string>;
-  /** Your unsent messages (Submit sends them all). */
+  /** Your unsent messages. */
   queued: number;
-  /** Where your unsent messages are sent from instead of the Submit button, when it's elsewhere. */
-  sentBy?: string;
+  /** What sends your unsent messages, e.g. "No, keep building sends them". */
+  sentBy: string;
   /** Why the doc's threads can't take replies any more (a step you've passed). */
   readOnly?: string;
   draft: Draft | null;
@@ -56,13 +57,7 @@ export function Threads(props: {
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
           </span>
-          {props.sentBy ? (
-            <span className="muted">{props.sentBy}</span>
-          ) : (
-            <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
-              Submit ({props.queued})
-            </button>
-          )}
+          <span className="muted">{props.sentBy}</span>
         </div>
       )}
       {awaiting.length > 0 && (

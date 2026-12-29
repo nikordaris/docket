@@ -324,10 +324,21 @@ describe("ItemTab", () => {
     const { onShow } = tab(flow({ started: true, doc: "# Plan\n" }), "review", blocked);
     expect(screen.getByText("Claude is waiting on you")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-    expect(onShow).toHaveBeenCalledWith(WORKER);
+    expect(onShow).toHaveBeenCalledWith(WORKER, { answer: true });
     cleanup();
     tab(flow({ started: true, doc: "# Plan\n" }), "review", blocked, WORKER);
     expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  });
+
+  it("offers Answer for a task waiting on a dialog, which opens it to type into, and says why", () => {
+    const states: AgentState[] = [
+      { agent: "dk-1", slug: "s-1", status: "working" },
+      { agent: "dk-1-plan", slug: "s-1", task: "plan", status: "blocked", kind: "permission", msg: "Allow gh api?" },
+    ];
+    const { onShow } = tab(flow({ started: true, doc: "# Plan\n" }), "review", states, WORKER);
+    expect(document.querySelector(".item-reason")?.textContent).toBe("plan: Allow gh api?");
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(onShow).toHaveBeenCalledWith({ kind: "task", slug: "s-1", agent: "dk-1-plan", task: "plan" }, { answer: true });
   });
 
   it("never switches the step on its own when the docs change", () => {
