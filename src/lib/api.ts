@@ -183,6 +183,10 @@ export interface Flow {
   briefSubmitted: string | null;
   /** The permission mode you approved the plan with (`acceptEdits` or `default`); null while the session plans. */
   mode: string | null;
+  /** You accepted the work as the item doc is now. */
+  accepted: boolean;
+  /** You edited the item doc since Claude last wrote it, and haven't sent the edits ("No, keep building"). */
+  docEdited: boolean;
 }
 
 /** How you approve the plan: Claude's own choices when a plan is ready (`PLAN_APPROVALS`). */
@@ -306,6 +310,11 @@ export const api = {
   submitPlan: (slug: string, approval: Approval) => invoke<boolean>("submit_plan", { slug, approval }),
   /** "No, keep planning": submit your queued comments with word to revise the plan. Resolves to how many went. */
   keepPlanning: (slug: string) => invoke<number>("keep_planning", { slug }),
+  /** "Accept": you accept the work as the item doc says it is now. */
+  acceptWork: (slug: string) => invoke<void>("accept_work", { slug }),
+  /** "No, keep building": send your comments on the item doc and your edits to it; the session changes
+   * the code to match. Resolves to how many comments went. */
+  keepBuilding: (slug: string) => invoke<number>("keep_building", { slug }),
   /** Save your edit of the item doc (or the plan) as a new version. */
   saveDoc: (slug: string, text: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("save_doc", { slug, text, doc }),
   /** You've looked at the item doc (or the plan): nothing in it is new any more. */

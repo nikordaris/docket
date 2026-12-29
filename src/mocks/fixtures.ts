@@ -53,6 +53,8 @@ export const emptyFlow = (): Flow => ({
   brief: null,
   briefSubmitted: null,
   mode: null,
+  accepted: false,
+  docEdited: false,
 });
 
 const tool = (name: string, purpose: string, path: string, version: string, install: string, o: Partial<ToolCheck> = {}): ToolCheck => ({
@@ -197,6 +199,8 @@ export function defaultState(): State {
       brief: copy(live.slug),
       briefSubmitted: copy(live.slug),
       mode: "acceptEdits",
+      accepted: false,
+      docEdited: false,
     },
     [planning.slug]: {
       started: true,
@@ -211,6 +215,8 @@ export function defaultState(): State {
       brief: copy(planning.slug),
       briefSubmitted: copy(planning.slug),
       mode: null,
+      accepted: false,
+      docEdited: false,
     },
   };
   const v = (id: string, author: "you" | "claude", minutes: number, summary: string, text: string) => ({

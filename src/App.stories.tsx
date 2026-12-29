@@ -342,13 +342,34 @@ export const ItemPlanRunning: Story = {
   },
 };
 
-/** Building: the item doc, with what was built so far new since you looked, and a question waiting. */
+/** Building: Plan is done and Review is current, "Building" while Claude works. The item doc shows
+ * what was built so far, new since you looked, and a question waiting. */
 export const ItemDoc: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await c.findByText("Checkout keeps the cart across expired sessions");
+    await c.findByText(/Claude is building the plan/);
+  },
+};
+
+/** Claude stopped building: what it built waits for you. Accept it, or comment on it or edit it and
+ * keep building; "No, keep building" sends your edits and comments. */
+export const ItemReview: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
+    state: (s) => {
+      s.agents = s.agents.map((a) => (a.slug === CHECKOUT ? { ...a, status: "idle" } : a));
+      s.flows[CHECKOUT].docEdited = true;
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText(/review what it built/);
+    await userEvent.click(await c.findByRole("button", { name: "Other ways to finish the review" }));
+    await c.findByRole("menuitem", { name: /No, keep building/ });
   },
 };
 

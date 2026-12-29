@@ -1,8 +1,10 @@
 // An item's tab: a progress tracker through its three docs, Brief → Plan → Review (`lib/flow.ts`).
 // The brief is what you want (`BriefPane.tsx`); submitting it starts the item's Claude session in
 // plan mode. The plan is what Claude presents, which you comment on to refine it and approve with
-// Claude's own choices (`PlanPane.tsx`). Review is the item doc (`DocPane.tsx`): what was built, the
-// decisions and the evidence, with comment threads. It opens once you approve the plan; the brief and the plan can always be opened again, since work goes back and forth. The tracker
+// Claude's own choices (`PlanPane.tsx`). Review is the item doc (`ReviewPane.tsx`): what was built, the
+// decisions and the evidence, with comment threads. It opens once you approve the plan, shows
+// Building while Claude works, then waits for you to accept the work or keep building. Submitting
+// the brief moves you to the plan, and approving the plan to Review; the brief and the plan can always be opened again, since work goes back and forth. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. The source's copy of the item is its own viewer tab, and the item's sessions are in
 // the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
@@ -10,11 +12,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Item } from "./lib/api";
-import { DocPane } from "./DocPane";
 import { BriefPane } from "./BriefPane";
 import { PlanPane } from "./PlanPane";
+import { ReviewPane } from "./ReviewPane";
 import { History } from "./History";
-import { currentStep, docThreads, openQuestions, openThreads, queued, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
+import { currentStep, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
 import { sameTarget, type PanelTarget } from "./lib/panel";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
@@ -56,6 +58,7 @@ export function ItemTab(props: {
     try {
       await api.submitBrief(item.slug, flow.brief);
       props.onChanged();
+      open("plan");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -88,7 +91,7 @@ export function ItemTab(props: {
       <nav className="tracker" aria-label="Item progress">
         <ol>
           {VIEWS.map((v, i) => {
-            const st = flow ? stepState(flow, v) : { text: "", done: false };
+            const st = flow ? stepState(flow, v, status) : { text: "", done: false, busy: false };
             const locked = stepLocked(flow, v);
             const doc = v === "plan" ? PLAN_DOC : ITEM_DOC;
             const badges = flow && !locked && v !== "brief";
@@ -108,7 +111,7 @@ export function ItemTab(props: {
                   <span className="track-text">
                     <span className="track-label">
                       {STEP_LABEL[v]}
-                      {badges && (v === "plan" ? writingPlan : writing) && <span className="dot busy pulse" aria-label="Claude is writing" />}
+                      {(st.busy || (badges && (v === "plan" ? writingPlan : writing))) && <span className="dot busy pulse" aria-label="Claude is at work" />}
                       {badges && !!openThreads(flow, doc) && <span className="count" title="Open threads">💬{openThreads(flow, doc)}</span>}
                       {badges && !!openQuestions(flow, doc) && <span className="count question" title="Questions from Claude">?{openQuestions(flow, doc)}</span>}
                     </span>
@@ -136,32 +139,30 @@ export function ItemTab(props: {
           (history ? (
             <StepHistory step={shown} slug={item.slug} flow={flow} onChanged={props.onChanged} onDone={() => setHistory(false)} />
           ) : (
-            <Step step={shown} item={item} flow={flow} onChanged={props.onChanged} onRestarted={props.onRestarted} />
+            <Step step={shown} item={item} flow={flow} status={status} onChanged={props.onChanged} onRestarted={props.onRestarted} onAdvance={open} />
           ))}
       </div>
     </div>
   );
 }
 
-function Step({ step, item, flow, onChanged, onRestarted }: { step: View; item: Item; flow: Flow; onChanged: () => void; onRestarted?: () => void }) {
-  if (step === "brief") return <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} />;
-  if (step === "plan") return <PlanPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} onRestarted={onRestarted} />;
-  return (
-    <DocPane
-      key={item.slug}
-      slug={item.slug}
-      text={flow.doc}
-      empty={
-        flow.started
-          ? "Review: what Claude built, the decisions behind it and the evidence for each criterion, as it works."
-          : "Review: what Claude built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
-      }
-      seen={flow.seen}
-      authors={flow.authors}
-      threads={docThreads(flow, ITEM_DOC)}
-      queued={queued(flow)}
-    />
-  );
+function Step(props: {
+  step: View;
+  item: Item;
+  flow: Flow;
+  status: AgentState["status"] | null;
+  onChanged: () => void;
+  onRestarted?: () => void;
+  /** A submit moved the work on: show the next step. */
+  onAdvance: (v: View) => void;
+}) {
+  const { step, item, flow, status, onChanged } = props;
+  if (step === "brief") return <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} onSubmitted={() => props.onAdvance("plan")} />;
+  if (step === "plan")
+    return (
+      <PlanPane key={item.slug} slug={item.slug} flow={flow} status={status} onChanged={onChanged} onRestarted={props.onRestarted} onApproved={() => props.onAdvance("review")} />
+    );
+  return <ReviewPane key={item.slug} slug={item.slug} flow={flow} status={status} onChanged={onChanged} />;
 }
 
 /** The step's own history: the brief's versions, the plan's, or the item doc's. */

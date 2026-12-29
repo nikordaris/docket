@@ -129,6 +129,8 @@ pub fn run() {
             app::submit_brief,
             app::submit_plan,
             app::keep_planning,
+            app::accept_work,
+            app::keep_building,
             app::save_doc,
             app::doc_history,
             app::doc_version,

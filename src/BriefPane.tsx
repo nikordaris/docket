@@ -18,6 +18,8 @@ export function BriefPane(props: {
   flow: Flow;
   /** The brief was saved or submitted: read the flow again. */
   onChanged: () => void;
+  /** The brief was submitted: Claude plans next. */
+  onSubmitted?: () => void;
 }) {
   const { slug, flow } = props;
   const text = flow.brief ?? "";
@@ -55,7 +57,7 @@ export function BriefPane(props: {
     }
   };
   const save = () => (draft === null ? Promise.resolve() : run(() => api.saveBrief(slug, draft)));
-  const submit = () => run(() => api.submitBrief(slug, draft ?? text));
+  const submit = () => run(() => api.submitBrief(slug, draft ?? text).then(() => props.onSubmitted?.()));
 
   const pending = draft !== null ? draft !== flow.briefSubmitted : briefChanged(flow) || !flow.started;
   const state = !flow.started

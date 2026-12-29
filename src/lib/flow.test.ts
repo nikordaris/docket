@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awaitingApproval, briefChanged, currentStep, docThreads, openThreads, reviewOpen, shownView, stepLocked, stepState, VIEWS } from "./flow";
+import { awaitingApproval, awaitingReview, briefChanged, currentStep, docThreads, openThreads, reviewOpen, shownView, stepLocked, stepState, VIEWS } from "./flow";
 import type { Flow } from "./api";
 
 const flow = (o: Partial<Flow> = {}): Flow => ({
@@ -14,6 +14,8 @@ const flow = (o: Partial<Flow> = {}): Flow => ({
   brief: "# Brief\n",
   briefSubmitted: null,
   mode: null,
+  accepted: false,
+  docEdited: false,
   ...o,
 });
 
@@ -42,9 +44,9 @@ describe("the tracker", () => {
   it("says where each step stands", () => {
     const f = flow({ ...planned, mode: "acceptEdits", doc: "# New\n", seen: "# Old\n" });
     expect(VIEWS.map((v) => stepState(f, v))).toEqual([
-      { text: "Submitted", done: true },
-      { text: "Approved", done: true },
-      { text: "New for you", done: false },
+      { text: "Submitted", done: true, busy: false },
+      { text: "Approved", done: true, busy: false },
+      { text: "Waiting for you", done: false, busy: false },
     ]);
     expect(VIEWS.map((v) => stepState(flow(), v).text)).toEqual(["Draft", "Not yet", "Once you approve the plan"]);
     expect(stepState(flow(sent), "plan").text).toBe("Being planned");
@@ -52,6 +54,22 @@ describe("the tracker", () => {
     expect(awaitingApproval(flow(planned))).toBe(true);
     expect(awaitingApproval(flow({ ...planned, mode: "acceptEdits" }))).toBe(false);
     expect(stepState(flow({ ...sent, doc: "x", seen: "x" }), "review").text).toBe("Up to date");
+  });
+
+  it("says Claude is planning, then building, from the session's status, and the review waits for you", () => {
+    expect(stepState(flow(sent), "plan", "working")).toEqual({ text: "Planning", done: false, busy: true });
+    expect(stepState(flow(planned), "plan", "working").text, "revising").toBe("Planning");
+    const approved = flow({ ...planned, mode: "acceptEdits" });
+    expect(stepState(approved, "plan", "working")).toEqual({ text: "Approved", done: true, busy: false });
+    expect(stepState(approved, "review", "working")).toEqual({ text: "Building", done: false, busy: true });
+    expect(stepState(approved, "review", "idle").text, "nothing built yet").toBe("Not yet");
+    const built = flow({ ...planned, mode: "acceptEdits", doc: "# Built\n" });
+    expect(awaitingReview(built, "working")).toBe(false);
+    expect(awaitingReview(built, "idle")).toBe(true);
+    expect(stepState(built, "review", "idle").text).toBe("Waiting for you");
+    const accepted = flow({ ...built, accepted: true });
+    expect(awaitingReview(accepted, "idle")).toBe(false);
+    expect(stepState(accepted, "review", "idle")).toEqual({ text: "Accepted", done: true, busy: false });
   });
 
   it("shows the step you chose while it's open, else the current one; old views fall back", () => {

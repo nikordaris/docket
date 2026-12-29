@@ -4,7 +4,8 @@
 //! The docs themselves (`doc.md`, `plan.md`, and their history) are `itemdoc.rs`. Docket's own state lives in
 //! `items/<slug>/`, which the item's session can't edit:
 //! - `flow.json`: whether the session was started, what of each doc you last saw, the brief as
-//!   you last submitted it, and the permission mode you approved the plan with.
+//!   you last submitted it, the permission mode you approved the plan with, and for the review,
+//!   the item doc as you accepted it and as it was when you last chose "No, keep building".
 //! - `comments.json`: the threads. Only Docket writes it.
 //! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
@@ -25,6 +26,13 @@
 //! the way back to the start: the next submit sends a new session the whole brief. Start over
 //! (`session::start_over`) also forgets the threads, the outbox and what you submitted
 //! ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
+//!
+//! # Review
+//!
+//! Once Claude stops building, you review the item doc: [`accept`] accepts the work as the doc says
+//! it is (it stays accepted while the doc stays that text), and [`keep_building`] sends your
+//! comments and your edits to the doc (since Claude last wrote it, `itemdoc::your_edits`) with
+//! [`KEEP_BUILDING`]: the doc is the state you want, so the session changes the code to match.
 //!
 //! # Comments
 //!
@@ -95,6 +103,12 @@ pub struct Flow {
     /// while the session plans (Claude's `plan` mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The item doc as you accepted it: the work is accepted while the doc stays this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<String>,
+    /// The item doc as it was when you last chose "No, keep building": your edits up to it were sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_sent: Option<String>,
     /// The stage items had before (`read`, `plan` or `build`); read once, never written.
     #[serde(default, skip_serializing)]
     stage: Option<String>,
@@ -226,6 +240,10 @@ pub struct FlowView {
     pub plan_authors: Vec<Author>,
     /// The permission mode you approved the plan with; `None` while the session plans.
     pub mode: Option<String>,
+    /// You accepted the work as the item doc is now.
+    pub accepted: bool,
+    /// You edited the item doc since Claude last wrote it, and haven't sent those edits.
+    pub doc_edited: bool,
 }
 
 /// How you approve the plan: Claude's own choices when a plan is ready, in its words.
@@ -378,6 +396,7 @@ pub fn doc_label(doc: &str) -> &'static str {
 pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>, brief: Option<String>) -> FlowView {
     let _g = lock();
     let f = read(store, slug);
+    let doc_now = doc.clone();
     FlowView {
         started: f.started(),
         seen: f.docs.get(DOC).map(|d| d.seen.clone()),
@@ -390,7 +409,57 @@ pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::
         brief,
         brief_submitted: f.brief,
         mode: f.mode,
+        accepted: f.accepted.is_some() && f.accepted == doc_now,
+        doc_edited: false,
     }
+}
+
+/// Whether your edits to the item doc (`now`) were already sent with "No, keep building".
+pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
+    let _g = lock();
+    read(store, slug).review_sent.as_deref() == Some(now)
+}
+
+/// "Accept": you accept the work as the item doc (`text`) says it is now.
+pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
+    let _g = lock();
+    let mut f = read(store, slug);
+    f.accepted = Some(text.to_string());
+    write_flow(store, slug, &f)
+}
+
+/// What the session is told when you choose "No, keep building" on the item doc.
+pub const KEEP_BUILDING: &str = "The user reviewed what you built and chose to keep building. The item doc is the \
+     state they want the work in: their comments and edits to it below say what to change. Reply to each comment, \
+     change the code so it matches the doc, update the doc to say what you changed and why, then stop.";
+
+/// "No, keep building": send your queued comments, and your edits to the item doc (`edits`: the doc
+/// as Claude last wrote it, and now), in one batch led by [`KEEP_BUILDING`]. Returns how many
+/// comments went; refuses when there's neither a comment nor an edit to send.
+pub fn keep_building(store: &Store, slug: &str, edits: Option<(String, String)>) -> Result<usize, String> {
+    let mut prompt = KEEP_BUILDING.to_string();
+    if let Some((before, now)) = &edits {
+        let diff = similar::TextDiff::from_lines(before.as_str(), now.as_str())
+            .unified_diff()
+            .context_radius(2)
+            .header("item doc (as you wrote it)", "item doc (as the user wants it)")
+            .to_string();
+        prompt.push_str(&format!("\n\nThe user's edits to the item doc ({DOC}):\n\n```diff\n{diff}```"));
+    }
+    let n = submit_with(store, slug, Some(&prompt))?;
+    if n == 0 {
+        if edits.is_none() {
+            return Err("comment on the doc or edit it first, to say what to change".into());
+        }
+        enqueue_prompt(store, slug, prompt)?;
+    }
+    if let Some((_, now)) = edits {
+        let _g = lock();
+        let mut f = read(store, slug);
+        f.review_sent = Some(now);
+        write_flow(store, slug, &f)?;
+    }
+    Ok(n)
 }
 
 /// Start: queue the session's opening prompt, the first time only. Returns whether it queued it.
@@ -950,6 +1019,33 @@ mod tests {
         let text = render_batch(&b, &doc_dir(&store, SLUG));
         assert!(text.starts_with(KEEP_PLANNING) && text.contains("ExitPlanMode"), "{text}");
         assert!(text.contains(&format!("Thread {}", t.id)) && text.contains("User [new]: split it in two"), "{text}");
+    }
+
+    #[test]
+    fn keep_building_sends_your_comments_and_edits_with_word_to_match_the_doc() {
+        let (_t, store) = setup();
+        assert!(keep_building(&store, SLUG, None).unwrap_err().contains("comment on the doc or edit it"));
+        assert!(!has_outbox(&store, SLUG));
+        // Edits alone go as a prompt with their diff, once.
+        let edits = ("A queue.\n".to_string(), "A queue, with retries.\n".to_string());
+        assert_eq!(keep_building(&store, SLUG, Some(edits)).unwrap(), 0);
+        let b = claim(&store, SLUG).unwrap();
+        let text = render_batch(&b, &doc_dir(&store, SLUG));
+        assert!(text.starts_with(KEEP_BUILDING) && text.contains("+A queue, with retries."), "{text}");
+        assert!(review_sent(&store, SLUG, "A queue, with retries.\n"));
+        // Comments go in the same batch as the prompt.
+        let t = add_comment(&store, SLUG, comment("retry three times"), Author::You).unwrap();
+        assert_eq!(keep_building(&store, SLUG, None).unwrap(), 1);
+        let text = render_batch(&claim(&store, SLUG).unwrap(), &doc_dir(&store, SLUG));
+        assert!(text.starts_with(KEEP_BUILDING) && text.contains(&format!("Thread {}", t.id)), "{text}");
+    }
+
+    #[test]
+    fn the_work_is_accepted_while_the_doc_stays_as_you_accepted_it() {
+        let (_t, store) = setup();
+        accept(&store, SLUG, "# Built\n").unwrap();
+        assert!(view(&store, SLUG, Some("# Built\n".into()), vec![], None).accepted);
+        assert!(!view(&store, SLUG, Some("# Built\n\nMore.\n".into()), vec![], None).accepted, "it changed since");
     }
 
     #[test]

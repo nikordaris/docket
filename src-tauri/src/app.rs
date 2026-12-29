@@ -634,6 +634,9 @@ pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow:
         let mut v = flow::view(&s.store, &slug, doc, authors, brief);
         v.plan = crate::itemdoc::read_file(&s.store, &slug, crate::itemdoc::PLAN);
         v.plan_authors = crate::itemdoc::authors_of(&tools, &s.store, &slug, crate::itemdoc::PLAN);
+        // Your edits count once the plan is approved, when the doc is what was built.
+        v.doc_edited = v.mode.is_some()
+            && crate::itemdoc::your_edits(&tools, &s.store, &slug).is_some_and(|(_, now)| !flow::review_sent(&s.store, &slug, &now));
         v
     })
     .await
@@ -717,6 +720,28 @@ pub fn keep_planning(state: State<AppState>, slug: String) -> Result<usize, Stri
         0 => Err("comment on the plan first, to say what to change".into()),
         n => Ok(n),
     }
+}
+
+/// "Accept": you accept the work as the item doc says it is now. Nothing is sent to the session.
+#[tauri::command]
+pub fn accept_work(state: State<AppState>, slug: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    let text = crate::itemdoc::read(&state.0.store, &slug).ok_or("there's nothing built to accept yet")?;
+    flow::accept(&state.0.store, &slug, &text)
+}
+
+/// "No, keep building": send your comments on the item doc, and your edits to it, for the session
+/// to change the code to match. Returns how many comments went.
+#[tauri::command]
+pub async fn keep_building(state: State<'_, AppState>, slug: String) -> Result<usize, String> {
+    check_slug(&slug)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let edits = crate::itemdoc::your_edits(&s.tools(), &s.store, &slug).filter(|(_, now)| !flow::review_sent(&s.store, &slug, now));
+        flow::keep_building(&s.store, &slug, edits)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Save your edit of the item doc (or the plan, `doc`) as a version, and take it as seen.

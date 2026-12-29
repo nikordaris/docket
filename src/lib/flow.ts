@@ -29,25 +29,44 @@ export function awaitingApproval(flow: Flow): boolean {
   return flow.plan !== null && flow.mode === null;
 }
 
+/** What was built waits for your review: the plan is approved, Claude has stopped, and there's an
+ * item doc you haven't accepted as it is. */
+export function awaitingReview(flow: Flow, status: AgentState["status"] | null): boolean {
+  return flow.mode !== null && status !== "working" && flow.doc !== null && !flow.accepted;
+}
+
 /** A step you can't open yet. */
 export function stepLocked(flow: Flow | null, step: View): boolean {
   return step === "review" && (!flow || !reviewOpen(flow));
 }
 
-/** Where each step stands, in a word or two, and whether it's done. */
-export function stepState(flow: Flow, step: View): { text: string; done: boolean } {
+/** Where a step stands, in a word or two; whether it's done; and whether Claude is at work on it. */
+export interface StepState {
+  text: string;
+  done: boolean;
+  busy: boolean;
+}
+
+/** Where each step stands. `status` is the item's session's, which says whether Claude is planning
+ * or building right now. */
+export function stepState(flow: Flow, step: View, status: AgentState["status"] | null = null): StepState {
+  const working = flow.started && status === "working";
+  const s = (text: string, done = false, busy = false): StepState => ({ text, done, busy });
   switch (step) {
     case "brief":
-      if (!flow.started) return { text: "Draft", done: false };
-      return briefChanged(flow) ? { text: "Changed", done: false } : { text: "Submitted", done: true };
+      if (!flow.started) return s("Draft");
+      return briefChanged(flow) ? s("Changed") : s("Submitted", true);
     case "plan":
-      if (flow.mode !== null) return { text: "Approved", done: true };
-      if (flow.plan !== null) return { text: "Waiting for you", done: false };
-      return { text: flow.started ? "Being planned" : "Not yet", done: false };
+      if (flow.mode !== null) return s("Approved", true);
+      if (working) return s("Planning", false, true);
+      if (flow.plan !== null) return s("Waiting for you");
+      return s(flow.started ? "Being planned" : "Not yet");
     case "review":
-      if (!reviewOpen(flow)) return { text: "Once you approve the plan", done: false };
-      if (flow.doc === null) return { text: "Not yet", done: false };
-      return { text: unread(flow) ? "New for you" : "Up to date", done: false };
+      if (!reviewOpen(flow)) return s("Once you approve the plan");
+      if (flow.mode !== null && working) return s("Building", false, true);
+      if (flow.accepted) return s("Accepted", true);
+      if (flow.doc === null) return s("Not yet");
+      return s(flow.mode !== null ? "Waiting for you" : unread(flow) ? "New for you" : "Up to date");
   }
 }
 

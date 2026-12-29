@@ -7,9 +7,9 @@
 // the plan; clearing context starts a new session instead. "No, keep planning" instead submits your queued comments, which say what to
 // change, so the comments' own Submit button gives way to it while the plan waits.
 
-import { useState } from "react";
-import { api, PLAN_APPROVALS, PLAN_DOC, type Approval, type Flow } from "./lib/api";
+import { api, PLAN_APPROVALS, PLAN_DOC, type AgentState, type Approval, type Flow } from "./lib/api";
 import { DocPane } from "./DocPane";
+import { DecisionButton, yourComments } from "./DecisionButton";
 import { awaitingApproval, docThreads, queued } from "./lib/flow";
 
 const MODE_TEXT: Record<string, string> = {
@@ -17,24 +17,37 @@ const MODE_TEXT: Record<string, string> = {
   default: "You approved the plan: Claude builds it and asks before each edit.",
 };
 
-export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => void; onRestarted?: () => void }) {
+export function PlanPane(props: {
+  slug: string;
+  flow: Flow;
+  /** The item's session's status: while Claude works, it's revising the plan. */
+  status?: AgentState["status"] | null;
+  onChanged: () => void;
+  onRestarted?: () => void;
+  onApproved?: () => void;
+}) {
   const { slug, flow } = props;
-  const waiting = awaitingApproval(flow);
+  const planning = flow.mode === null && flow.started && props.status === "working";
+  const waiting = awaitingApproval(flow) && !planning;
   const unsent = queued(flow);
   const state =
     flow.mode !== null
       ? (MODE_TEXT[flow.mode] ?? `You approved the plan (${flow.mode}).`)
-      : waiting
-        ? "Claude's plan is waiting for you. Comment on it to refine it, or approve it."
-        : flow.started
+      : planning
+        ? "Claude is planning, in plan mode."
+        : waiting
+          ? "Claude's plan is waiting for you. Comment on it to refine it, or approve it."
+          : flow.started
           ? "Claude is planning, in plan mode."
           : "No plan yet: submit the brief first.";
 
   return (
     <div className="plan-pane">
       <div className="plan-bar">
-        <span className="muted">{state}</span>
-        {waiting && <ApproveButton slug={slug} queued={unsent} onChanged={props.onChanged} onRestarted={props.onRestarted} />}
+        <span className="muted">
+          {planning && <span className="dot busy pulse" />} {state}
+        </span>
+        {waiting && <ApproveButton slug={slug} queued={unsent} onChanged={props.onChanged} onRestarted={props.onRestarted} onApproved={props.onApproved} />}
       </div>
       <DocPane
         key={slug}
@@ -57,54 +70,25 @@ export function PlanPane(props: { slug: string; flow: Flow; onChanged: () => voi
 }
 
 /** Approve: the main button is Claude's first choice, named; the arrow shows the others. */
-export function ApproveButton(props: { slug: string; queued: number; onChanged: () => void; onRestarted?: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async (f: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await f();
-      setOpen(false);
-      props.onChanged();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+export function ApproveButton(props: { slug: string; queued: number; onChanged: () => void; onRestarted?: () => void; onApproved?: () => void }) {
+  // Clearing context starts a new session; the panel follows it. Approving moves you on to Review.
+  const approve = (a: Approval) => async () => {
+    const restarted = await api.submitPlan(props.slug, a);
+    if (restarted) props.onRestarted?.();
+    props.onApproved?.();
   };
-  // Clearing context starts a new session; the panel follows it.
-  const approve = (a: Approval) => run(() => api.submitPlan(props.slug, a).then((restarted) => restarted && props.onRestarted?.()));
-  const [first] = PLAN_APPROVALS;
-
   return (
-    <div className="split-button">
-      {error && <span className="error">{error}</span>}
-      <button className="primary split-main" onClick={() => approve(first.approval)} disabled={busy} title={first.detail}>
-        {busy ? "Approving…" : first.label}
-      </button>
-      <button className="primary split-arrow" onClick={() => setOpen((o) => !o)} disabled={busy} aria-label="Other ways to approve the plan" aria-expanded={open}>
-        ▾
-      </button>
-      {open && (
-        <div className="split-menu" role="menu">
-          {PLAN_APPROVALS.map((o) => (
-            <button key={o.approval} role="menuitem" onClick={() => approve(o.approval)} disabled={busy}>
-              <span className="split-label">{o.label}</span>
-              <span className="split-detail muted">{o.detail}</span>
-            </button>
-          ))}
-          <button role="menuitem" onClick={() => run(() => api.keepPlanning(props.slug))} disabled={busy || props.queued === 0}>
-            <span className="split-label">No, keep planning</span>
-            <span className="split-detail muted">
-              {props.queued === 0
-                ? "Comment on the plan first, to say what to change."
-                : `Sends your ${props.queued === 1 ? "comment" : `${props.queued} comments`}; Claude revises the plan.`}
-            </span>
-          </button>
-        </div>
-      )}
-    </div>
+    <DecisionButton
+      choices={PLAN_APPROVALS.map((o) => ({ label: o.label, detail: o.detail, run: approve(o.approval) }))}
+      keep={{
+        label: "No, keep planning",
+        detail: `Sends ${yourComments(props.queued)}; Claude revises the plan.`,
+        why: "Comment on the plan first, to say what to change.",
+        enabled: props.queued > 0,
+        run: () => api.keepPlanning(props.slug),
+      }}
+      more="Other ways to approve the plan"
+      onDone={props.onChanged}
+    />
   );
 }

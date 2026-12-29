@@ -48,6 +48,15 @@ Submitting an item's brief starts its session in Claude's plan mode. When Claude
 - The human comments on the plan and edits it, and the session revises it and presents it again.
 - A split button approves it with Claude Code's own approval choices, in its words. The main button names the default and takes it in one click: auto-accept edits (the default), manually approve edits, or clear context and auto-accept edits. "No, keep planning" submits your comments on the plan, which say what to change, and the session revises it and presents it again.
 - Approving tells the session, which leaves plan mode in the chosen permission mode and builds the plan, keeping the item doc as the record. Clearing context starts a new session in that mode, from the plan alone.
+- Each submit moves the item tab on: submitting the brief shows the Plan step, approving the plan shows Review. The tracker says what Claude is doing on the current step (Planning, Building), with a busy dot.
+
+## Review
+
+Once the plan is approved, the Plan step is done and Review is current. Review is the item doc: what was built, the decisions and the evidence.
+
+- While Claude builds, Review shows Building. When it stops, the doc waits for the human the way the plan did.
+- The doc is now the desired state of the finished work. The human comments on it or edits it to say how the work should be.
+- The same split button decides: Accept accepts the work as the doc says it is. "No, keep building" sends the comments and the edits, and the session changes the code to match the doc, updates the doc, and stops again.
 
 * Each item lists its running sessions in the Claude panel's Sessions switcher.
 * All chat happens in one Claude panel, with a breadcrumb in its header: Docket (the orchestrator) › the selected item's session. Selecting an item switches the panel to its session; the breadcrumb goes back to the orchestrator.

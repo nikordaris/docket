@@ -41,6 +41,9 @@ The item doc is {doc}: the record of the work once you build. Docket keeps every
   what changed from the plan, the evidence for each criterion, and the next action. Not step-by-step status. Read it
   with the docket `read_doc` tool and change it only with `edit_doc` (replace a passage) or `write_doc` (the whole
   doc), each with a short `summary`. The user edits and comments on it too, so read it again before changing it.
+- When the build is done, make sure the item doc says what you built and stop. The user reviews the doc in Docket
+  and accepts the work, or sends their comments and edits to it: the doc is then the state they want the work in,
+  so change the code to match it, update the doc, and stop again.
 - To continue a pull request, check out its branch in the worktree first (`gh pr checkout <number>`) and commit
   there; pushing asks the user.
 - Decide by default, and record each choice and why in the plan, or in the item doc once you build.

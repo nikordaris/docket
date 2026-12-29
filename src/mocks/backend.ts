@@ -165,6 +165,20 @@ export const handlers = {
     if (n === 0) throw new Error("comment on the plan first, to say what to change");
     return n;
   },
+  acceptWork: ({ slug }, s) => {
+    const f = flowOf(s, slug);
+    if (f.doc === null) throw new Error("there's nothing built to accept yet");
+    f.accepted = true;
+    changed("items-changed");
+  },
+  keepBuilding: (args, s) => {
+    const f = flowOf(s, args.slug as string);
+    const n = handlers.submitComments(args, s) as number;
+    if (n === 0 && !f.docEdited) throw new Error("comment on the doc or edit it first, to say what to change");
+    f.docEdited = false;
+    changed("items-changed");
+    return n;
+  },
   saveBrief: ({ slug, text }, s) => {
     flowOf(s, slug).brief = text;
     addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");

@@ -380,6 +380,19 @@ pub fn file_at(tools: &Tools, store: &Store, slug: &str, file: &str, id: &str) -
     run(c).map_err(|_| format!("no version `{id}` of {file}"))
 }
 
+/// Your edits to the item doc since Claude last wrote it: the doc as Claude last wrote it, and as it
+/// is now. `None` when the latest version isn't yours, or Claude never wrote it.
+pub fn your_edits(tools: &Tools, store: &Store, slug: &str) -> Option<(String, String)> {
+    let all = versions(tools, store, slug, DOC).ok()?;
+    if all.first()?.author != Author::You {
+        return None;
+    }
+    let claude = all.iter().find(|v| v.author == Author::Claude)?;
+    let before = file_at(tools, store, slug, DOC, &claude.id).ok()?;
+    let now = read(store, slug)?;
+    (before != now).then_some((before, now))
+}
+
 /// Every version of `file`, newest first.
 pub fn versions(tools: &Tools, store: &Store, slug: &str, file: &str) -> Result<Vec<Version>, String> {
     check_file(file)?;
@@ -503,6 +516,19 @@ mod tests {
         assert!(record_external(&tools, &store, slug).unwrap());
         assert!(!record_external(&tools, &store, slug).unwrap(), "already recorded");
         assert_eq!(authors(&tools, &store, slug), [Author::Claude, Author::Claude, Author::Claude, Author::You]);
+    }
+
+    #[test]
+    fn your_edits_are_what_changed_since_claude_last_wrote_the_doc() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write(&tools, &store, slug, "# Built\n\nA queue.\n", Author::Claude, "Built it").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), None, "Claude wrote it last");
+        write(&tools, &store, slug, "# Built\n\nA queue, with retries.\n", Author::You, "Edited").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), Some(("# Built\n\nA queue.\n".into(), "# Built\n\nA queue, with retries.\n".into())));
+        write(&tools, &store, slug, "# Built\n\nA queue, with retries.\n\nAdded retries.\n", Author::Claude, "Fixed").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), None, "Claude took them in");
     }
 
     #[test]
