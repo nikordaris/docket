@@ -10,7 +10,8 @@
   --sel: #e8f0fe;
   --warn: #a15c00;
   --err: #c62828;
-  --term: #14161a;
+  /* Also the terminal backgrounds in lib/theme.ts: change them together. */
+  --term: #ffffff;
   --diff-add: #e6f6ea;
   --diff-del: #fdecec;
   --diff-hunk: #eef2fb;
@@ -36,6 +37,7 @@
     --sel: #1f2a3d;
     --warn: #e0a040;
     --err: #ff7b72;
+    --term: #14161a;
     --diff-add: #12261b;
     --diff-del: #2d1517;
     --diff-hunk: #18233a;
@@ -189,8 +191,8 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .chip { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--sel); border-bottom: 1px solid var(--line); font-size: 12px; }
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip button { border: none; background: none; font-size: 16px; line-height: 1; padding: 0 4px; }
-.chat-empty { flex: 1; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: #c9ced6; padding: 20px; text-align: center; }
-.chat-empty .hint { color: #8b93a1; font-size: 12px; }
+.chat-empty { flex: 1; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: var(--text); padding: 20px; text-align: center; }
+.chat-empty .hint { color: var(--muted); font-size: 12px; }
 .shell[hidden] { display: none; }
 .shell { grid-area: shell; min-height: 0; background: var(--term); border-top: 1px solid var(--line); }
 .term { width: 100%; height: 100%; min-height: 0; flex: 1; padding: 4px; }

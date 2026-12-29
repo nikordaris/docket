@@ -7,19 +7,29 @@
  *   follows whoever drives the session, and scrolls when the panel is smaller. It keeps Claude's
  *   cursor row in view, which is where Claude ends what it draws (a permission dialog, or its
  *   prompt), so a question at the bottom of a tall grid isn't hidden below the panel. Scrolling
- *   the cursor out of view yourself stops that until you scroll it back. */
+ *   the cursor out of view yourself stops that until you scroll it back.
+ *
+ * Colours follow the app's light/dark appearance (`termTheme`). A change recolours the open
+ * terminal in place; it must not re-run the effect that starts it, which would end the shell.
+ * Programs still pick their own text colours, perhaps for the other appearance, so xterm.js
+ * adjusts any that are too close to their background. */
 import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api, type ObserveEvent, type TermSpec } from "./lib/api";
+import { termTheme, useDark } from "./lib/theme";
 
 export function Term({ spec, onExit, watch = false }: { spec: TermSpec; onExit?: () => void; watch?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const exitRef = useRef(onExit);
   exitRef.current = onExit;
   const key = JSON.stringify(spec);
+  const dark = useDark();
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
+  const open = useRef<Terminal | null>(null);
 
   useEffect(() => {
     const el = host.current!;
@@ -29,8 +39,10 @@ export function Term({ spec, onExit, watch = false }: { spec: TermSpec; onExit?:
       cursorBlink: !watch,
       disableStdin: watch,
       allowProposedApi: true,
-      theme: { background: "#14161a", foreground: "#d8dbe0" },
+      theme: termTheme(darkRef.current),
+      minimumContrastRatio: 4.5,
     });
+    open.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
@@ -65,6 +77,10 @@ export function Term({ spec, onExit, watch = false }: { spec: TermSpec; onExit?:
       term.dispose();
     };
   }, [key, watch]);
+
+  useEffect(() => {
+    if (open.current) open.current.options.theme = termTheme(dark);
+  }, [dark]);
 
   return <div className={watch ? "term watch" : "term"} ref={host} />;
 }
