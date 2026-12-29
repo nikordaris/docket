@@ -18,6 +18,8 @@ const rootsAsked = vi.hoisted(() => [] as (string | null)[]);
 /** The open item's flow (null: none yet), and whether its session is running. */
 let flow: unknown = null;
 let alive = false;
+/** What `closeItem` returns: ending the item's session, for as long as it takes. */
+let closing: Promise<string[]> = Promise.resolve([]);
 const termMounts = vi.hoisted(() => [] as string[]);
 /** Each `setFocus` the app sent, and how often it opened the orchestrator. */
 const focus = vi.hoisted(() => [] as [string | null, string | null][]);
@@ -41,6 +43,8 @@ vi.mock("./lib/api", () => ({
                 ? async () => flow
                 : k === "sessionAlive"
                   ? async () => alive
+                : k === "closeItem"
+                  ? () => closing
                   : async () => (String(k).startsWith("list") || k === "readDocs" ? [] : null),
     },
   ),
@@ -49,6 +53,7 @@ vi.mock("./lib/api", () => ({
   STATUSES: [],
   STATUS_LABEL: {},
 }));
+vi.mock("./lib/ask", () => ({ ask: async () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./ItemTab", () => ({
   ItemTab: ({ onView, onShow }: { onView: (v: string) => void; onShow: (t: unknown) => void }) => (
@@ -66,7 +71,7 @@ vi.mock("./ItemTab", () => ({
 vi.mock("./Term", async () => {
   const { useEffect } = await import("react");
   return {
-    Term: ({ spec, watch }: { spec: { kind: string; agent?: string | null }; watch?: boolean }) => {
+    Term: ({ spec, watch, onExit }: { spec: { kind: string; agent?: string | null }; watch?: boolean; onExit?: () => void }) => {
       const name = `term:${spec.kind}`;
       // By agent: the Settings page mounts its own session's terminal too.
       useEffect(() => void termMounts.push(`${name}:${spec.agent ?? ""}`), [name, spec.agent]);
@@ -74,6 +79,7 @@ vi.mock("./Term", async () => {
         <div>
           {name}
           {watch ? " (watching)" : ""}
+          {spec.kind === "chat" && <button onClick={onExit}>claude exits</button>}
         </div>
       );
     },
@@ -533,6 +539,24 @@ describe("the item's worker in the panel", () => {
     fireEvent.click(screen.getByText("tab:Item A"));
     await waitFor(() => expect(crumb("Item A").getAttribute("aria-current")).toBe("page"));
     expect(screen.getAllByText(/^tab:Item/)).toHaveLength(2);
+  });
+
+  it("offers nothing for a session until it has finished ending", async () => {
+    alive = true;
+    let ended!: (problems: string[]) => void;
+    closing = new Promise((r) => (ended = r));
+    render(<App />);
+    await openItem();
+    await screen.findByText("claude exits");
+    const exits = screen.getByText("claude exits");
+    fireEvent.click(screen.getByRole("button", { name: "End session" }));
+    expect(await screen.findByText("Ending the item's session…")).toBeTruthy();
+    fireEvent.click(exits);
+    const offers = () => screen.queryAllByRole("button", { name: /open session|end session|start over/i });
+    expect(offers()).toEqual([]);
+    ended([]);
+    expect(await screen.findByRole("button", { name: "Open session" })).toBeTruthy();
+    expect(screen.queryByText("Ending the item's session…")).toBeNull();
   });
 
   it("offers to open the worker when it isn't running", async () => {

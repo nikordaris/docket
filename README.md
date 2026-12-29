@@ -34,9 +34,11 @@ npm run build-storybook && node scripts/storybook-shots.mjs --out shots   # scre
 npm run tauri build      # src-tauri/target/release/bundle/macos/Docket.app
 ```
 
-`npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in a separate
-hc session (`docket-dev`; list with `HC_SESSION=docket-dev hc ls`), so it never touches the installed app's
-`~/.docket` or its agents. Delete `.docket-dev/` to start fresh. It also puts Homebrew's rustup on PATH for you.
+`npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in an hc session
+of the checkout's own (`docket-dev-<hash>`, printed at the start; list with `HC_SESSION=<name> hc ls`), so it never
+touches the installed app's `~/.docket` or its agents, or another checkout's. When it ends, so do its orchestrator and
+Settings sessions; item sessions keep running until you end them, or `npm run dev:stop` ends them all. Delete
+`.docket-dev/` to start fresh. [`dev.sh`](scripts/dev.sh) also puts Homebrew's rustup on PATH for you.
 A dev build opens its window without taking focus, so a restart after a Rust change doesn't interrupt typing
 elsewhere; click the window to use it. A built app comes to the front as usual.
 

@@ -5,7 +5,8 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
-    "dev": "DOCKET_HOME=\"$PWD/.docket-dev\" DOCKET_HERDR_SESSION=docket-dev PATH=\"/opt/homebrew/opt/rustup/bin:$PATH\" tauri dev",
+    "dev": "bash scripts/dev.sh",
+    "dev:stop": "bash scripts/dev.sh stop",
     "dev:web": "vite",
     "install-app": "bash scripts/install-app.sh",
     "build": "tsc && vite build",

@@ -238,9 +238,9 @@ pub fn start_background(app: &AppHandle, state: AppState) {
     let s = state.clone();
     let h = app.clone();
     std::thread::spawn(move || {
-        // Clear out sessions that ended and that no item uses any more (e.g. its source was renamed).
-        if let Err(e) = session::sweep_ended(&s.0.store, &s.0.herdr()) {
-            eprintln!("docket: sweeping ended sessions: {e}");
+        // Sessions that items lost track of: put back on their item, or ended if nothing uses them.
+        if let Err(e) = session::sweep(&s.0.store, &s.0.herdr()) {
+            eprintln!("docket: sweeping sessions: {e}");
         }
         loop {
             s.0.sync_due();

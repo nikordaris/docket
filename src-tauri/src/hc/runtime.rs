@@ -34,7 +34,7 @@
 //!   one, so the terminal comes back live running a shell. Docket would then count it as a live
 //!   agent and send prompts to the shell.
 use super::{HcClient, HcError, socket_path, types};
-use crate::session::{AgentStatus, Herdr};
+use crate::session::{Agent, AgentStatus, Herdr};
 use crate::tools::Tools;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -201,8 +201,9 @@ impl Herdr for HcRuntime {
         self.close(name)
     }
 
-    fn list_agents(&self) -> Result<Vec<(String, bool)>, String> {
-        Ok(self.list(&[MARK])?.into_iter().filter_map(|t| Some((t.name.clone()?, t.state == "live"))).collect())
+    fn list_agents(&self) -> Result<Vec<Agent>, String> {
+        let agent = |t: types::Terminal| Some(Agent { running: t.state == "live", cwd: t.cwd.into(), name: t.name? });
+        Ok(self.list(&[MARK])?.into_iter().filter_map(agent).collect())
     }
 
     fn close_workspaces_labeled(&self, label: &str) -> Result<(), String> {
@@ -401,7 +402,8 @@ mod tests {
         let st = h.agent_statuses().unwrap();
         let blocked = AgentStatus { state: "blocked".into(), kind: Some("permission".into()), msg: Some("trust this folder".into()) };
         assert_eq!(st, [("dk-a".into(), blocked), ("dk-b".into(), "unknown".into()), ("dk-c".into(), "unknown".into())]);
-        assert_eq!(h.list_agents().unwrap(), [("dk-a".into(), true), ("dk-b".into(), true), ("dk-c".into(), false)]);
+        let agent = |name: &str, running| Agent { name: name.into(), running, cwd: "/w".into() };
+        assert_eq!(h.list_agents().unwrap(), [agent("dk-a", true), agent("dk-b", true), agent("dk-c", false)]);
     }
 
     #[test]
@@ -431,13 +433,13 @@ mod tests {
         let pane = h.create_workspace(&std::env::temp_dir(), "docket-live", &[]).unwrap();
         let shown = [("docket.title".to_string(), "Live check · plan".to_string())];
         h.start_agent("dk-live-test", &pane, &["--version".into()], &shown).unwrap();
-        assert!(h.list_agents().unwrap().iter().any(|(n, _)| n == "dk-live-test"));
+        assert!(h.list_agents().unwrap().iter().any(|a| a.name == "dk-live-test"));
         h.label_agent("dk-live-test", &[("docket.title".into(), "Renamed".into())]).unwrap();
         let t = h.list(&[MARK]).unwrap().into_iter().find(|t| t.name.as_deref() == Some("dk-live-test")).unwrap();
         assert_eq!(t.labels.get("docket.title").map(String::as_str), Some("Renamed"));
         assert_eq!(t.labels.get("docket.workspace").map(String::as_str), Some("docket-live"));
         h.close_workspaces_labeled("docket-live").unwrap();
-        assert!(!h.list_agents().unwrap().iter().any(|(n, _)| n == "dk-live-test"));
+        assert!(!h.list_agents().unwrap().iter().any(|a| a.name == "dk-live-test"));
         let _ = h.hc().args(["server", "stop"]).output();
     }
 }
