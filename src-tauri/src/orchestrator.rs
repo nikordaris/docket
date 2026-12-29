@@ -16,13 +16,13 @@
 //! What the user is looking at reaches it through `get_focus`: the app reports the active docket
 //! and the selected item with the `set_focus` command, kept in memory on `Inner`.
 //!
-//! It does nothing without its Docket tools: without them it falls back to reading files and running
-//! scripts, and Claude doesn't restart an MCP server that exits. A `UserPromptSubmit` hook checks each
-//! prompt and refuses it while they aren't connected (`mcp::require_hook`). The check is on the prompt,
-//! not on starting, because only then is it certain that Claude should have its tools: it starts no
-//! MCP servers until its startup dialogs (folder trust, say) are answered, which can take any time.
-//! So opening never waits for the tools or judges the session by its status. It replaces a session
-//! that has refused a prompt and still has no tools.
+//! It needs its Docket tools: without them it falls back to reading files and running scripts. A
+//! `UserPromptSubmit` hook checks on each prompt (`mcp::check_hook`). When they aren't connected, the
+//! prompt still goes through, with a note that has Claude help the user fix them and not work around
+//! them. The check is on the prompt, not on starting, because only then is it certain that Claude
+//! should have its tools: it starts no MCP servers until its startup dialogs (folder trust, say) are
+//! answered, which can take any time. So opening never waits for the tools or judges the session by
+//! its status. It replaces a session that took a prompt without them and still has none.
 //!
 //! Dockets used to have a session each (`dk-docket-<name>`, labelled `docket:<name>`). Opening the
 //! orchestrator ends any that are left and removes their files.
@@ -79,8 +79,8 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          its name as `docket`. They check the change, don't collide with sync or item sessions, and the app shows \
          the result right away. The JSON files are read-only to you. If a tool says Docket isn't running, tell the \
          user; don't edit the files instead. If you have no `docket` tools at all, say Docket's tools aren't \
-         connected and ask the user to restart Docket; don't work around them with shell commands, scripts or by \
-         reading the files.\n\n\
+         connected and help the user find out why and fix it; don't do Docket's work around them with shell commands \
+         or scripts.\n\n\
          - Dockets: `list_dockets`, `create_docket`, `get_docket`.\n\
          - Items: `list_items`, `get_item`, `tag_item`, `set_item_status`. An item's status is the user's call. New \
          items arrive in `triage`; help the user triage them into `todo` or `declined`. When the source closes an \
@@ -118,12 +118,15 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
     // publish (see `agent.rs`).
     let outputs = crate::agent::no_outputs();
     deny.extend(outputs.deny);
+    // Its own MCP config, which it needs to find out why its tools are missing.
+    let mut allow = mcp::allow_rules();
+    allow.push(format!("Read({})", rule_path(&file(store, "mcp.json"))));
     let mut ask = outputs.ask;
     ask.extend(mcp::ask_rules());
     let v = json!({
         "permissions": {
             "defaultMode": "acceptEdits",
-            "allow": mcp::allow_rules(),
+            "allow": allow,
             "ask": ask,
             "deny": deny,
             "additionalDirectories": [dockets],
@@ -131,7 +134,7 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
         "hooks": {
             "UserPromptSubmit": [{ "hooks": [{
                 "type": "command",
-                "command": mcp::require_hook(exe, &mcp::socket_path(store), &mcp::Caller::Orchestrator),
+                "command": mcp::check_hook(exe, &mcp::socket_path(store), &mcp::Caller::Orchestrator, &file(store, "mcp.json")),
             }] }],
         },
     });
@@ -175,7 +178,7 @@ fn close_docket_sessions(store: &Store, herdr: &dyn Herdr) -> Result<(), String>
 }
 
 /// Start the orchestrator, or reuse the live one if it runs with what this build would write. One
-/// that had to refuse a prompt because its Docket tools are gone is started again.
+/// that took a prompt without its Docket tools, and still has none, is started again.
 pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     herdr.ensure_server()?;
     close_docket_sessions(store, herdr)?;
@@ -183,7 +186,7 @@ pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     let me = mcp::Caller::Orchestrator;
     let (prompt, v) = files(store, &std::env::current_exe().map_err(|e| e.to_string())?);
     mcp::write_config(store, &file(store, "mcp.json"), &me).map_err(|e| e.to_string())?;
-    if mcp::take_refused(store, &me) && !mcp::connected(store, &me) && herdr.agent_alive(AGENT) {
+    if mcp::take_missing(store, &me) && !mcp::connected(store, &me) && herdr.agent_alive(AGENT) {
         herdr.close_agent(AGENT)?;
     }
     open_fixed(herdr, &fixed(store, prompt), &v)
@@ -224,7 +227,7 @@ mod tests {
         ] {
             assert!(deny.contains(&want), "missing {want}");
         }
-        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket"]));
+        assert_eq!(v["permissions"]["allow"], json!(["mcp__docket", format!("Read(/{root}/.internal/sessions/orchestrator.mcp.json)")]));
         assert_eq!(v["permissions"]["additionalDirectories"], json!([store.dockets_dir()]));
         let ask = v["permissions"]["ask"].as_array().unwrap();
         assert!(ask.contains(&json!("mcp__docket__delete_source")) && ask.contains(&json!("mcp__docket__set_app_settings")));
@@ -233,7 +236,7 @@ mod tests {
         }
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read every docket: {deny:?}");
         let hook = v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(hook.starts_with("'/A/docket' require-tools "), "{hook}");
+        assert!(hook.starts_with("'/A/docket' check-tools "), "{hook}");
         for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`", "talk to its session"] {
             assert!(prompt.contains(want), "missing {want}: {prompt}");
         }
@@ -295,10 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_refused_a_prompt_is_started_again_once() {
+    fn a_session_that_took_a_prompt_without_its_tools_is_started_again_once() {
         let (_t, store, h) = setup();
         open(&store, &h).unwrap();
-        mcp::mark_refused(&mcp::socket_path(&store), &mcp::Caller::Orchestrator).unwrap();
+        mcp::mark_missing(&mcp::socket_path(&store), &mcp::Caller::Orchestrator).unwrap();
         open(&store, &h).unwrap();
         assert!(h.calls.lock().unwrap().iter().any(|c| c == "close-agent dk-orchestrator"));
         assert_eq!(starts(&h), 2);
@@ -307,10 +310,10 @@ mod tests {
     }
 
     #[test]
-    fn a_session_whose_tools_came_after_a_refusal_is_kept() {
+    fn a_session_whose_tools_came_back_is_kept() {
         let (_t, store, h) = setup();
         open(&store, &h).unwrap();
-        mcp::mark_refused(&mcp::socket_path(&store), &mcp::Caller::Orchestrator).unwrap();
+        mcp::mark_missing(&mcp::socket_path(&store), &mcp::Caller::Orchestrator).unwrap();
         let _shim = shim(&store);
         open(&store, &h).unwrap();
         assert_eq!(starts(&h), 1);

@@ -7,9 +7,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("mcp") {
         std::process::exit(docket_lib::mcp::shim_main(&args[2..]));
     }
-    // `docket require-tools ...`: a hook that refuses prompts while a session has no Docket tools.
-    if args.get(1).map(String::as_str) == Some("require-tools") {
-        std::process::exit(docket_lib::mcp::require_main(&args[2..]));
+    // `docket check-tools ...`: a hook that tells Claude when a session has no Docket tools.
+    if args.get(1).map(String::as_str) == Some("check-tools") {
+        std::process::exit(docket_lib::mcp::check_main(&args[2..]));
     }
     // `docket hook ...`: a hook that settings written by earlier versions still run. It decides
     // nothing now: print nothing, exit 0, so those sessions carry on until they're reopened.

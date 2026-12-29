@@ -844,59 +844,93 @@ fn connected_at(socket: &Path, caller: &Caller) -> bool {
     found
 }
 
-// ---- Refusing prompts without the tools -----------------------------------
+// ---- Telling a session its tools are missing -------------------------------
 
 /// How long a prompt waits for the tools: Claude takes prompts while its MCP servers still start.
-const REQUIRE_WAIT: Duration = Duration::from_secs(10);
+const TOOLS_WAIT: Duration = Duration::from_secs(10);
 
-/// Where `caller`'s session notes that it refused a prompt.
-fn refused_path(socket: &Path, caller: &Caller) -> PathBuf {
-    shims_dir(socket).join(format!("{}.refused", caller.id()))
+/// Where `caller`'s session notes that it took a prompt without its tools.
+fn missing_path(socket: &Path, caller: &Caller) -> PathBuf {
+    shims_dir(socket).join(format!("{}.missing", caller.id()))
 }
 
-pub(crate) fn mark_refused(socket: &Path, caller: &Caller) -> io::Result<()> {
+pub(crate) fn mark_missing(socket: &Path, caller: &Caller) -> io::Result<()> {
     std::fs::create_dir_all(shims_dir(socket))?;
-    std::fs::write(refused_path(socket, caller), "")
+    std::fs::write(missing_path(socket, caller), "")
 }
 
-/// Whether `caller`'s session has refused a prompt since this was last asked.
-pub fn take_refused(store: &Store, caller: &Caller) -> bool {
-    std::fs::remove_file(refused_path(&socket_path(store), caller)).is_ok()
+/// Whether `caller`'s session last took a prompt without its tools. Forgets it.
+pub fn take_missing(store: &Store, caller: &Caller) -> bool {
+    std::fs::remove_file(missing_path(&socket_path(store), caller)).is_ok()
 }
 
-/// A `UserPromptSubmit` hook command that lets a prompt through only while `caller`'s tools are
-/// connected. Claude refuses the prompt on exit code 2 only, so any failure to run the check
-/// becomes one.
-pub fn require_hook(exe: &Path, socket: &Path, caller: &Caller) -> String {
+/// A `UserPromptSubmit` hook command that tells Claude, and the user, when `caller`'s tools aren't
+/// connected. It never blocks the prompt: the user can work out with Claude what's wrong. `config`
+/// is the session's MCP config file. If the check can't run, Claude is told that instead.
+pub fn check_hook(exe: &Path, socket: &Path, caller: &Caller, config: &Path) -> String {
     use crate::hooks::sh_quote;
-    let [exe, socket] = [exe, socket].map(|p| sh_quote(&p.display().to_string()));
-    format!("{exe} require-tools --socket {socket} --as {} || exit 2", sh_quote(&caller.id()))
+    let [q_exe, socket, q_config] = [exe, socket, config].map(|p| sh_quote(&p.display().to_string()));
+    let failed = format!(
+        "Docket couldn't check whether its tools are connected, because {} didn't run. It also runs the tools, so \
+         they're probably missing. {HELP}",
+        exe.display()
+    );
+    format!(
+        "{q_exe} check-tools --socket {socket} --as {} --config {q_config} || echo {}",
+        sh_quote(&caller.id()),
+        sh_quote(&failed)
+    )
 }
 
-/// `docket require-tools --socket <path> --as <caller>`: [`require_hook`]'s check. Returns the exit
-/// code; what it prints is shown to the user.
-pub fn require_main(args: &[String]) -> i32 {
-    let Some((socket, caller)) = parse_args(args) else {
-        eprintln!("usage: docket require-tools --socket <path> --as orchestrator|item:<slug>");
-        return 2;
+/// What Claude does about missing tools.
+const HELP: &str = "Tell the user, and help them find out why and fix it. Until the tools are back, don't do Docket's \
+    work another way, such as by editing its files or with scripts.";
+
+/// `docket check-tools --socket <path> --as <caller> --config <path>`: [`check_hook`]'s check. Prints
+/// the hook's answer, or nothing when all is well.
+pub fn check_main(args: &[String]) -> i32 {
+    let config = args.iter().skip_while(|a| *a != "--config").nth(1);
+    let (Some((socket, caller)), Some(config)) = (parse_args(args), config) else {
+        eprintln!("usage: docket check-tools --socket <path> --as orchestrator|item:<slug> --config <path>");
+        return 1;
     };
-    require(&socket, &caller, REQUIRE_WAIT)
-}
-
-fn require(socket: &Path, caller: &Caller, wait: Duration) -> i32 {
-    let start = std::time::Instant::now();
-    while !connected_at(socket, caller) {
-        if start.elapsed() >= wait {
-            let _ = mark_refused(socket, caller);
-            eprintln!(
-                "Docket's tools aren't connected, so Claude didn't get this message. Type /exit, then choose Start \
-                 again in Docket."
-            );
-            return 2;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if let Some(v) = check(&socket, &caller, Path::new(config), TOOLS_WAIT) {
+        println!("{v}");
     }
     0
+}
+
+fn check(socket: &Path, caller: &Caller, config: &Path, wait: Duration) -> Option<Value> {
+    let context = |text: String| json!({ "hookEventName": "UserPromptSubmit", "additionalContext": text });
+    let known = missing_path(socket, caller);
+    // Once they're known to be missing, waiting again would hold up every message.
+    let wait = if known.exists() { Duration::ZERO } else { wait };
+    let start = std::time::Instant::now();
+    while !connected_at(socket, caller) {
+        if start.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let _ = mark_missing(socket, caller);
+        let app = if UnixStream::connect(socket).is_ok() { "is running and answering" } else { "isn't answering" };
+        let text = format!(
+            "Docket's MCP tools (`mcp__{SERVER}__*`) aren't connected to this session. {HELP}\n\n\
+             - Claude Code starts them from {config}: the `{SERVER}` server there is a program that passes each call to \
+             the Docket app over the socket {socket}. The app {app} on it now.\n\
+             - To see why the server fails, run its command and args from that file yourself, with an MCP \
+             `initialize` request on stdin. It should answer at once.\n\
+             - The user can type `/mcp reconnect {SERVER}`, which keeps this chat (you can't run it). Quitting and \
+             reopening Docket starts a new chat with the tools started afresh.",
+            config = config.display(),
+            socket = socket.display(),
+        );
+        return Some(json!({
+            "systemMessage": format!("Docket's tools aren't connected. Claude knows, and can help you fix it. To reconnect them, type /mcp reconnect {SERVER}."),
+            "hookSpecificOutput": context(text),
+        }));
+    }
+    std::fs::remove_file(known).ok()?;
+    Some(json!({ "hookSpecificOutput": context("Docket's MCP tools are connected again. Use them as usual.".into()) }))
 }
 
 // ---- The shim (in the Claude session) -------------------------------------
@@ -1378,30 +1412,47 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_waits_for_the_tools_and_is_refused_without_them() {
+    fn claude_is_told_when_its_tools_are_missing_and_when_they_are_back() {
         let (_t, inner) = setup();
-        let (store, me) = (&inner.store, Caller::Orchestrator);
+        let (store, me, cfg) = (&inner.store, Caller::Orchestrator, Path::new("/s/orchestrator.mcp.json"));
         let socket = socket_path(store);
-        assert_eq!(require(&socket, &me, Duration::ZERO), 2);
-        assert!(take_refused(store, &me));
-        assert!(!take_refused(store, &me), "asked once");
+        let context = |v: &Value| v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string();
 
-        // Sent while the shim is still starting.
+        let v = check(&socket, &me, cfg, Duration::ZERO).unwrap();
+        assert!(v.get("decision").is_none() && v.get("continue").is_none(), "the prompt goes through: {v}");
+        assert!(v["systemMessage"].as_str().unwrap().contains("aren't connected"));
+        assert!(context(&v).contains("/s/orchestrator.mcp.json") && context(&v).contains("The app isn't answering"), "{v}");
+        serve(inner.clone()).unwrap();
+        let start = std::time::Instant::now();
+        let v = check(&socket, &me, cfg, Duration::from_secs(30)).unwrap();
+        assert!(context(&v).contains("The app is running"), "{v}");
+        assert!(start.elapsed() < Duration::from_secs(5), "known to be missing: no wait");
+
+        let _shim = mark_running(&socket, &me).unwrap();
+        assert!(context(&check(&socket, &me, cfg, Duration::ZERO).unwrap()).contains("connected again"));
+        assert_eq!(check(&socket, &me, cfg, Duration::ZERO), None, "said once");
+        assert!(!take_missing(store, &me));
+    }
+
+    #[test]
+    fn a_prompt_sent_while_the_tools_start_waits_for_them() {
+        let (_t, inner) = setup();
+        let (socket, me) = (socket_path(&inner.store), Caller::Orchestrator);
         let (s2, me2) = (socket.clone(), me.clone());
         let late = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             mark_running(&s2, &me2).unwrap()
         });
-        assert_eq!(require(&socket, &me, Duration::from_secs(5)), 0);
-        assert!(!take_refused(store, &me));
+        assert_eq!(check(&socket, &me, Path::new("/c"), Duration::from_secs(5)), None);
         drop(late.join().unwrap());
     }
 
     #[test]
-    fn a_check_that_cannot_run_refuses_the_prompt() {
-        let cmd = require_hook(Path::new("/no such/docket"), Path::new("/r/mcp.sock"), &Caller::Orchestrator);
+    fn a_check_that_cannot_run_tells_claude_and_lets_the_prompt_through() {
+        let cmd = check_hook(Path::new("/no such/docket"), Path::new("/r/mcp.sock"), &Caller::Orchestrator, Path::new("/c"));
         let out = std::process::Command::new("sh").args(["-c", &cmd]).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{cmd}");
+        assert!(out.status.success(), "{cmd}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/no such/docket didn't run"), "{out:?}");
     }
 
     #[test]
