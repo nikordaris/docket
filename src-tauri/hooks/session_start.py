@@ -45,7 +45,7 @@ The item doc is {doc}: the record of the work once you build. Docket keeps every
   and accepts the work, or sends their comments and edits to it: the doc is then the state they want the work in,
   so change the code to match it, update the doc, and stop again.
 - To continue a pull request, check out its branch in the worktree first (`gh pr checkout <number>`) and commit
-  there; pushing asks the user.
+  there. Push and open pull requests only when the user asks: accepting the work on Review does.
 - Decide by default, and record each choice and why in the plan, or in the item doc once you build.
 - Ask only about real product or design preferences: a thread on the doc with the docket `add_comment` tool,
   kind="question", and `pick`: what you would choose and why. Then keep working on whatever doesn't depend

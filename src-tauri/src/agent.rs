@@ -51,7 +51,9 @@
 //! files Docket owns (including the docket's `agents/`, so a session can't widen its
 //! own agent), and these outputs ([`Output::rules`]): merging and publishing always ask, even for an
 //! agent that allows them, and pushing, opening PRs and commenting ask unless the agent's rules name
-//! them. Claude Code applies deny before ask before allow, so the baseline wins.
+//! them. The default build agent allows pushing and opening PRs, since you ask for them by
+//! accepting the work; its instructions say to do them only then. Claude Code applies deny before
+//! ask before allow, so the baseline wins.
 //!
 //! # Decisions
 //!
@@ -87,12 +89,14 @@ const PREVIOUS: &[(&str, &str)] = &[
     (BUILD, include_str!("../defaults/agents/previous/build-2.md")),
     (PLAN, include_str!("../defaults/agents/previous/plan-3.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-3.md")),
+    (BUILD, include_str!("../defaults/agents/previous/build-4.md")),
 ];
 /// Earlier versions of the defaults' `settings.json`, word for word. A docket's that still equals
 /// one was never edited, so it becomes the current default.
 const PREVIOUS_SETTINGS: &[(&str, &str)] = &[
     (PLAN, include_str!("../defaults/agents/previous/plan-settings-1.json")),
     (PLAN, include_str!("../defaults/agents/previous/plan-settings-2.json")),
+    (BUILD, include_str!("../defaults/agents/previous/build-settings-1.json")),
 ];
 /// Where dockets kept their opening prompts before agents. Moved into `agents/` on start.
 const OLD_PROMPTS: &str = "prompts";
@@ -553,7 +557,11 @@ mod tests {
         let build = builtin(BUILD).unwrap();
         assert!(build.writes_workspace());
         assert!(build.rules().allow.contains(&"Bash(gh api:*)".into()), "both read GitHub without asking");
-        assert!(build.rules().ask.contains(&"Bash(gh pr create:*)".into()));
+        // It pushes and opens PRs without asking: you ask for that by accepting the work.
+        for r in ["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh stack submit:*)"] {
+            assert!(build.rules().allow.contains(&r.into()), "{r}");
+        }
+        assert!(build.rules().ask.contains(&"Bash(gh pr comment:*)".into()), "commenting still asks");
         let net = &build.settings["sandbox"]["network"]["allowedDomains"];
         assert_eq!(net, &plan.settings["sandbox"]["network"]["allowedDomains"]);
         assert!(net.as_array().unwrap().contains(&json!("api.github.com")));

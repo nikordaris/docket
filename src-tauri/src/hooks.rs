@@ -548,9 +548,23 @@ mod tests {
         }
         let ask = strs(&v["permissions"]["ask"]);
         assert!(ask.contains(&"Bash(gh pr comment:*)".into()));
-        assert!(ask.contains(&"Bash(git push:*)".into()));
+        assert!(!ask.contains(&"Bash(git push:*)".into()), "the build agent allows pushing");
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
-        assert_eq!(v["permissions"]["allow"], json!(["WebSearch", "Bash(gh api:*)", "mcp__docket", "Edit(//d/**)", "Edit(//w/code/wt/**)"]));
+        assert_eq!(
+            v["permissions"]["allow"],
+            json!([
+                "WebSearch",
+                "Bash(gh api:*)",
+                "Bash(git push:*)",
+                "Bash(gh pr create:*)",
+                "Bash(gh pr edit:*)",
+                "Bash(gh stack submit:*)",
+                "Bash(gh stack push:*)",
+                "mcp__docket",
+                "Edit(//d/**)",
+                "Edit(//w/code/wt/**)"
+            ])
+        );
         let deny = strs(&v["permissions"]["deny"]);
         for r in ["Edit(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
@@ -623,7 +637,7 @@ mod tests {
     fn the_default_agents_merge_and_publish_nothing() {
         let build = settings();
         let (ask, deny) = (strs(&build["permissions"]["ask"]), strs(&build["permissions"]["deny"]));
-        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)", "Bash(git push:*)"] {
+        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)"] {
             assert!(ask.contains(&r.to_string()) && !deny.contains(&r.to_string()), "{r}: {ask:?}");
         }
         let plan = settings_with(&planner());
