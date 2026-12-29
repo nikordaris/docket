@@ -8,19 +8,25 @@
 import { api, ITEM_DOC, type AgentState, type Flow } from "./lib/api";
 import { DocPane } from "./DocPane";
 import { DecisionButton, yourComments } from "./DecisionButton";
-import { awaitingReview, briefSubmitted, docThreads, queued } from "./lib/flow";
+import { atWork, awaitingReview, briefSubmitted, docThreads, queued } from "./lib/flow";
 
 export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState["status"] | null; onChanged: () => void }) {
   const { slug, flow, status } = props;
   const working = flow.mode !== null && status === "working";
+  // Stopped on a dialog in its session (a tool use to allow): still at work, not done.
+  const onDialog = flow.mode !== null && status === "blocked";
   const building = working && !flow.accepted;
   const waiting = awaitingReview(flow, status);
   // Once accepted, Publish sends the work.accepted event again: Docket doesn't know whether
   // publishing worked (a push can fail), so you can ask again. You can still ask for changes.
-  const decide = waiting || (flow.accepted && flow.mode !== null && flow.doc !== null && status !== "working");
+  const decide = waiting || (flow.accepted && flow.mode !== null && flow.doc !== null && !atWork(status));
   const unsent = queued(flow);
   const sends = [unsent > 0 && yourComments(unsent), flow.docEdited && "your edits to the doc"].filter(Boolean).join(" and ");
-  const state = building
+  const state = onDialog
+    ? flow.accepted
+      ? "Claude is publishing the work, and waits on a dialog in its session: answer it in the Claude panel."
+      : "Claude is building the plan, and waits on a dialog in its session: answer it in the Claude panel. Review what it built once it stops."
+    : building
     ? "Claude is building the plan. This doc says what it built, and why, as it goes."
     : flow.accepted
       ? working
@@ -76,7 +82,7 @@ export function ReviewPane(props: { slug: string; flow: Flow; status: AgentState
         authors={flow.authors}
         threads={docThreads(flow, ITEM_DOC)}
         queued={unsent}
-        sentBy={decide ? "No, keep building sends them" : undefined}
+        sentBy={decide ? "No, keep building sends them" : "No, keep building sends them once Claude stops"}
       />
     </div>
   );

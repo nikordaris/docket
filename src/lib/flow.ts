@@ -53,7 +53,7 @@ export function awaitingApproval(flow: Flow): boolean {
 /** What was built waits for your review: the plan is approved, Claude has stopped, and there's an
  * item doc you haven't accepted as it is. */
 export function awaitingReview(flow: Flow, status: AgentState["status"] | null): boolean {
-  return flow.mode !== null && status !== "working" && flow.doc !== null && !flow.accepted;
+  return flow.mode !== null && !atWork(status) && flow.doc !== null && !flow.accepted;
 }
 
 /** A step you can't open yet: Review, before you approve the plan. */
@@ -70,6 +70,12 @@ export interface StepState {
 
 /** Where each step stands. `status` is the item's session's, which says whether Claude is planning
  * or building right now. */
+/** Claude is still at it: working, or stopped on a dialog in its session (a tool use to allow, a
+ * question) that it carries on from once you answer. Not done, so nothing waits on your review. */
+export function atWork(status: AgentState["status"] | null): boolean {
+  return status === "working" || status === "blocked";
+}
+
 export function stepState(flow: Flow, step: View, status: AgentState["status"] | null = null): StepState {
   const working = status === "working";
   const s = (text: string, done = false, busy = false): StepState => ({ text, done, busy });
@@ -86,8 +92,8 @@ export function stepState(flow: Flow, step: View, status: AgentState["status"] |
       return s(briefSubmitted(flow) ? "Being planned" : "Not yet");
     case "review":
       if (!reviewOpen(flow)) return s("Once you approve the plan");
-      if (flow.accepted) return working ? s("Publishing", true, true) : s("Accepted", true);
-      if (flow.mode !== null && working) return s("Building", false, true);
+      if (flow.accepted) return atWork(status) ? s("Publishing", true, working) : s("Accepted", true);
+      if (flow.mode !== null && atWork(status)) return s("Building", false, working);
       if (flow.doc === null) return s("Not yet");
       return s(flow.mode !== null ? "Waiting for you" : unread(flow) ? "New for you" : "Up to date");
   }

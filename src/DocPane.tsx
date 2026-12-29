@@ -34,8 +34,8 @@ export function DocPane(props: {
   threads: Thread[];
   /** Your unsent messages. */
   queued: number;
-  /** Where they're sent from, when not the comments' own Submit button (`Threads`). */
-  sentBy?: string;
+  /** What sends them: the step's decision button (`Threads`). */
+  sentBy: string;
   /** Why the doc can't be changed any more (a step you've passed): no editing or new comments. */
   readOnly?: string;
 }) {

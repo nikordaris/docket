@@ -67,11 +67,16 @@ describe("the tracker", () => {
     expect(awaitingReview(built, "working")).toBe(false);
     expect(awaitingReview(built, "idle")).toBe(true);
     expect(stepState(built, "review", "idle").text).toBe("Waiting for you");
+    // A tool use to allow is a pause in the build, not the end of it: nothing to review yet.
+    expect(awaitingReview(built, "blocked")).toBe(false);
+    expect(stepState(built, "review", "blocked")).toEqual({ text: "Building", done: false, busy: false });
+    expect(awaitingReview(built, null), "the session ended").toBe(true);
     const accepted = flow({ ...built, accepted: true });
     expect(awaitingReview(accepted, "idle")).toBe(false);
     expect(stepState(accepted, "review", "idle")).toEqual({ text: "Accepted", done: true, busy: false });
     // Accept tells the session, which publishes the work by default.
     expect(stepState(accepted, "review", "working")).toEqual({ text: "Publishing", done: true, busy: true });
+    expect(stepState(accepted, "review", "blocked").text, "a push to allow").toBe("Publishing");
   });
 
   it("shows the step you chose while it's open, else the current one; old views fall back", () => {

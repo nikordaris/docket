@@ -153,7 +153,7 @@ describe("Queue needs you", () => {
       ],
     });
     const lines = [...group("web").querySelectorAll(".needs-you")].map((l) => l.textContent);
-    expect(lines).toEqual(["needs youworker: trust this folder", "needs youplan: Has a question"]);
+    expect(lines).toEqual(["needs youtrust this folder", "needs youplan: Has a question"]);
     const row = screen.getByText("Item a").closest("li")!;
     expect(row.querySelectorAll(".needs-you").length).toBe(2);
     expect(screen.getByText("Item b").closest("li")!.querySelector(".needs-you")).toBeNull();

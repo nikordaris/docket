@@ -67,7 +67,7 @@ export function PlanPane(props: {
         authors={flow.planAuthors}
         threads={docThreads(flow, PLAN_DOC)}
         queued={unsent}
-        sentBy={waiting ? "No, keep planning sends them" : undefined}
+        sentBy={waiting ? "No, keep planning sends them" : "No, keep planning sends them once Claude stops"}
       />
     </div>
   );

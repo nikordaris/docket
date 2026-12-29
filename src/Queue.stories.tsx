@@ -22,16 +22,15 @@ export const ItemSelected: Story = {
   args: { items: s.items, dockets: s.dockets, docket: "web-app", home: false, selected: slugOf(s, "Checkout") },
 };
 
-/** Sessions waiting on a dialog: a "needs you" line per blocked session, with Claude's reason. */
+/** Items whose session waits on a dialog: a "needs you" line on each, with Claude's reason. */
 export const NeedsYou: Story = {
   args: {
     items: s.items,
     dockets: s.dockets,
     docket: "web-app",
     states: [
-      { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "working" },
-      { agent: "dk-checkout-plan", slug: slugOf(s, "Checkout"), task: "plan", status: "blocked", kind: "permission", msg: "Bash(gh api repos/acme/web-app/issues/412/timeline)" },
-      { agent: "dk-checkout-build", slug: slugOf(s, "Checkout"), task: "build", status: "blocked", kind: "question" },
+      { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "blocked", kind: "permission", msg: "Bash(npm test -- cart)" },
+      { agent: "dk-rate-limit", slug: slugOf(s, "Rate-limit"), status: "blocked", kind: "question" },
     ],
   },
 };

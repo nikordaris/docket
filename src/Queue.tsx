@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Status, type Tags } from "./lib/api";
-import { blockedSessions, reasonText, sessionLabel } from "./lib/panel";
+import { blockedSessions, reasonText } from "./lib/panel";
 import { docketDot } from "./lib/dots";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
@@ -135,11 +135,12 @@ export function Queue({
         {i.session && <span className="badge live">session</span>}
       </div>
       {blockedSessions(states, i).map((s) => (
-        <div key={s.agent} className="needs-you" title={`${sessionLabel(s)} is waiting on you: ${reasonText(s)}`}>
+        <div key={s.agent} className="needs-you" title={`${s.task ? `The ${s.task} session` : "The item's session"} is waiting on you: ${reasonText(s)}`}>
           <span className="dot err" />
           <span className="needs-you-label">needs you</span>
           <span className="needs-you-why">
-            <b>{sessionLabel(s)}:</b> {reasonText(s)}
+            {s.task && <b>{s.task}: </b>}
+            {reasonText(s)}
           </span>
         </div>
       ))}

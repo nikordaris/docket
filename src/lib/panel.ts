@@ -115,7 +115,7 @@ export function blockedSessions(states: AgentState[], item: Item): AgentState[] 
 
 /** Which session a blocked one is, as the row and header name it. */
 export function sessionLabel(s: AgentState): string {
-  return s.task ?? "worker";
+  return s.task ?? "the item's session";
 }
 
 /** What Answer opens: the item's first blocked session (see `blockedSessions`), or null. */

@@ -147,22 +147,73 @@ export const ItemSession: Story = {
   },
 };
 
-/** A session the worker runs, under it in the panel's Sessions menu, waiting on a permission dialog. Picked,
- * the panel shows it read-only (Docket › item › plan). Its grid is much taller than the panel (a
- * big terminal drove it last); the view follows Claude's cursor, so the question shows. */
-export const ItemSessionTask: Story = {
+/** Claude, building, waits on a tool-use dialog in the item's own session: the header says why, and
+ * the panel shows the session, ready to answer. A comment you added meanwhile stays queued:
+ * "No, keep building" sends it once Claude stops. */
+export const ItemSessionDialog: Story = {
   parameters: demo({
-    storage: WEB,
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
     state: (s) => {
-      const slug = slugOf(s, "Checkout");
-      s.agents.push({ agent: `dk-${slug}-plan`, slug, task: "plan", status: "blocked", kind: "permission", msg: "Bash(gh api repos/acme/web-app/issues/412/timeline)" });
+      s.agents = s.agents.map((a) => (a.slug === CHECKOUT && !a.task ? { ...a, status: "blocked", kind: "permission", msg: "Bash(npm test -- cart)" } : a));
     },
-    grids: (s) => ({ [`agent:dk-${slugOf(s, "Checkout")}-plan`]: { cols: 200, rows: 120 } }),
     transcripts: (s) => {
       const slug = slugOf(s, "Checkout");
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
-        [`agent:dk-${slug}-plan`]: [
+        [`chat:${slug}`]: [
+          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          toolCall("Edit", "src/cart.ts"),
+          result("Updated src/cart.ts with 6 additions"),
+          say("Run the cart tests"),
+          approval("Bash", "npm test -- cart"),
+        ],
+      };
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText("Claude is waiting on you");
+    await c.findByText("No, keep building sends them once Claude stops");
+    expect(c.queryByRole("button", { name: /^Submit/ })).toBeNull();
+    // The panel already shows the waiting session, so there's nothing for Answer to bring up.
+    expect(c.queryByRole("button", { name: "Answer" })).toBeNull();
+    await transcriptsDone();
+  },
+};
+
+/** The same session while you're in the Docket chat: the item's row says "needs you" and why, and
+ * the item's Answer brings its session back to the panel, to answer the dialog. */
+export const ItemAnswer: Story = {
+  parameters: ItemSessionDialog.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    expect(canvasElement.querySelector(".needs-you")?.textContent).toContain("npm test");
+    await userEvent.click(await c.findByRole("button", { name: "Docket chat" }));
+    await userEvent.click(await c.findByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(c.queryByRole("button", { name: "Answer" })).toBeNull());
+    await transcriptsDone();
+  },
+};
+
+/** A session from before an item had one session (`-plan`, `-build`), still listed under the item's
+ * Sessions until you end the item. Picked, the panel shows it read-only (Docket › item › build). Its
+ * grid is much taller than the panel (a big terminal drove it last); the view follows Claude's
+ * cursor, so the question shows. */
+export const ItemOldSession: Story = {
+  parameters: demo({
+    storage: WEB,
+    state: (s) => {
+      const slug = slugOf(s, "Checkout");
+      s.agents.push({ agent: `dk-${slug}-build`, slug, task: "build", status: "blocked", kind: "permission", msg: "Bash(gh api repos/acme/web-app/issues/412/timeline)" });
+    },
+    grids: (s) => ({ [`agent:dk-${slugOf(s, "Checkout")}-build`]: { cols: 200, rows: 120 } }),
+    transcripts: (s) => {
+      const slug = slugOf(s, "Checkout");
+      return {
+        "agent:dk-orchestrator": [welcome(HOME), prompt()],
+        [`agent:dk-${slug}-build`]: [
           welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
           toolCall("Read", "src/cart.ts"),
           result(Array.from({ length: 90 }, (_, i) => `${String(i + 1).padStart(3)}  // cart.ts line ${i + 1}`).join("\n")),
@@ -176,39 +227,24 @@ export const ItemSessionTask: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
-    await userEvent.click(await c.findByRole("button", { name: /plan/ }));
-    await c.findByRole("button", { name: "plan" });
+    await userEvent.click(await c.findByRole("button", { name: /build/ }));
+    await c.findByRole("button", { name: "build" });
     await transcriptsDone();
     const view = () => canvasElement.querySelector("section.chat .term.watch") as HTMLElement;
     await waitFor(() => expect(view().scrollTop).toBeGreaterThan(0));
   },
 };
 
-/** The same session typed into, to answer its dialog: Type swaps herdr-core's read-only observer
+/** The same old session typed into, to answer its dialog: Type swaps herdr-core's read-only observer
  * for the terminal. Watch switches back. */
-export const ItemSessionTaskType: Story = {
-  parameters: ItemSessionTask.parameters,
+export const ItemOldSessionType: Story = {
+  parameters: ItemOldSession.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
-    await userEvent.click(await c.findByRole("button", { name: /plan/ }));
+    await userEvent.click(await c.findByRole("button", { name: /build/ }));
     await userEvent.click(await c.findByRole("button", { name: "Type" }));
-    await c.findByRole("button", { name: "Watch" });
-    await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
-    await transcriptsDone();
-  },
-};
-
-/** A task waiting on a dialog: its row says "needs you" and why, and the item's Answer opens that
- * task in the panel ready to type into (Watch shows), not the worker. */
-export const ItemAnswerTask: Story = {
-  parameters: ItemSessionTask.parameters,
-  play: async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    expect(canvasElement.querySelector(".needs-you")?.textContent).toContain("plan:");
-    await userEvent.click(await c.findByRole("button", { name: "Answer" }));
     await c.findByRole("button", { name: "Watch" });
     await waitFor(() => expect(canvasElement.querySelector("section.chat .term:not(.watch)")).not.toBeNull());
     await transcriptsDone();
@@ -417,7 +453,8 @@ export const ItemPlanHistory: Story = {
   },
 };
 
-/** Threads beside the item doc in every state; replying to Claude's question queues it until Submit. */
+/** Threads beside the item doc in every state; replying to Claude's question queues it until "No,
+ * keep building" sends it, once Claude stops. */
 export const ItemFlowThreads: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
@@ -427,7 +464,7 @@ export const ItemFlowThreads: Story = {
     await userEvent.click(within(question).getByRole("button", { name: "Reply" }));
     await userEvent.type(within(question).getByPlaceholderText("Reply…"), "14 days: people come back after a fortnight.");
     await userEvent.click(within(question).getByRole("button", { name: "Add" }));
-    await c.findByRole("button", { name: "Submit (2)" });
+    await c.findByText("2 unsent comments");
   },
 };
 
