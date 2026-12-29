@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { briefChanged, shownView } from "./flow";
+import { briefChanged, currentStep, shownView, stepState, VIEWS } from "./flow";
 import type { Flow } from "./api";
 
 const flow = (o: Partial<Flow> = {}): Flow => ({
@@ -15,18 +15,36 @@ const flow = (o: Partial<Flow> = {}): Flow => ({
   ...o,
 });
 
-describe("shownView", () => {
-  it("opens on the brief until the worker starts, then on the doc once there is one", () => {
-    expect(shownView(flow(), undefined)).toBe("brief");
-    expect(shownView(flow({ started: true }), undefined)).toBe("item");
-    expect(shownView(flow({ started: true, doc: "# Plan\n" }), undefined)).toBe("doc");
-    expect(shownView(flow({ doc: "# Plan\n" }), undefined)).toBe("doc");
-    expect(shownView(null, undefined)).toBe("item");
+describe("the tracker", () => {
+  const plan = (version: number, approved: number) => ({ plan: { version, approved }, tasks: [] });
+
+  it("points at the step that needs attention: brief, then plan, then review", () => {
+    expect(currentStep(null)).toBe("brief");
+    expect(currentStep(flow())).toBe("brief");
+    expect(currentStep(flow({ started: true, briefSubmitted: "# Old\n" })), "a changed brief").toBe("brief");
+    expect(currentStep(flow({ started: true, briefSubmitted: "# Brief\n" })), "being planned").toBe("plan");
+    expect(currentStep(flow({ started: true, briefSubmitted: "# Brief\n", tasks: plan(2, 1) })), "waiting for you").toBe("plan");
+    expect(currentStep(flow({ started: true, briefSubmitted: "# Brief\n", tasks: plan(2, 2) }))).toBe("review");
+    expect(currentStep(flow({ started: true, briefSubmitted: "# Brief\n", doc: "# Notes\n" })), "a worker from before plans").toBe("review");
   });
 
-  it("keeps the view you chose", () => {
-    expect(shownView(flow(), "session")).toBe("session");
-    expect(shownView(flow({ started: true, doc: "x" }), "brief")).toBe("brief");
+  it("says where each step stands", () => {
+    const f = flow({ started: true, briefSubmitted: "# Brief\n", tasks: plan(3, 3), doc: "# New\n", seen: "# Old\n" });
+    expect(VIEWS.map((v) => stepState(f, v))).toEqual([
+      { text: "Submitted", done: true },
+      { text: "Approved v3", done: true },
+      { text: "New for you", done: false },
+    ]);
+    expect(VIEWS.map((v) => stepState(flow(), v).text)).toEqual(["Draft", "Not yet", "Not yet"]);
+    expect(stepState(flow({ started: true, tasks: plan(1, 0) }), "plan").text).toBe("Waiting for you");
+    expect(stepState(flow({ started: true, doc: "x", seen: "x" }), "review").text).toBe("Up to date");
+  });
+
+  it("shows the step you chose, else the current one; old views fall back", () => {
+    expect(shownView(flow(), "review")).toBe("review");
+    expect(shownView(flow(), undefined)).toBe("brief");
+    expect(shownView(flow(), "session")).toBe("brief");
+    expect(shownView(flow({ started: true, briefSubmitted: "# Brief\n", doc: "x" }), "history")).toBe("review");
   });
 });
 

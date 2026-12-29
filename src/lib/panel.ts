@@ -4,8 +4,8 @@
  * selected item's worker (the chat about that item), or an agent session under the worker, shown
  * read-only: the user stays in the worker's chat, opens an agent only when they choose to, and types
  * into one only to answer a dialog. Selecting an item switches the
- * panel to its worker; the breadcrumb goes back to the orchestrator, and the item tab's Session
- * view lists the item's sessions to pick from. */
+ * panel to its worker; the breadcrumb goes back to the orchestrator, and Sessions in the panel
+ * header lists the item's sessions to pick from. */
 import type { AgentState, Item } from "./api";
 
 export type PanelTarget =

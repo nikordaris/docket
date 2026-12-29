@@ -26,7 +26,7 @@
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
 //! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
 //!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`), the brief
-//!   (`brief.md`) and their history too, for its tools as well as its shell commands: Claude changes
+//!   (`brief.md`), the plan's record (`plan.json`) and their history too, for its tools as well as its shell commands: Claude changes
 //!   the doc only through the MCP tools, which record each change as a version, and the brief is
 //!   the user's alone (see `itemdoc.rs`).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
@@ -276,13 +276,16 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     // The item doc changes only through the MCP tools, and the brief is the user's alone.
     let doc = s.data.join(crate::itemdoc::DOC);
     let brief = s.data.join(crate::itemdoc::BRIEF);
+    let plan = s.data.join(crate::itemdoc::PLAN);
     deny.extend(edit_rules(&doc));
     deny.extend(edit_rules(&brief));
+    deny.extend(edit_rules(&plan));
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
     let mut sandbox = sandbox_json(s.agent, s.dirs);
     if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
         d.push(json!(doc));
         d.push(json!(brief));
+        d.push(json!(plan));
         d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
     }
     // A `gh api` call that writes asks, even when the agent allows `gh api`; a command whose
@@ -564,7 +567,7 @@ mod tests {
         }
         // Its shell commands can't write the worktree either; it's still readable.
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/i/history.git"]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/d/plan.json", "/i/history.git"]));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["sandbox"]["failIfUnavailable"], true);
     }

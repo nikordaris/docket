@@ -125,6 +125,11 @@ export type Page =
 export type Author = "you" | "claude";
 /** The item doc: one versioned doc per item, shared by you and the item's session. */
 export const ITEM_DOC = "doc.md";
+/** The brief, and the record of the worker plan's versions: each has its own history, like the item doc. */
+export const BRIEF_DOC = "brief.md";
+export const PLAN_DOC = "plan.json";
+/** One of the docs with a history. */
+export type HistoryDoc = typeof ITEM_DOC | typeof BRIEF_DOC | typeof PLAN_DOC;
 
 export interface Message {
   id: string;
@@ -329,12 +334,13 @@ export const api = {
   saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
   /** You've looked at the item doc: nothing in it is new any more. */
   markSeen: (slug: string) => invoke<void>("mark_seen", { slug }),
-  /** Every version of the item doc, newest first. */
-  docHistory: (slug: string) => invoke<Version[]>("doc_history", { slug }),
-  /** The item doc's text at a version. */
-  docVersion: (slug: string, id: string) => invoke<string>("doc_version", { slug, id }),
-  /** Restore an earlier version of the item doc, as a new version. */
-  restoreDoc: (slug: string, id: string) => invoke<void>("restore_doc", { slug, id }),
+  /** Every version of one of the item's docs (the item doc by default), newest first. */
+  docHistory: (slug: string, doc: HistoryDoc = ITEM_DOC) => invoke<Version[]>("doc_history", { slug, doc }),
+  /** One of the item's docs at a version. */
+  docVersion: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<string>("doc_version", { slug, id, doc }),
+  /** Restore an earlier version of one of the item's docs, as a new version by you. A plan version comes back
+   * as your edit of the plan, waiting for your approval. */
+  restoreDoc: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<void>("restore_doc", { slug, id, doc }),
   addComment: (slug: string, comment: NewComment) => invoke<Thread>("add_comment", { slug, comment }),
   replyComment: (slug: string, thread: string, body: string) => invoke<Thread>("reply_comment", { slug, thread, body }),
   /** Resolve a thread (accepting Claude's answer or pick is the same). Only you can. */

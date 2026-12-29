@@ -335,9 +335,10 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
 
 /// Start the item over: end its session as [`close_item`] does, then forget what the worker and
 /// its agents left, so the next Start plans from the item alone. Gone: the worker tasks
-/// (`tasks.json` and their session files; ids start at `t1` again), the item doc (removed as a
-/// version, so its history can bring it back), the notes, the comment threads and the outbox. The
-/// item, its source copy (`item.md`) and its status stay. Returns `close_item`'s release failures;
+/// (`tasks.json` and their session files; ids start at `t1` again), the docs but the brief
+/// (each removed as a version, so its history can bring it back; `itemdoc::clear`), the notes, the
+/// comment threads and the outbox. The item, its source copy (`item.md`), the brief and its status
+/// stay. Returns `close_item`'s release failures;
 /// the state is cleared either way.
 pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let errors = close_item(store, herdr, slug, force)?;

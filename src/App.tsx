@@ -1,12 +1,13 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Page } from "./lib/api";
-import type { View } from "./lib/flow";
+import { sourceKind, type View } from "./lib/flow";
 import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { DocView, Viewer, type FixedTab } from "./Viewer";
 import { ItemTab } from "./ItemTab";
+import { SessionsMenu } from "./SessionTree";
 import { Term } from "./Term";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
@@ -480,6 +481,7 @@ export default function App() {
           </Fragment>
         ))}
       </nav>
+      {panelItem && <SessionsMenu item={panelItem} states={agentStates} shown={shown} onShow={setPanel} />}
       {shown.kind === "worker" && item && (
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
@@ -673,19 +675,17 @@ export default function App() {
                     <ItemTab
                       item={item}
                       flow={flow}
-                      doc={tabs.find((t) => t.name === "item.md") ?? null}
                       view={views[item.slug]}
                       onView={(v) => setViews((all) => ({ ...all, [item.slug]: v }))}
                       states={agentStates}
                       shown={shown}
                       onShow={showInPanel}
-                      onSelect={onSelect}
                       onChanged={loadItem}
                     />
                   ),
                 },
-                // The item tab shows item.md; notes keep their own tabs.
-                ...tabs.filter((t) => t.name !== "item.md").map((t) => ({ id: t.name, label: t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
+                // The source's copy of the item (Issue, PR) and the notes each have their own tab.
+                ...tabs.map((t) => ({ id: t.name, label: t.name === "item.md" ? sourceKind(item) : t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
               ]}
               defaultTab="item"
               active={nav.tab}

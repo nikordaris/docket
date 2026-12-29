@@ -1,11 +1,40 @@
-/** The item tab's views and the item's session, as the item tab needs them. Pure. */
+/** The item tab's progress tracker (Brief → Plan → Review) and the item's session, as the item tab
+ * needs them. Pure. */
 import { threadOpen, type AgentState, type Flow, type Item } from "./api";
+import { awaitingApproval } from "./plangraph";
 
-/** What the item tab shows: the brief you submit to the worker, the worker plan, the item doc, the source's copy of the
- * item, the doc's history, or the item's sessions (its worker and the sessions under it; the Claude
- * panel shows the one picked). */
-export type View = "brief" | "plan" | "doc" | "item" | "history" | "session";
-export const VIEWS: View[] = ["brief", "plan", "doc", "item", "history", "session"];
+/** The item tab's steps: the brief you submit to the worker, the worker plan you approve, and the
+ * review of what was built (the item doc). The tracker shows progress; every step can always be
+ * opened and nothing locks, since work goes back and forth. The source's copy of the item has its own
+ * viewer tab, and sessions are in the Claude panel. */
+export type View = "brief" | "plan" | "review";
+export const VIEWS: View[] = ["brief", "plan", "review"];
+export const STEP_LABEL: Record<View, string> = { brief: "Brief", plan: "Plan", review: "Review" };
+
+/** The step that needs you or the worker now: the brief until it's submitted (or while it has
+ * changes you haven't sent), the plan until you approve it, then the review. */
+export function currentStep(flow: Flow | null): View {
+  if (!flow || !flow.started || briefChanged(flow)) return "brief";
+  if (awaitingApproval(flow.tasks.plan)) return "plan";
+  if (flow.tasks.plan.version === 0 && flow.doc === null) return "plan";
+  return "review";
+}
+
+/** Where each step stands, in a word or two, and whether it's done. */
+export function stepState(flow: Flow, step: View): { text: string; done: boolean } {
+  const plan = flow.tasks.plan;
+  switch (step) {
+    case "brief":
+      if (!flow.started) return { text: "Draft", done: false };
+      return briefChanged(flow) ? { text: "Changed", done: false } : { text: "Submitted", done: true };
+    case "plan":
+      if (plan.version === 0) return { text: flow.started ? "Being planned" : "Not yet", done: false };
+      return awaitingApproval(plan) ? { text: "Waiting for you", done: false } : { text: `Approved v${plan.version}`, done: true };
+    case "review":
+      if (flow.doc === null) return { text: "Not yet", done: false };
+      return { text: unread(flow) ? "New for you" : "Up to date", done: false };
+  }
+}
 
 /** The brief has changes you haven't submitted to the worker. */
 export function briefChanged(flow: Flow): boolean {
@@ -36,12 +65,9 @@ export function queued(flow: Flow): number {
   return flow.threads.flatMap((t) => t.messages).filter((m) => m.state === "queued").length;
 }
 
-/** The view shown: the one chosen, else the doc once there is one, else the brief until the worker
- * starts, else the item. */
-export function shownView(flow: Flow | null, view: View | undefined): View {
-  if (view && VIEWS.includes(view)) return view;
-  if (flow?.doc) return "doc";
-  return flow && !flow.started ? "brief" : "item";
+/** The step shown: the one you chose, else the current one. */
+export function shownView(flow: Flow | null, view: string | undefined): View {
+  return view && (VIEWS as string[]).includes(view) ? (view as View) : currentStep(flow);
 }
 
 /** The state of the item's worker, if Herdr knows it. */

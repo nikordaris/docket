@@ -52,7 +52,7 @@ vi.mock("./ItemTab", () => ({
   ItemTab: ({ onView, onShow }: { onView: (v: string) => void; onShow: (t: unknown) => void }) => (
     <div>
       item tab
-      {["doc", "item", "history", "session"].map((v) => (
+      {["brief", "plan", "review"].map((v) => (
         <button key={v} onClick={() => onView(v)}>
           view {v}
         </button>

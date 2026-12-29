@@ -699,6 +699,9 @@ pub async fn submit_plan(state: State<'_, AppState>, slug: String, tasks: Vec<cr
     tauri::async_runtime::spawn_blocking(move || {
         let agents = crate::mcp::agent_names(&s.store, &slug)?;
         let (t, edited) = crate::tasks::submit(&s.store, &slug, tasks, version, &agents)?;
+        if edited {
+            crate::tasks::record(&s.tools(), &s.store, &slug, &t)?;
+        }
         flow::enqueue_prompt(&s.store, &slug, crate::tasks::approved_prompt(&t, edited))
     })
     .await
@@ -726,34 +729,50 @@ pub fn mark_seen(state: State<AppState>, slug: String) -> Result<(), String> {
     flow::mark_seen(&state.0.store, &slug, &text)
 }
 
-/// Every version of the item doc, newest first.
+/// Every version of one of the item's docs, newest first: the item doc (the default), the brief or
+/// the worker plan (`itemdoc::check_file`).
 #[tauri::command]
-pub async fn doc_history(state: State<'_, AppState>, slug: String) -> Result<Vec<crate::itemdoc::Version>, String> {
+pub async fn doc_history(state: State<'_, AppState>, slug: String, doc: Option<String>) -> Result<Vec<crate::itemdoc::Version>, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::history(&s.tools(), &s.store, &slug)).await.map_err(err)?
+    let doc = doc.unwrap_or_else(|| crate::itemdoc::DOC.into());
+    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::versions(&s.tools(), &s.store, &slug, &doc)).await.map_err(err)?
 }
 
-/// The item doc's text at a version.
+/// One of the item's docs at a version.
 #[tauri::command]
-pub async fn doc_version(state: State<'_, AppState>, slug: String, id: String) -> Result<String, String> {
+pub async fn doc_version(state: State<'_, AppState>, slug: String, id: String, doc: Option<String>) -> Result<String, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::at(&s.tools(), &s.store, &slug, &id)).await.map_err(err)?
+    let doc = doc.unwrap_or_else(|| crate::itemdoc::DOC.into());
+    tauri::async_runtime::spawn_blocking(move || crate::itemdoc::file_at(&s.tools(), &s.store, &slug, &doc, &id)).await.map_err(err)?
 }
 
-/// Restore an earlier version of the item doc, as a new version.
+/// Restore an earlier version of one of the item's docs, as a new version by you. A plan version
+/// comes back as your edit of the plan, which waits for your approval like any other.
 #[tauri::command]
-pub async fn restore_doc(state: State<'_, AppState>, slug: String, id: String) -> Result<(), String> {
+pub async fn restore_doc(state: State<'_, AppState>, slug: String, id: String, doc: Option<String>) -> Result<(), String> {
     check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::itemdoc::restore(&s.tools(), &s.store, &slug, &id)?;
-        let text = crate::itemdoc::read(&s.store, &slug).unwrap_or_default();
-        flow::mark_seen(&s.store, &slug, &text)
-    })
-    .await
-    .map_err(err)?
+    let doc = doc.unwrap_or_else(|| crate::itemdoc::DOC.into());
+    tauri::async_runtime::spawn_blocking(move || restore_version(&s.tools(), &s.store, &slug, &doc, &id)).await.map_err(err)?
+}
+
+pub(crate) fn restore_version(tools: &crate::tools::Tools, store: &crate::store::Store, slug: &str, doc: &str, id: &str) -> Result<(), String> {
+    let text = crate::itemdoc::file_at(tools, store, slug, doc, id)?;
+    match doc {
+        crate::itemdoc::BRIEF => crate::itemdoc::write_brief(tools, store, slug, &text).map(|_| ()),
+        crate::itemdoc::PLAN => {
+            let plan = crate::tasks::from_record(&text, &crate::tasks::read(store, slug))?;
+            let t = crate::tasks::set_plan(store, slug, plan, flow::Author::You, &crate::mcp::agent_names(store, slug)?)?;
+            crate::tasks::record(tools, store, slug, &t)
+        }
+        _ => {
+            crate::itemdoc::restore(tools, store, slug, id)?;
+            let text = crate::itemdoc::read(store, slug).unwrap_or_default();
+            flow::mark_seen(store, slug, &text)
+        }
+    }
 }
 
 #[tauri::command]
