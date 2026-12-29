@@ -238,13 +238,13 @@ export const ItemNoSession: Story = {
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
     await userEvent.click(await c.findByRole("button", { name: /Sessions/ }));
     await c.findByRole("button", { name: "Open session" });
-    await c.findByRole("button", { name: "Open the worker in the Claude panel" });
+    await c.findByRole("button", { name: "Open the session in the Claude panel" });
     await c.findByRole("button", { name: "Submit brief" });
   },
 };
 
-/** Ending a started item's worker goes back to the start: Submit brief shows again, to send a new
- * worker the whole brief. */
+/** Ending a started item's session keeps the item where it was: no Submit brief again, and Open
+ * session picks it up. */
 export const ItemEndSession: Story = {
   parameters: demo({ storage: WEB, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
@@ -252,7 +252,8 @@ export const ItemEndSession: Story = {
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await waitFor(() => expect(c.queryByRole("button", { name: "Submit brief" })).toBeNull());
     await userEvent.click(await c.findByRole("button", { name: "End session" }));
-    await c.findByRole("button", { name: "Submit brief" });
+    await c.findByRole("button", { name: /(Re)?open session/i });
+    expect(c.queryByRole("button", { name: "Submit brief" })).toBeNull();
   },
 };
 
@@ -278,18 +279,20 @@ export const ItemNotStarted: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Dark mode for the settings pages"));
-    await c.findByText(/the worker starts when you submit the brief/);
+    await c.findByText(/Claude starts planning when you submit the brief/);
     await c.findByRole("button", { name: "Submit brief" });
   },
 };
 
-/** The brief of a running item, edited since it was submitted: the change is marked, and Submit brief
- * sends the worker only that. */
+/** The brief of an item Claude is still planning, edited since it was submitted: the change is
+ * marked, and Submit brief sends the session only that. Once there's a plan, the brief is read-only. */
 export const ItemBriefChanged: Story = {
   parameters: demo({
     storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "brief" }) },
     state: (s) => {
       const f = s.flows[CHECKOUT];
+      // No plan yet: Claude is still planning from the brief.
+      Object.assign(f, { plan: null, planSeen: null, mode: null, doc: null, seen: null, accepted: false });
       f.brief = `${f.briefSubmitted ?? ""}\n## Also\n\nShow a notice when the cart was restored, so people know why it's there.\n`;
     },
   }),
@@ -302,59 +305,74 @@ export const ItemBriefChanged: Story = {
   },
 };
 
-/** The worker plan, waiting for you: research done, two builds after it and a review after both, each
- * with its agent, start policy, instructions and criteria. Submit plan approves it. */
+/** The plan, waiting for you: what Claude presented in plan mode, with its new line marked and your
+ * thread on it. The main button, "Yes, auto-accept edits", approves it with Claude's first choice; Review stays locked until you do. */
 export const ItemPlan: Story = {
   parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
     await c.findByText(/is waiting for you/);
-    await c.findByRole("region", { name: "Task t4" });
+    await c.findByText("Plan: rate-limit the public search endpoint");
+    await c.findByRole("button", { name: "Yes, auto-accept edits" });
   },
 };
 
-/** Editing the worker plan: each planned task's agent, instructions, criteria and what it waits for. */
-export const ItemPlanEditing: Story = {
-  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
+/** The approve button's other choices: Claude Code's own plan approval options, in its words. With
+ * an unsent reply on the plan, "No, keep planning" sends it, in place of the comments' Submit. */
+export const ItemPlanApprovals: Story = {
+  parameters: ItemPlan.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
-    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
-    const t3 = await c.findByRole("region", { name: "Edit task t3" });
-    await userEvent.clear(within(t3).getByLabelText("Instructions"));
-    await userEvent.type(within(t3).getByLabelText("Instructions"), "Let API keys raise their limit, per tier.");
+    await userEvent.click(await c.findByRole("button", { name: "Reply" }));
+    await userEvent.type(await c.findByPlaceholderText("Reply…"), "Keep partner limits for a follow-up.");
+    await userEvent.click(await c.findByRole("button", { name: "Add" }));
+    await c.findByText("No, keep planning sends them");
+    await userEvent.click(await c.findByRole("button", { name: "Other ways to approve the plan" }));
+    await c.findByRole("menuitem", { name: /Yes, manually approve edits/ });
+    await c.findByRole("menuitem", { name: /No, keep planning/ });
   },
 };
 
-/** An approved plan under way: research done, a build running with its latest report, the next one waiting. */
+/** An approved plan: Claude builds it in the mode you chose, and Review is open. */
 export const ItemPlanRunning: Story = {
   parameters: demo({ storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "plan" }), "docket.layout": JSON.stringify({ chat: 260 }) } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await c.findByText("You approved version 1.");
+    await c.findByText(/You approved the plan: Claude builds it and auto-accepts edits/);
   },
 };
 
-/** Planning: the item doc with the plan draft, Claude's new line marked, Edit, and a thread on it. */
-export const ItemDocPlanning: Story = {
-  parameters: demo({ storage: { "docket.docket": "api", "docket.views": JSON.stringify({ "api-000000000058": "review" }) } }),
-  play: async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
-    await c.findByText("Plan: rate-limit the public search endpoint");
-    await c.findByRole("button", { name: "Edit" });
-  },
-};
-
-/** Building: the item doc, with what was built so far new since you looked, and a question waiting. */
+/** Building: Plan is done and Review is current, "Building" while Claude works. The item doc shows
+ * what was built so far, new since you looked, and a question waiting. */
 export const ItemDoc: Story = {
   parameters: demo({ storage: WEB }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await c.findByText("Checkout keeps the cart across expired sessions");
+    await c.findByText(/Claude is building the plan/);
+  },
+};
+
+/** Claude stopped building: what it built waits for you. Accept it, or comment on it or edit it and
+ * keep building; "No, keep building" sends your edits and comments. */
+export const ItemReview: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
+    state: (s) => {
+      s.agents = s.agents.map((a) => (a.slug === CHECKOUT ? { ...a, status: "idle" } : a));
+      s.flows[CHECKOUT].docEdited = true;
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await c.findByText(/review what it built/);
+    await userEvent.click(await c.findByRole("button", { name: "Other ways to finish the review" }));
+    await c.findByRole("menuitem", { name: /No, keep building/ });
   },
 };
 
@@ -366,20 +384,20 @@ export const ItemDocHistory: Story = {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
     await userEvent.click(await c.findByRole("button", { name: "History" }));
-    await userEvent.click(await c.findByText("Wrote the plan"));
+    await userEvent.click(await c.findByText("Started the build notes"));
     await c.findByRole("button", { name: "Restore this version" });
   },
 };
 
-/** The plan has its own history: each version the worker proposed or you edited, shown as its graph,
- * restorable as your edit. */
+/** The plan doc has its own history: each version Claude wrote or you edited, shown against the
+ * current plan, ready to restore. */
 export const ItemPlanHistory: Story = {
-  parameters: ItemPlanEditing.parameters,
+  parameters: ItemPlan.parameters,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Rate-limit the public search endpoint"));
     await userEvent.click(await c.findByRole("button", { name: "History" }));
-    await userEvent.click(await c.findByText(/Version 1/));
+    await userEvent.click(await c.findByText("Edited the plan"));
     await c.findByRole("button", { name: "Restore this version" });
   },
 };
@@ -409,7 +427,7 @@ export const DocketAgents: Story = {
     // CodeMirror renders only the lines in view and splits each line into highlight spans, so match
     // whole lines near the top: the prompt body is out of view.
     const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
-    await line(/^description: Researches the item and writes the plan/);
+    await line(/^description: Researches the item for its worker/);
     await line(/^disallowedTools: Edit, Write, NotebookEdit$/);
     await c.findByText("settings.json");
   },
@@ -465,8 +483,8 @@ export const SourcePage: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["source:web-app"] }),
-      "docket.active": JSON.stringify({ "docket:web-app": "source:web-app" }),
+      "docket.openTabs": JSON.stringify(["docket:web-app", "source:web-app:web-app"]),
+      "docket.activeTab": "source:web-app:web-app",
     },
   }),
 };
@@ -476,8 +494,8 @@ export const WorkspaceError: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.docketTabs": JSON.stringify({ "docket:web-app": ["workspace:design-system"] }),
-      "docket.active": JSON.stringify({ "docket:web-app": "workspace:design-system" }),
+      "docket.openTabs": JSON.stringify(["docket:web-app", "workspace:web-app:design-system"]),
+      "docket.activeTab": "workspace:web-app:design-system",
     },
   }),
 };

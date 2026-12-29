@@ -1,10 +1,11 @@
-//! An item's work with its Claude session: the comment threads on the item doc, what you've seen
-//! of it, and getting comments and the opening prompt to the session.
+//! An item's work with its Claude session: the comment threads on the item doc and the plan, what
+//! you've seen of each, and getting comments and the opening prompt to the session.
 //!
-//! The item doc itself (`doc.md`, and its history) is `itemdoc.rs`. Docket's own state lives in
+//! The docs themselves (`doc.md`, `plan.md`, and their history) are `itemdoc.rs`. Docket's own state lives in
 //! `items/<slug>/`, which the item's session can't edit:
-//! - `flow.json`: whether the session was started, what of the doc you last saw, and the brief as
-//!   you last submitted it.
+//! - `flow.json`: whether the session was started, what of each doc you last saw, the brief as
+//!   you last submitted it, the permission mode you approved the plan with, and for the review,
+//!   the item doc as you accepted it and as it was when you last chose "No, keep building".
 //! - `comments.json`: the threads. Only Docket writes it.
 //! - `outbox/*.json`: submitted comments (and the opening prompt) waiting for the session.
 //!   Whoever delivers a batch first claims it by renaming it into `delivered/`, so each is
@@ -12,23 +13,43 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, its worker (see `worker.rs`): it plans the item's work, runs
-//! agents to do it, and keeps the item doc with the user. There are no stages and nothing locks:
-//! the work goes back and forth as it needs to, and the doc's history covers that. Submitting the
+//! Each item has one Claude session, running the docket's `build` agent. It starts in Claude's plan
+//! mode: it researches and writes the plan, and presents it with `ExitPlanMode`, which Docket's hook
+//! turns into the item's Plan doc (`plan.md`, see `hooks.rs`) instead of Claude's dialog. You comment
+//! on it, and approve it with one of Claude's own choices ([`Approval`]): the session then runs in
+//! that permission mode ([`approve`], `app::submit_plan`) and builds the plan, keeping the item doc.
+//! Until then [`Flow::mode`] is `None` and the session plans. Submitting the
 //! brief (`brief.md`, see `itemdoc.rs`) starts the work ([`submit_brief`]): it opens the session
-//! and queues the whole brief as its opening prompt; the worker's instructions are its system
-//! prompt. Submitting again sends a running worker only what changed since the last submit, as a
-//! diff. Opening a worker that has gone (Open session, or attaching) sends no opening prompt: it
-//! picks up from the doc and its tasks. Ending the session ([`end`]) is the way back to the
-//! start: the next submit sends a new worker the whole brief. Start over
-//! (`session::start_over`) also forgets the threads, the outbox and what you submitted
-//! ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
+//! and queues the whole brief as its opening prompt. Submitting again sends a running session only
+//! what changed since the last submit, as a diff. Opening a session that has gone (Open session, or
+//! attaching) sends no opening prompt: it picks up from the docs, and gets whatever is still
+//! waiting in the outbox. Ending the session keeps the item where it is (brief, plan, approval,
+//! review). Start over (`session::start_over`) is the way back to the start: it forgets the
+//! threads, the outbox and what you submitted ([`reset`]). [`start`] with its short [`OPENING`] is the same start without a brief.
+//!
+//! # Review
+//!
+//! Once Claude stops building, you review the item doc: [`accept`] accepts the work as the doc says
+//! it is (it stays accepted while the doc stays that text), and [`keep_building`] sends your
+//! comments and your edits to the doc (since Claude last wrote it, `itemdoc::your_edits`): the doc
+//! is the state you want, so the session changes the code to match. Accept also tells the session,
+//! which by default publishes the work (opens or updates its pull request).
+//!
+//! # Buttons send events
+//!
+//! What each button tells the session (Submit brief, approving the plan, "No, keep planning",
+//! Accept, "No, keep building") is an event rendered from the docket's skill for it, so a docket
+//! can change what happens; see `events.rs`. Docket's own state changes (the mode, what you
+//! accepted) happen here, in code, whatever the skill says.
 //!
 //! # Comments
 //!
-//! You comment on passages of the item doc. Comments queue until Submit, which writes one batch
+//! You comment on passages of the item doc or the plan (`plan.md`); each thread names its doc.
+//! Comments queue until Submit, which writes one batch
 //! to `outbox/`; see `delivery.rs` for how batches reach the session. Claude replies with
-//! `reply_comment` and asks with `add_comment`; only you resolve a thread.
+//! `reply_comment` and asks with `add_comment`; only you resolve a thread. Resolving a thread whose
+//! last word is Claude's (Accept, or Accept pick on a question) is your answer, so it queues a prompt
+//! telling the session; resolving after your own message tells it nothing.
 //!
 //! # Older layouts
 //!
@@ -37,7 +58,7 @@
 //! which points their threads at it and moves batches left in `outbox/plan` and `outbox/build` into
 //! `outbox/`. Threads made read-only when a plan locked stay read-only. An item that had a stage
 //! past reading counts as started.
-use crate::itemdoc::{BRIEF, DOC};
+use crate::itemdoc::{BRIEF, DOC, PLAN};
 use crate::store::{write_atomic, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -83,17 +104,30 @@ pub struct Flow {
     pub started: bool,
     #[serde(default)]
     pub docs: BTreeMap<String, DocState>,
-    /// The brief as you last submitted it; what changed since goes to the worker at the next submit.
+    /// The brief as you last submitted it; what changed since goes to the session at the next submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The Claude permission mode you approved the plan with (`acceptEdits` or `default`); `None`
+    /// while the session plans (Claude's `plan` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The item doc as you accepted it: the work is accepted while the doc stays this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<String>,
+    /// The item doc as it was when you last chose "No, keep building": your edits up to it were sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_sent: Option<String>,
     /// The stage items had before (`read`, `plan` or `build`); read once, never written.
     #[serde(default, skip_serializing)]
     stage: Option<String>,
 }
 
 impl Flow {
+    /// Whether the work has begun. Ending the session doesn't undo that; Start over does. A brief
+    /// you submitted or a plan you approved counts too, for items whose session was ended back when
+    /// ending it went back to the start.
     fn started(&self) -> bool {
-        self.started || self.stage.as_deref().is_some_and(|s| s != "read")
+        self.started || self.brief.is_some() || self.mode.is_some() || self.stage.as_deref().is_some_and(|s| s != "read")
     }
 }
 
@@ -135,7 +169,8 @@ fn doc_name() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
-    /// Always the item doc (older threads named the plan or the Artifact; see [`migrate`]).
+    /// The item doc or the plan (`plan.md`). Threads of older items that named the plan or the
+    /// Artifact were moved to the item doc by [`migrate`], before today's plan existed.
     #[serde(default = "doc_name")]
     pub doc: String,
     /// The text it's attached to, and the heading above it.
@@ -210,16 +245,94 @@ pub struct FlowView {
     /// The brief's text, and the text you last submitted.
     pub brief: Option<String>,
     pub brief_submitted: Option<String>,
-    /// The worker plan and tasks (`tasks.rs`), and the docket's agents with their start policy.
-    pub tasks: crate::tasks::Tasks,
-    pub agents: Vec<AgentStart>,
+    /// The plan's text (`plan.md`), what of it you last saw, and who wrote each line.
+    pub plan: Option<String>,
+    pub plan_seen: Option<String>,
+    pub plan_authors: Vec<Author>,
+    /// The permission mode you approved the plan with; `None` while the session plans.
+    pub mode: Option<String>,
+    /// You accepted the work as the item doc is now.
+    pub accepted: bool,
+    /// You edited the item doc since Claude last wrote it, and haven't sent those edits.
+    pub doc_edited: bool,
 }
 
-/// One of the docket's agents, and whether the worker may start it (`worker.md`).
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentStart {
-    pub name: String,
-    pub start: crate::worker::Start,
+/// How you approve the plan: Claude's own choices when a plan is ready, in its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Approval {
+    /// "Yes, auto-accept edits": `acceptEdits`, keeping the session's context.
+    AcceptEdits,
+    /// "Yes, manually approve edits": `default`, keeping the context.
+    ManualEdits,
+    /// "Yes, clear context and auto-accept edits": `acceptEdits` in a new session that starts
+    /// from the plan.
+    ClearAcceptEdits,
+}
+
+impl Approval {
+    /// The permission mode the session runs in after this approval.
+    pub fn mode(self) -> &'static str {
+        match self {
+            Approval::AcceptEdits | Approval::ClearAcceptEdits => "acceptEdits",
+            Approval::ManualEdits => "default",
+        }
+    }
+    /// Whether the same session builds it (or a new one, from the plan alone).
+    pub fn keeps_context(self) -> bool {
+        self != Approval::ClearAcceptEdits
+    }
+}
+
+/// Once you approve the plan, it and its threads are read-only (`itemdoc::check_writable`).
+fn check_plan_open(store: &Store, slug: &str, doc: &str) -> Result<(), String> {
+    if doc == PLAN && read(store, slug).mode.is_some() {
+        return Err("you approved the plan, so it's read-only now: comment on the item doc on Review instead".into());
+    }
+    Ok(())
+}
+
+/// You approved the plan: the session runs in `a`'s mode from now on. Approving is once: the plan is
+/// read-only after it, and only Start over goes back.
+pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
+    let _g = lock();
+    let mut f = read(store, slug);
+    if f.mode.is_some() {
+        return Err("you already approved the plan".into());
+    }
+    f.mode = Some(a.mode().to_string());
+    write_flow(store, slug, &f)
+}
+
+/// What the session is told after your approval: the `plan.approved` event (see `events.rs`).
+/// Keeping context, it's the same session, still in plan mode: calling ExitPlanMode again goes
+/// through (`plan_hook.py` answers Claude's approval with your mode). Clearing context, it's a new
+/// session already in your mode.
+pub fn approved_prompt(store: &Store, slug: &str, a: Approval) -> Result<String, String> {
+    let dir = doc_dir(store, slug);
+    let edits = if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" };
+    let data = serde_json::json!({
+        "plan": dir.join(PLAN), "doc": dir.join(DOC), "mode": a.mode(), "edits": edits, "sameSession": a.keeps_context(),
+    });
+    crate::events::prompt(store, slug, crate::events::PLAN_APPROVED, data)
+}
+
+/// "No, keep planning": send your queued comments, which say what to change, with the
+/// `plan.changes_requested` event. Returns how many went; refuses when none is queued.
+pub fn keep_planning(store: &Store, slug: &str) -> Result<usize, String> {
+    check_plan_open(store, slug, PLAN)?;
+    if !has_queued(store, slug) {
+        return Err("comment on the plan first, to say what to change".into());
+    }
+    let data = serde_json::json!({ "plan": doc_dir(store, slug).join(PLAN) });
+    let prompt = crate::events::prompt(store, slug, crate::events::PLAN_CHANGES_REQUESTED, data)?;
+    submit_with(store, slug, Some(&prompt))
+}
+
+/// Whether you have comments or replies waiting for Submit.
+fn has_queued(store: &Store, slug: &str) -> bool {
+    let _g = lock();
+    read_comments(store, slug).threads.iter().any(|t| t.messages.iter().any(|m| m.state == MsgState::Queued))
 }
 
 /// A new thread's first message.
@@ -289,29 +402,106 @@ fn write_comments(store: &Store, slug: &str, c: &Comments) -> Result<(), String>
 }
 
 fn check_doc(doc: &str) -> Result<(), String> {
-    if doc == DOC {
+    if doc == DOC || doc == PLAN {
         Ok(())
     } else {
-        Err(format!("no doc `{doc}`: threads are on {DOC}"))
+        Err(format!("no doc `{doc}`: threads are on {DOC} or {PLAN}"))
+    }
+}
+
+/// What to call one of the docs threads are on, to the user and to Claude.
+pub fn doc_label(doc: &str) -> &'static str {
+    if doc == PLAN {
+        "the plan"
+    } else {
+        "the item doc"
     }
 }
 
 /// The doc, what you've seen of it, who wrote each line, and the threads. `doc` and `authors`
-/// come from `itemdoc` (read them first: see [`LOCK`]).
+/// come from `itemdoc` (read them first: see [`LOCK`]); so do `plan` and `plan_authors`, which
+/// the caller fills in.
 pub fn view(store: &Store, slug: &str, doc: Option<String>, authors: Vec<crate::flow::Author>, brief: Option<String>) -> FlowView {
     let _g = lock();
     let f = read(store, slug);
+    let doc_now = doc.clone();
     FlowView {
         started: f.started(),
         seen: f.docs.get(DOC).map(|d| d.seen.clone()),
+        plan_seen: f.docs.get(PLAN).map(|d| d.seen.clone()),
+        plan: None,
+        plan_authors: vec![],
         doc,
         authors,
         threads: read_comments(store, slug).threads,
         brief,
         brief_submitted: f.brief,
-        tasks: crate::tasks::read(store, slug),
-        agents: vec![],
+        mode: f.mode,
+        accepted: f.accepted.is_some() && f.accepted == doc_now,
+        doc_edited: false,
     }
+}
+
+/// Whether your edits to the item doc (`now`) were already sent with "No, keep building".
+pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
+    let _g = lock();
+    read(store, slug).review_sent.as_deref() == Some(now)
+}
+
+/// "Accept": you accept the work as the item doc (`text`) says it is now, and the session gets the
+/// `work.accepted` event, whose default skill publishes it: pushes, and opens the pull request or
+/// updates the one already open, with the line that files it under the item (`Closes
+/// <repo>#<issue>` for a GitHub issue).
+pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let tags = item.effective_tags();
+    let closes = match (tags.get("repo"), tags.get("issue")) {
+        (Some(repo), Some(n)) => format!("Closes {repo}#{n}"),
+        _ => String::new(),
+    };
+    let dir = doc_dir(store, slug);
+    let data = serde_json::json!({
+        "doc": dir.join(DOC),
+        "plan": dir.join(PLAN),
+        "closes": closes,
+        "prs": item.payload.get("prs").cloned().unwrap_or(serde_json::json!([])),
+    });
+    let prompt = crate::events::prompt(store, slug, crate::events::WORK_ACCEPTED, data)?;
+    let _g = lock();
+    let mut f = read(store, slug);
+    f.accepted = Some(text.to_string());
+    write_flow(store, slug, &f)?;
+    enqueue_prompt(store, slug, prompt)
+}
+
+/// "No, keep building": send your queued comments, and your edits to the item doc (`edits`: the doc
+/// as Claude last wrote it, and now), in one batch led by the `work.changes_requested` event: the
+/// doc is the state you want, so the session changes the code to match. Returns how many comments
+/// went; refuses when there's neither a comment nor an edit to send.
+pub fn keep_building(store: &Store, slug: &str, edits: Option<(String, String)>) -> Result<usize, String> {
+    if edits.is_none() && !has_queued(store, slug) {
+        return Err("comment on the doc or edit it first, to say what to change".into());
+    }
+    let diff = edits.as_ref().map(|(before, now)| {
+        similar::TextDiff::from_lines(before.as_str(), now.as_str())
+            .unified_diff()
+            .context_radius(2)
+            .header("item doc (as you wrote it)", "item doc (as the user wants it)")
+            .to_string()
+    });
+    let data = serde_json::json!({ "doc": doc_dir(store, slug).join(DOC), "diff": diff });
+    let prompt = crate::events::prompt(store, slug, crate::events::WORK_CHANGES_REQUESTED, data)?;
+    let n = submit_with(store, slug, Some(&prompt))?;
+    if n == 0 {
+        enqueue_prompt(store, slug, prompt)?;
+    }
+    if let Some((_, now)) = edits {
+        let _g = lock();
+        let mut f = read(store, slug);
+        f.review_sent = Some(now);
+        write_flow(store, slug, &f)?;
+    }
+    Ok(n)
 }
 
 /// Start: queue the session's opening prompt, the first time only. Returns whether it queued it.
@@ -327,7 +517,7 @@ pub fn start(store: &Store, slug: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// What Start sends the worker. What to do is in its instructions and session context; this only
+/// What Start sends the session. What to do is in its instructions and session context; this only
 /// starts it.
 pub const OPENING: &str = "The user started work on this item. Read the item and the item doc, and plan the work.";
 
@@ -335,62 +525,27 @@ pub fn opening_prompt(_store: &Store, _slug: &str) -> String {
     OPENING.to_string()
 }
 
-/// Submit the brief (`text`, as saved in `brief.md`) to the item's worker. A worker that hasn't
+/// Submit the brief (`text`, as saved in `brief.md`) to the item's session. A session that hasn't
 /// started, or never had a brief, gets the whole brief as its opening prompt and starts work; a
 /// running one gets what changed since the last submit. Returns whether anything was queued: a
-/// running worker that already has this text gets nothing.
+/// running session that already has this text gets nothing.
 pub fn submit_brief(store: &Store, slug: &str, text: &str) -> Result<bool, String> {
     let _g = lock();
     let mut f = read(store, slug);
-    let prompt = match (&f.brief, f.started()) {
+    let diff = match (&f.brief, f.started()) {
         (Some(old), true) if old == text => return Ok(false),
-        (Some(old), true) => brief_changed_prompt(old, text),
-        _ => brief_prompt(text),
+        (Some(old), true) => {
+            Some(similar::TextDiff::from_lines(old.as_str(), text).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string())
+        }
+        _ => None,
     };
+    let data = serde_json::json!({ "brief": doc_dir(store, slug).join(BRIEF), "diff": diff });
+    let prompt = crate::events::prompt(store, slug, crate::events::BRIEF_SUBMITTED, data)?;
     f.started = true;
     f.brief = Some(text.to_string());
     write_flow(store, slug, &f)?;
     enqueue_prompt(store, slug, prompt)?;
     Ok(true)
-}
-
-/// What a worker gets when the brief starts its work.
-pub fn brief_prompt(text: &str) -> String {
-    format!(
-        "The user submitted the brief for this item ({BRIEF}): their intent and context. Read the item and the item doc, \
-         research what you need with agents that change nothing, and propose the worker plan with propose_plan.\n\n<brief>\n{}\n</brief>",
-        text.trim_end()
-    )
-}
-
-/// What a running worker gets when the brief changes: the change as a unified diff.
-pub fn brief_changed_prompt(old: &str, new: &str) -> String {
-    let diff = similar::TextDiff::from_lines(old, new).unified_diff().context_radius(2).header("brief (before)", "brief (now)").to_string();
-    format!(
-        "The user changed the brief ({BRIEF}) and submitted it again. Take the change into the plan and the work, \
-         and say in this chat what it changes.\n\n```diff\n{}```",
-        diff
-    )
-}
-
-/// The user ended the item's worker: Start shows again, and starting sends a new worker the opening
-/// prompt. An opening prompt it never took is dropped, so the next worker gets one, not two;
-/// comments waiting in the outbox stay for the next worker. The doc, threads and tasks stay too.
-pub fn end(store: &Store, slug: &str) -> Result<(), String> {
-    let _g = lock();
-    let mut f = read(store, slug);
-    if f.started() {
-        f.started = false;
-        f.stage = None;
-        write_flow(store, slug, &f)?;
-    }
-    for p in std::fs::read_dir(outbox_dir(store, slug)).into_iter().flatten().flatten().map(|e| e.path()) {
-        let b: Batch = read_json(&p);
-        if b.prompt.is_some() && b.message_ids.is_empty() {
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-    Ok(())
 }
 
 /// The item starts over (`session::start_over`): its threads, what you saw of the doc, and every
@@ -415,9 +570,15 @@ pub fn reset(store: &Store, slug: &str) -> Result<(), String> {
 
 /// You looked at the doc: nothing in it is new any more. `text` is what you saw.
 pub fn mark_seen(store: &Store, slug: &str, text: &str) -> Result<(), String> {
+    mark_seen_doc(store, slug, DOC, text)
+}
+
+/// [`mark_seen`] for the item doc or the plan.
+pub fn mark_seen_doc(store: &Store, slug: &str, doc: &str, text: &str) -> Result<(), String> {
+    check_doc(doc)?;
     let _g = lock();
     let mut f = read(store, slug);
-    let d = f.docs.entry(DOC.into()).or_default();
+    let d = f.docs.entry(doc.into()).or_default();
     if d.seen == text {
         return Ok(());
     }
@@ -465,9 +626,10 @@ pub fn add_comment(store: &Store, slug: &str, c: NewComment, author: Author) -> 
             return Err("a question needs `pick`: what you would choose, and why".into());
         }
     }
-    if !doc_dir(store, slug).join(DOC).exists() {
-        return Err("there's no item doc yet".into());
+    if !doc_dir(store, slug).join(&c.doc).exists() {
+        return Err(format!("there's no {} yet", doc_label(&c.doc).trim_start_matches("the ")));
     }
+    check_plan_open(store, slug, &c.doc)?;
     let _g = lock();
     let mut all = read_comments(store, slug);
     let thread = Thread {
@@ -505,6 +667,9 @@ pub fn reply(store: &Store, slug: &str, thread: &str, body: &str, author: Author
     if t.readonly {
         return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
+    if t.doc == PLAN && read(store, slug).mode.is_some() {
+        return Err(format!("thread `{thread}` is read-only: it's on the plan, which you approved"));
+    }
     if t.resolved {
         if author == Author::Claude {
             return Err(format!("thread `{thread}` is resolved"));
@@ -531,10 +696,29 @@ pub fn resolve(store: &Store, slug: &str, thread: &str) -> Result<Thread, String
     if t.readonly {
         return Err(format!("thread `{thread}` is read-only: it was on the plan when it locked"));
     }
+    if t.doc == PLAN && read(store, slug).mode.is_some() {
+        return Err(format!("thread `{thread}` is read-only: it's on the plan, which you approved"));
+    }
+    let accepted = !t.resolved && t.messages.last().is_some_and(|m| m.author == Author::Claude);
     t.resolved = true;
     let t = t.clone();
     write_comments(store, slug, &all)?;
+    if accepted {
+        enqueue_prompt(store, slug, accepted_prompt(&t))?;
+    }
     Ok(t)
+}
+
+/// What the session is told when you accept its pick or its answer on a thread.
+fn accepted_prompt(t: &Thread) -> String {
+    let what = match (&t.kind, &t.pick) {
+        (Kind::Question, Some(p)) => format!("accepted your pick on your question (thread {}) on {}: {p}", t.id, doc_label(&t.doc)),
+        _ => format!("accepted your answer on thread {} on {} and resolved it", t.id, doc_label(&t.doc)),
+    };
+    format!(
+        "The user {what}\nGo with it: make the change in the doc it's on if you haven't yet, tell any agent whose work it \
+         affects, and carry on with the work that waited on it."
+    )
 }
 
 /// Delete one of your messages that hasn't been submitted; a thread left empty goes too.
@@ -553,6 +737,12 @@ pub fn discard(store: &Store, slug: &str, message: &str) -> Result<(), String> {
 
 /// Submit every queued message as one batch for the session. Returns how many went out.
 pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
+    submit_with(store, slug, None)
+}
+
+/// Submit every queued comment and reply in one batch that leads with `prompt`. Sends nothing, and
+/// returns 0, when nothing is queued.
+pub fn submit_with(store: &Store, slug: &str, prompt: Option<&str>) -> Result<usize, String> {
     let _g = lock();
     let mut all = read_comments(store, slug);
     let mut b = Batch::default();
@@ -572,6 +762,7 @@ pub fn submit(store: &Store, slug: &str) -> Result<usize, String> {
         return Ok(0);
     }
     b.id = format!("{}-{}", now(), all.id("b"));
+    b.prompt = prompt.map(str::to_string);
     enqueue(store, slug, &b)?;
     write_comments(store, slug, &all)?;
     Ok(n)
@@ -660,12 +851,13 @@ pub fn render_batch(b: &Batch, dir: &Path) -> String {
     }
     if !b.threads.is_empty() {
         out.push_str(
-            "The user submitted comments on the item doc. Reply to each thread with the docket `reply_comment` \
-             tool (thread id below). Change the doc (with edit_doc or write_doc) or the code only if you agree, or the user asks.\n",
+            "The user submitted comments on the item doc or the plan. Reply to each thread with the docket `reply_comment` \
+             tool (thread id below). Change the doc it's on (with edit_doc or write_doc; `doc: \"plan\"` for the plan) or the \
+             code only if you agree, or the user asks.\n",
         );
     }
     for t in &b.threads {
-        out.push_str(&format!("\nThread {} on the item doc ({})", t.id, dir.join(&t.doc).display()));
+        out.push_str(&format!("\nThread {} on {} ({})", t.id, doc_label(&t.doc), dir.join(&t.doc).display()));
         if let Some(h) = &t.heading {
             out.push_str(&format!(", under \"{h}\""));
         }
@@ -728,24 +920,16 @@ mod tests {
     }
 
     #[test]
-    fn ending_the_worker_brings_start_back() {
+    fn the_approved_plan_and_its_threads_are_read_only() {
         let (_t, store) = setup();
-        assert!(start(&store, SLUG).unwrap());
-        // Ended before the worker took its opening prompt: that prompt goes with it.
-        end(&store, SLUG).unwrap();
-        assert!(!read(&store, SLUG).started(), "Start shows again");
-        assert!(claim(&store, SLUG).is_none(), "no stale opening prompt");
-        assert!(start(&store, SLUG).unwrap(), "and starts afresh");
-        assert_eq!(claim(&store, SLUG).unwrap().prompt.as_deref(), Some(OPENING));
-        // Comments you submitted still reach the next worker.
-        claim(&store, SLUG);
-        enqueue(&store, SLUG, &Batch { id: "9-c".into(), message_ids: vec!["m1".into()], ..Default::default() }).unwrap();
-        let mut f = read(&store, SLUG);
-        f.stage = Some("build".into());
-        write_flow(&store, SLUG, &f).unwrap();
-        end(&store, SLUG).unwrap();
-        assert!(!read(&store, SLUG).started(), "an old stage doesn't count as started any more");
-        assert_eq!(claim(&store, SLUG).unwrap().message_ids, vec!["m1"]);
+        std::fs::write(doc_dir(&store, SLUG).join(PLAN), "# Plan\n\n## Approach\n\nUse middleware.\n").unwrap();
+        let t = add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("why?") }, Author::You).unwrap();
+        approve(&store, SLUG, Approval::AcceptEdits).unwrap();
+        assert!(approve(&store, SLUG, Approval::ManualEdits).unwrap_err().contains("already"), "approving is once");
+        assert!(add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("x") }, Author::You).unwrap_err().contains("read-only"));
+        assert!(reply(&store, SLUG, &t.id, "more", Author::You).unwrap_err().contains("read-only"));
+        assert!(keep_planning(&store, SLUG).unwrap_err().contains("read-only"));
+        add_comment(&store, SLUG, comment("the item doc is open"), Author::You).unwrap();
     }
 
     #[test]
@@ -760,36 +944,31 @@ mod tests {
     }
 
     #[test]
-    fn submitting_the_brief_starts_the_worker_then_sends_what_changed() {
+    fn submitting_the_brief_starts_the_session_then_sends_what_changed() {
         let (_t, store) = setup();
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap());
-        assert!(read(&store, SLUG).started(), "the worker starts");
+        assert!(read(&store, SLUG).started(), "the session starts");
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
-        assert!(p.contains("submitted the brief") && p.contains("<brief>\n# Login\n\nKeep sessions.\n</brief>"), "{p}");
+        assert!(p.starts_with("Docket event `brief.submitted`") && p.contains("submitted the brief"), "{p}");
+        assert!(p.contains("\"diff\": null") && p.contains(BRIEF), "the whole brief, by its file: {p}");
         assert!(!submit_brief(&store, SLUG, "# Login\n\nKeep sessions.\n").unwrap(), "no change, nothing sent");
         assert!(claim(&store, SLUG).is_none());
 
         assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();
         assert!(p.contains("changed the brief"), "{p}");
-        assert!(p.contains("-Keep sessions.\n+Keep sessions for a week.\n"), "{p}");
-        assert!(!p.contains("<brief>"), "only the change");
+        assert!(p.contains("-Keep sessions.\\n+Keep sessions for a week.\\n"), "{p}");
         let v = view(&store, SLUG, None, vec![], Some("x".into()));
         assert_eq!((v.brief.as_deref(), v.brief_submitted.as_deref()), (Some("x"), Some("# Login\n\nKeep sessions for a week.\n")));
-
-        // A new worker after End session gets the whole brief again, changed or not.
-        end(&store, SLUG).unwrap();
-        assert!(submit_brief(&store, SLUG, "# Login\n\nKeep sessions for a week.\n").unwrap());
-        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>"));
     }
 
     #[test]
-    fn a_worker_started_before_briefs_gets_the_whole_brief() {
+    fn a_session_started_before_briefs_gets_the_whole_brief() {
         let (_t, store) = setup();
         start(&store, SLUG).unwrap();
         claim(&store, SLUG);
         assert!(submit_brief(&store, SLUG, "# Login\n").unwrap());
-        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("<brief>\n# Login\n</brief>"));
+        assert!(claim(&store, SLUG).unwrap().prompt.unwrap().contains("\"diff\": null"));
     }
 
     #[test]
@@ -803,7 +982,8 @@ mod tests {
     #[test]
     fn threads_queue_until_submit_and_go_to_the_session() {
         let (_t, store) = setup();
-        assert!(add_comment(&store, SLUG, NewComment { doc: "plan.md".into(), ..comment("x") }, Author::You).unwrap_err().contains("no doc"));
+        assert!(add_comment(&store, SLUG, NewComment { doc: "artifact.md".into(), ..comment("x") }, Author::You).unwrap_err().contains("no doc"));
+        assert!(add_comment(&store, SLUG, NewComment { doc: PLAN.into(), ..comment("x") }, Author::You).unwrap_err().contains("no plan yet"));
         let t = add_comment(&store, SLUG, comment("use middleware instead"), Author::You).unwrap();
         assert_eq!((t.doc.as_str(), t.messages[0].state), (DOC, MsgState::Queued));
         reply(&store, SLUG, &t.id, "and log it", Author::You).unwrap();
@@ -829,6 +1009,54 @@ mod tests {
     }
 
     #[test]
+    fn keep_planning_sends_your_queued_comments_with_word_to_revise_the_plan() {
+        let (_t, store) = setup();
+        assert!(keep_planning(&store, SLUG).unwrap_err().contains("comment on the plan"));
+        assert!(!has_outbox(&store, SLUG), "no comments, nothing sent");
+        let t = add_comment(&store, SLUG, comment("split it in two"), Author::You).unwrap();
+        assert_eq!(keep_planning(&store, SLUG).unwrap(), 1);
+        let b = claim(&store, SLUG).unwrap();
+        let text = render_batch(&b, &doc_dir(&store, SLUG));
+        assert!(text.starts_with("Docket event `plan.changes_requested`") && text.contains("ExitPlanMode"), "{text}");
+        assert!(text.contains(&format!("Thread {}", t.id)) && text.contains("User [new]: split it in two"), "{text}");
+    }
+
+    #[test]
+    fn keep_building_sends_your_comments_and_edits_with_word_to_match_the_doc() {
+        let (_t, store) = setup();
+        assert!(keep_building(&store, SLUG, None).unwrap_err().contains("comment on the doc or edit it"));
+        assert!(!has_outbox(&store, SLUG));
+        // Edits alone go as a prompt with their diff, once.
+        let edits = ("A queue.\n".to_string(), "A queue, with retries.\n".to_string());
+        assert_eq!(keep_building(&store, SLUG, Some(edits)).unwrap(), 0);
+        let b = claim(&store, SLUG).unwrap();
+        let text = render_batch(&b, &doc_dir(&store, SLUG));
+        assert!(text.starts_with("Docket event `work.changes_requested`") && text.contains("+A queue, with retries."), "{text}");
+        assert!(review_sent(&store, SLUG, "A queue, with retries.\n"));
+        // Comments go in the same batch as the prompt.
+        let t = add_comment(&store, SLUG, comment("retry three times"), Author::You).unwrap();
+        assert_eq!(keep_building(&store, SLUG, None).unwrap(), 1);
+        let text = render_batch(&claim(&store, SLUG).unwrap(), &doc_dir(&store, SLUG));
+        assert!(text.starts_with("Docket event `work.changes_requested`") && text.contains(&format!("Thread {}", t.id)), "{text}");
+    }
+
+    #[test]
+    fn the_work_is_accepted_while_the_doc_stays_as_you_accepted_it() {
+        let (_t, store) = setup();
+        let mut i = store.read_item(SLUG).unwrap().unwrap();
+        i.tags.insert("repo".into(), "acme/api".into());
+        i.tags.insert("issue".into(), "12".into());
+        store.write_item(&i).unwrap();
+        accept(&store, SLUG, "# Built\n").unwrap();
+        // The session is told, to publish it with the line that files the PR under the issue.
+        let p = claim(&store, SLUG).unwrap().prompt.unwrap();
+        assert!(p.starts_with("Docket event `work.accepted`") && p.contains("gh pr create"), "{p}");
+        assert!(p.contains("\"closes\": \"Closes acme/api#12\""), "{p}");
+        assert!(view(&store, SLUG, Some("# Built\n".into()), vec![], None).accepted);
+        assert!(!view(&store, SLUG, Some("# Built\n\nMore.\n".into()), vec![], None).accepted, "it changed since");
+    }
+
+    #[test]
     fn there_is_nothing_to_comment_on_without_a_doc() {
         let (_t, store) = setup();
         std::fs::remove_file(doc_dir(&store, SLUG).join(DOC)).unwrap();
@@ -847,8 +1075,24 @@ mod tests {
         reply(&store, SLUG, &q.id, "ok, 301", Author::Claude).unwrap();
         let t = resolve(&store, SLUG, &q.id).unwrap();
         assert!(t.resolved);
+        let told = render_batch(&claim(&store, SLUG).unwrap(), Path::new("/d"));
+        assert!(told.contains("accepted your pick") && told.contains("302, it's temporary") && told.contains("Go with it"), "{told}");
+        resolve(&store, SLUG, &q.id).unwrap();
+        assert!(!has_outbox(&store, SLUG), "resolving again says nothing new");
         assert!(reply(&store, SLUG, &q.id, "more", Author::Claude).unwrap_err().contains("resolved"));
         assert!(!reply(&store, SLUG, &q.id, "reopen", Author::You).unwrap().resolved);
+    }
+
+    #[test]
+    fn resolving_after_your_own_word_tells_the_session_nothing() {
+        let (_t, store) = setup();
+        let t = add_comment(&store, SLUG, comment("Typo here"), Author::You).unwrap();
+        resolve(&store, SLUG, &t.id).unwrap();
+        assert!(!has_outbox(&store, SLUG));
+        let t = add_comment(&store, SLUG, comment("Why 3?"), Author::You).unwrap();
+        reply(&store, SLUG, &t.id, "It's the retry limit; I'll note that.", Author::Claude).unwrap();
+        resolve(&store, SLUG, &t.id).unwrap();
+        assert!(render_batch(&claim(&store, SLUG).unwrap(), Path::new("/d")).contains("accepted your answer"));
     }
 
     #[test]

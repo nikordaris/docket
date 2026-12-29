@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type AgentState, type DocTab, type Docket, type Flow, type Item, type Page } from "./lib/api";
-import { sourceKind, type View } from "./lib/flow";
-import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
+import { api, isActive, type AgentState, type Docket, type Flow, type Item, type Page } from "./lib/api";
+import { type View } from "./lib/flow";
+import { crumbs, ORCHESTRATOR, SETTINGS_SESSION, shownTarget, type PanelTarget } from "./lib/panel";
+import { closeTab as closeTabIn, docketTab, itemTab, pageTab, SETTINGS, tabLabel, tabPage, withTab } from "./lib/tabs";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
-import { DocView, Viewer, type FixedTab } from "./Viewer";
+import { Viewer, type ContentTab, type FileContext } from "./Viewer";
 import { ItemTab } from "./ItemTab";
 import { SessionsMenu } from "./SessionTree";
 import { Term } from "./Term";
@@ -24,7 +25,7 @@ import { back as histBack, canBack, canForward, current as currentNav, forward a
 import "./App.css";
 
 /** The orchestrator, the app-wide Claude chat, in the Claude panel. It stays mounted (hidden while the
- * panel shows an item's worker or one of its agents), so moving between dockets, items and Settings never restarts it;
+ * panel shows an item's session), so moving between dockets, items and Settings never restarts it;
  * the app tells it what's shown with `setFocus`. */
 function OrchestratorChat() {
   const s = useAgentSession(true, api.openOrchestrator);
@@ -79,35 +80,6 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-/** A docket context's key: `docket:<name>`, or `docket:` for every docket (`ALL_DOCKETS`). */
-const docketCtxKey = (d: string) => `docket:${d}`;
-
-/** What a docket context's tab shows, as a page: `overview` (and the docket's files) is its page. */
-function tabPage(tab: string, docket: string | null): Page {
-  if (tab === "settings") return { kind: "settings" };
-  if (tab === "new-docket") return { kind: "new-docket" };
-  if (tab.startsWith("source:") && docket) return { kind: "source", docket, name: tab.slice(7) || null };
-  if (tab.startsWith("workspace:") && docket) return { kind: "workspace", docket, name: tab.slice(10) };
-  return { kind: "home" };
-}
-
-/** The tab for a page in a docket context. */
-function pageTab(p: Page): string {
-  if (p.kind === "settings") return "settings";
-  if (p.kind === "new-docket") return "new-docket";
-  if (p.kind === "source") return `source:${p.name ?? ""}`;
-  if (p.kind === "workspace") return `workspace:${p.name}`;
-  return "overview";
-}
-
-function docketTabLabel(id: string): string {
-  if (id === "settings") return "Settings";
-  if (id === "new-docket") return "New docket";
-  if (id.startsWith("source:")) return id.length > 7 ? `Source · ${id.slice(7)}` : "New source";
-  if (id.startsWith("workspace:")) return `Workspace · ${id.slice(10)}`;
-  return id;
-}
-
 /** Panel sizes in px; the middle column takes what's left. */
 type Sizes = { queue: number; files: number; chat: number; shell: number };
 const DEFAULT_SIZES: Sizes = { queue: 300, files: 240, chat: 520, shell: 220 };
@@ -121,8 +93,6 @@ function loadSizes(): Sizes {
 
 export default function App() {
   const [items, setItems] = useState<Item[]>([]);
-  const [slug, setSlug] = useState<string | null>(null);
-  const [tabs, setTabs] = useState<DocTab[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The open item's doc and its threads. */
   const [flow, setFlow] = useState<Flow | null>(null);
@@ -130,11 +100,11 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
-  /** The item's worker, which the Claude panel shows while the item is selected. */
+  /** The item's session, which the Claude panel shows while the item is selected. */
   const [chat, setChat] = useState<Chat>({ state: "none" });
   /** What the Claude panel shows (see `lib/panel.ts`). */
   const [panel, setPanel] = useState<PanelTarget>(ORCHESTRATOR);
-  /** A session under the worker shown read-only (Watch, the default) instead of typed into. */
+  /** A legacy agent session under it, shown read-only (Watch, the default) instead of typed into. */
   const [watching, setWatching] = useState(true);
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
@@ -161,29 +131,32 @@ export default function App() {
           : dockets.some((d) => d.name === docketPick)
             ? docketPick
             : firstDocket;
-  const docketName = docket === ALL_DOCKETS || docket === NO_DOCKET ? null : docket;
 
-  /** Open tabs per docket context besides Overview: `source:<name>` (`source:` is a new one),
-   * `workspace:<name>`, `settings`, `new-docket`. File tabs are the Viewer's. */
-  const [docketTabs, setDocketTabs] = useState<Record<string, string[]>>(() => loadJson("docket.docketTabs", {}));
-  /** The last tab shown in each context, `docket:<name>` or `item:<slug>`. */
-  const [activeBy, setActiveBy] = useState<Record<string, string>>(() => loadJson("docket.active", {}));
-  /** Where you've been, across contexts and tabs; where you are is its current entry. */
-  const [hist, setHist] = useState<History>(() => {
-    const ctx = docketCtxKey(localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
-    return start({ ctx, tab: loadJson<Record<string, string>>("docket.active", {})[ctx] ?? "overview" });
+  /** The tabs open in the content panel (`lib/tabs.ts`) and the one shown, kept across restarts.
+   * The first time, the current docket's overview, once the dockets load. */
+  const [initial] = useState(() => {
+    const open = loadJson<string[]>("docket.openTabs", []);
+    const last = localStorage.getItem("docket.activeTab");
+    return { open, ctx: last !== null && open.includes(last) ? last : (open[0] ?? "") };
   });
-  useEffect(() => localStorage.setItem("docket.docketTabs", JSON.stringify(docketTabs)), [docketTabs]);
-  useEffect(() => localStorage.setItem("docket.active", JSON.stringify(activeBy)), [activeBy]);
-  useEffect(() => localStorage.setItem("docket.views", JSON.stringify(views)), [views]);
+  const seeded = useRef(false);
+  const [openTabs, setOpenTabs] = useState<string[]>(initial.open);
+  /** Where you've been: each entry is a context (a content tab, or "" for none) and the tab shown
+   * in it, itself or one of its files. Where you are is its current entry. */
+  const [hist, setHist] = useState<History>(() => start({ ctx: initial.ctx, tab: initial.ctx }));
   const nav = currentNav(hist);
-  const inItem = nav.ctx.startsWith("item:");
-  /** The tabs of the docket context shown, and what the main panel shows. Sources, Settings and
-   * the new-docket form are tabs in a docket context. */
-  const ctxKey = docketCtxKey(docket);
-  const openTabs = docketTabs[ctxKey] ?? [];
-  const page: Page = inItem ? { kind: "item" } : tabPage(nav.tab, docketName);
-  const settings = useSettingsSession(page.kind === "settings");
+  useEffect(() => localStorage.setItem("docket.openTabs", JSON.stringify(openTabs)), [openTabs]);
+  useEffect(() => localStorage.setItem("docket.activeTab", nav.ctx), [nav.ctx]);
+  useEffect(() => localStorage.setItem("docket.views", JSON.stringify(views)), [views]);
+  /** What the active tab shows, and the item or docket it's about. */
+  const shownTab = tabPage(nav.ctx);
+  const slug = nav.ctx ? shownTab.slug : null;
+  const inItem = slug !== null;
+  const page: Page = nav.ctx ? shownTab.page : { kind: "home" };
+  /** The docket the active tab is about (its overview, a source or workspace page), if any. */
+  const tabDocket = shownTab.docket === NO_DOCKET ? null : shownTab.docket;
+  const onSettings = nav.ctx === SETTINGS;
+  const settings = useSettingsSession(onSettings);
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
@@ -194,25 +167,20 @@ export default function App() {
   const resize = (k: keyof Sizes) => (px: number) => setSizes((s) => ({ ...s, [k]: px }));
   const saveSizes = () => setSizes((s) => (localStorage.setItem("docket.layout", JSON.stringify(s)), s));
 
-  /** Show `n`'s context and tab. */
+  /** Show `n`'s context and tab, opening the context's tab if it was closed. */
   const enter = (n: Nav) => {
-    if (n.ctx.startsWith("item:")) setSlug(n.ctx.slice(5));
-    if (n.ctx.startsWith("docket:")) {
-      pickDocket(n.ctx.slice(7));
-      if (n.tab !== "overview" && !n.tab.startsWith("/")) {
-        setDocketTabs((all) => {
-          const t = all[n.ctx] ?? [];
-          return t.includes(n.tab) ? all : { ...all, [n.ctx]: [...t, n.tab] };
-        });
-      }
-    }
-    setActiveBy((a) => (a[n.ctx] === n.tab ? a : { ...a, [n.ctx]: n.tab }));
+    if (!n.ctx) return;
+    setOpenTabs((open) => withTab(open, n.ctx));
+    const { page: p, docket: d } = tabPage(n.ctx);
+    if (n.ctx.startsWith("docket:")) pickDocket(n.ctx.slice(7));
+    else if ((p.kind === "source" || p.kind === "workspace") && d) pickDocket(d);
   };
   /** Go somewhere new (a history step), or stand in for where you are (`replace`). */
   const go = (n: Nav, replace = false) => {
     enter(n);
     setHist((h) => (replace ? histReplace(h, n) : visit(h, n)));
   };
+  const show = (id: string, replace = false) => go({ ctx: id, tab: id }, replace);
   const step = (move: (h: History) => History) => {
     const h = move(hist);
     if (h === hist) return;
@@ -221,38 +189,33 @@ export default function App() {
   };
   const goBack = () => step(histBack);
   const goForward = () => step(histForward);
-  const openItemCtx = (s: string) => go({ ctx: `item:${s}`, tab: activeBy[`item:${s}`] ?? "item" });
-  /** Make a docket current and show its context, on the tab it was last on. */
-  const openDocket = (d: string) => {
-    const ctx = docketCtxKey(d);
-    go({ ctx, tab: activeBy[ctx] ?? "overview" });
-  };
-  /** Open a page as a tab: a source or workspace in its docket's context, anything else in the current one. */
+  /** Open an item as a tab (appended), or show its tab. */
+  const openItem = (s: string) => show(itemTab(s));
+  /** Make a docket current and show its overview tab. */
+  const openDocket = (d: string) => show(docketTab(d));
+  /** Open a page as a tab. A docket's overview is the current docket's. */
   const setPage = (p: Page) => {
-    if (p.kind === "item") return slug ? openItemCtx(slug) : undefined;
-    const ctx = p.kind === "source" || p.kind === "workspace" ? docketCtxKey(p.docket) : ctxKey;
-    go({ ctx, tab: pageTab(p) });
+    if (p.kind === "item") return;
+    show(pageTab(p, docket));
   };
-  const closeDocketTab = (id: string, ctx = ctxKey) => {
-    setDocketTabs((all) => ({ ...all, [ctx]: (all[ctx] ?? []).filter((x) => x !== id) }));
-    if (!inItem && nav.ctx === ctx && nav.tab === id) go({ ctx, tab: "overview" });
+  /** Close a tab; if it was showing, show its neighbour. */
+  const closeTab = (id: string) => {
+    const { open, next } = closeTabIn(openTabs, id);
+    setOpenTabs(open);
+    if (nav.ctx === id) go({ ctx: next, tab: next });
+  };
+  /** The active file tab is gone: show its context's tab, else whatever is open. */
+  const fileGone = (ctx: string) => {
+    const to = openTabs.includes(ctx) ? ctx : (openTabs[0] ?? "");
+    go({ ctx: to, tab: to }, true);
   };
   /** From a source page: once a new one is made, its page replaces the "new" tab. */
   const openFromPage = (p: Page) => {
-    if (p.kind === "source" && p.name && nav.tab === "source:") closeDocketTab("source:", docketCtxKey(p.docket));
+    if (p.kind === "source" && p.name && nav.ctx === `source:${p.docket}:`) {
+      setOpenTabs((open) => open.filter((t) => t !== nav.ctx));
+    }
     setPage(p);
   };
-  // A docket context that resolved to another docket (none picked, or a deleted one) stands for
-  // the one shown, so its tabs and history line up. Replace only that stale entry: a click can
-  // land between this render and its effect (the dockets arriving as an item is opened), and its
-  // entry must stay.
-  useEffect(() => {
-    if (inItem || nav.ctx === ctxKey) return;
-    const n = { ctx: ctxKey, tab: activeBy[ctxKey] ?? "overview" };
-    const stale = nav.ctx;
-    enter(n);
-    setHist((h) => (currentNav(h).ctx === stale ? histReplace(h, n) : h));
-  });
   // ⌘[ and ⌘] (Ctrl on other systems) step back and forward.
   const keys = { goBack, goForward };
   const keysRef = useRef(keys);
@@ -278,15 +241,13 @@ export default function App() {
   }, []);
   const loadItem = useCallback(() => {
     if (!slug) return;
-    api.readDocs(slug).then(setTabs);
     api.readSelection(slug).then(setSelection);
     api.readFlow(slug).then(setFlow);
   }, [slug]);
 
   useEffect(loadItems, [loadItems]);
-  // The last item's docs would stand in for this one's until they load (and its tab would look gone).
+  // The last item's docs would stand in for this one's until they load.
   useEffect(() => {
-    setTabs([]);
     setFlow(null);
   }, [slug]);
   // Sessions' states: the last known now, then each change.
@@ -302,22 +263,46 @@ export default function App() {
   const loadDockets = useCallback(() => {
     api.listDockets().then(setDockets);
   }, []);
+  // Once the dockets are known: tabs of dockets that are gone close, and the first time with
+  // nothing open (or when what showed is gone), the current docket's overview opens. By updater,
+  // so an item opened while the dockets loaded stays.
+  useEffect(() => {
+    if (!docketList) return;
+    const names = new Set(docketList.map((d) => d.name));
+    const alive = (id: string) => {
+      const d = tabPage(id).docket;
+      return !d || d === NO_DOCKET || names.has(d);
+    };
+    const fallback = docketTab(docket);
+    const first = !seeded.current;
+    seeded.current = true;
+    const replaceShown = (nav.ctx && !alive(nav.ctx)) || (first && !nav.ctx);
+    setOpenTabs((open) => {
+      const keep = open.filter(alive);
+      return replaceShown || (first && !keep.length) ? withTab(keep, fallback) : keep.length === open.length ? open : keep;
+    });
+    setHist((h) => {
+      const c = currentNav(h);
+      return (c.ctx && !alive(c.ctx)) || (first && !c.ctx) ? histReplace(h, { ctx: fallback, tab: fallback }) : h;
+    });
+  }, [docketList]);
   useEffect(loadDockets, [loadDockets]);
   useEvent("dockets-changed", loadDockets);
 
   // Tell the orchestrator what's shown: on an item, its docket and the item; else the docket shown.
-  const focusDocket = inItem ? (item?.docket?.name ?? null) : docketName;
+  const focusDocket = inItem ? (item?.docket?.name ?? null) : tabDocket;
   const focusItem = inItem ? slug : null;
   useEffect(() => {
     api.setFocus(focusDocket, focusItem).catch(() => {});
   }, [focusDocket, focusItem]);
 
-  // Selecting an item shows its worker in the Claude panel; leaving it, the orchestrator.
-  const panelSlug = inItem ? slug : null;
+  // The Claude panel follows the active tab: an item's tab shows its session, Settings the
+  // Settings session, anything else the orchestrator.
+  const panelFor = inItem ? `item:${slug}` : onSettings ? "settings" : "";
   useEffect(() => {
-    setPanel(panelSlug ? { kind: "worker", slug: panelSlug } : ORCHESTRATOR);
+    setPanel(inItem && slug ? { kind: "worker", slug } : onSettings ? SETTINGS_SESSION : ORCHESTRATOR);
     setWatching(true);
-  }, [panelSlug]);
+  }, [panelFor]);
 
   // Attach to the item's session if it's running when switching items; never start one unasked.
   useEffect(() => {
@@ -355,7 +340,7 @@ export default function App() {
       (b?.dirs.length
         ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
         : "") +
-      (b ? `The item stays in docket ${b.name} with its notes. Starting a session again prepares it fresh.` : "Its notes are kept.");
+      (b ? `The item stays in docket ${b.name} with its notes, brief, plan and review. Opening a session again prepares its folders fresh.` : "Its notes, brief, plan and review are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
     try {
@@ -381,20 +366,20 @@ export default function App() {
       setChat({ state: "error", msg: String(e) });
     }
     loadItems();
-    // Ending the worker brings Start back (the flow's `started` is cleared).
+    // The item stays where it was; Open session picks it up again.
     loadItem();
   };
 
-  // End the session and forget the worker's work, so the next Start plans from the item alone.
+  // End the session and forget its work, so the next Start plans from the item alone.
   const startOver = async () => {
     if (!item) return;
     const msg =
       "Start this item over?\n\n" +
-      "This ends its worker and agents, and deletes:\n" +
-      "- the worker tasks and what each agent reported\n" +
-      "- the item doc (its History keeps every version)\n" +
+      "This ends its session, and deletes:\n" +
+      "- your approval of the plan\n" +
+      "- the plan and the item doc (their History keeps every version)\n" +
       "- the item's notes\n" +
-      "- comments and replies on the doc\n\n" +
+      "- comments and replies on the docs\n\n" +
       (item.docket?.dirs.length ? `It also deletes the item's working folders:\n${item.docket.dirs.join("\n")}\n\n` : "") +
       "The item and its source text stay. Start then plans it afresh.";
     if (!(await ask(msg, "Start over"))) return;
@@ -420,12 +405,12 @@ export default function App() {
       <Term key={`chat-${it.slug}-${c.n}`} spec={{ kind: "chat", slug: it.slug }} onExit={() => setChat({ state: "ended" })} />
     ) : (
       <div className="chat-empty">
-        {c.state === "opening" && <p>Starting the item's worker…</p>}
+        {c.state === "opening" && <p>Starting the item's session…</p>}
         {c.state === "error" && <p className="error">{c.msg}</p>}
-        {c.state === "ended" && <p>The view detached or the item's worker ended.</p>}
+        {c.state === "ended" && <p>The view detached or the item's session ended.</p>}
         {c.state === "none" && (
           <p>
-            The item's worker plans the work and runs agents to do it, and keeps the item doc. Submit the item's brief to start its work, or open it
+            The item's Claude session plans the work in plan mode, builds it once you approve, and keeps the item doc. Submit the item's brief to start its work, or open it
             here and talk to it. Docket, above, goes back to the orchestrator.
           </p>
         )}
@@ -472,7 +457,7 @@ export default function App() {
   const panelHead = (
     <div className="chat-head">
       <nav className="crumbs" aria-label="Claude sessions">
-        {crumbs(shown, panelItem).map((c, i) => (
+        {crumbs(shown, panelItem, onSettings).map((c, i) => (
           <Fragment key={i}>
             {i > 0 && <span className="crumb-sep">›</span>}
             <button className={`link crumb ${c.current ? "on" : ""}`} aria-current={c.current ? "page" : undefined} aria-label={c.aria} title={c.title} onClick={() => setPanel(c.target)}>
@@ -486,12 +471,12 @@ export default function App() {
         <>
           {item.sourceState === "closed" && <span className="badge warn">closed at source</span>}
           {(chat.state === "live" || item.session || !!item.docket?.dirs.length) && chat.state !== "opening" && (
-            <button className="end-session" onClick={endSession} title="End the item's worker and delete its working folders">
+            <button className="end-session" onClick={endSession} title="End the item's session and delete its working folders">
               End session
             </button>
           )}
           {chat.state !== "opening" && (flow?.started || flow?.doc != null || chat.state === "live" || !!item.session) && (
-            <button className="end-session" onClick={startOver} title="End the worker and forget its tasks, doc, notes and comments, to plan the item afresh">
+            <button className="end-session" onClick={startOver} title="End the session and forget its plan, doc, notes and comments, to plan the item afresh">
               Start over
             </button>
           )}
@@ -513,7 +498,7 @@ export default function App() {
     </div>
   );
 
-  /** The item's worker in the panel: a chat about the item, with the highlight that goes with your next message. */
+  /** The item's session in the panel: a chat about the item, with the highlight that goes with your next message. */
   const workerPane = item && (
     <>
       {selection && (
@@ -521,7 +506,7 @@ export default function App() {
           <span>
             Highlight
             {selection.heading ? ` · ${selection.heading}` : selection.doc.startsWith("/") ? ` · ${selection.doc.split("/").pop()}` : ""}: “{selection.text.slice(0, 80)}
-            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's worker
+            {selection.text.length > 80 ? "…" : ""}” — goes with your next message to the item's session
           </span>
           <button onClick={() => api.clearSelection(item.slug).then(() => setSelection(null))} aria-label="Clear highlight">
             ×
@@ -532,12 +517,26 @@ export default function App() {
     </>
   );
 
-  const onSettings = page.kind === "settings";
-  const onItem = inItem && !!item;
-  // The terminal follows the selection. Start (or bring forward) its shell once it's shown.
-  const current = shellFor(page, item, docketName);
+  // The terminal follows the active tab. Start (or bring forward) its shell once it's shown.
+  const current = shellFor(page, item, tabDocket);
   if (shellOpen && shells[0]?.key !== current.key) setShells(remember(shells, current));
-  const filesOn = showFiles && (onItem || !inItem);
+  /** Where the file tree and new file tabs come from: the active tab's item, or its docket's (or
+   * the Docket) folder. */
+  const fileCtx: FileContext | null = !nav.ctx
+    ? null
+    : inItem
+      ? item
+        ? { loadRoots: () => api.itemRoots(item.slug), rootsKey: `${item.slug}:${JSON.stringify(item.docket)}`, guardDataDir: true, bound: !!item.docket }
+        : null
+      : {
+          // Not before the dockets load: the remembered docket may be gone.
+          loadRoots: () => (docketList ? api.docketRoots(tabDocket).then((r) => ((docketRoot.current = r[0]?.path ?? null), r)) : Promise.resolve([])),
+          rootsKey: `${nav.ctx}:${!!docketList}`,
+          guardDataDir: false,
+          bound: true,
+          showInTree: (p) => !!docketRoot.current && docketVisible(docketRoot.current, p, tabDocket ? "docket" : "all"),
+        };
+  const filesOn = showFiles && !!fileCtx;
   // The terminal row shows on every page: the item's shell when an item is open, else a home shell.
   const shellOn = shellOpen;
   // The main panel's columns left to right, by grid area: Claude, the viewer (takes what's left),
@@ -554,53 +553,56 @@ export default function App() {
     gridTemplateAreas: shellOn ? `${row("viewer")} ${row("shell")}` : row("viewer"),
   };
   const maxSide = Math.max(240, Math.round(window.innerWidth * 0.6));
-  const title = inItem ? (item?.title ?? "") : (docketName ?? (docket === NO_DOCKET ? "No docket" : "All dockets"));
+  const title = nav.ctx ? tabLabel(nav.ctx, items, NO_DOCKET) : "Docket";
   const navProps = { canBack: canBack(hist), canForward: canForward(hist), back: goBack, forward: goForward };
-  const docketFixed: FixedTab[] = [
-    {
-      id: "overview",
-      label: docketName ? "Overview" : "All dockets",
-      render: () => (
-        <div className="page-area">
-          {docketName ? (
-            <DocketPage key={docketName} name={docketName} items={items} onOpen={setPage} onGone={() => openDocket(ALL_DOCKETS)} />
-          ) : (
-            <AllDocketsPage items={items} onDocket={openDocket} onOpen={setPage} />
-          )}
-        </div>
-      ),
-    },
-    ...openTabs.map((id) => ({
-      id,
-      label: docketTabLabel(id),
-      closable: true,
-      render: () => {
-        const p = tabPage(id, docketName);
-        return (
-          <div className="page-area">
-            {p.kind === "settings" ? (
-              <SettingsPage session={settings} />
-            ) : p.kind === "new-docket" ? (
-              <NewDocketPage
-                onCreated={async (name) => {
-                  // Load the list first: a docket not in it yet stands for the first one, which would
-                  // send you straight back.
-                  setDockets(await api.listDockets());
-                  closeDocketTab(id);
-                  openDocket(name);
-                }}
-                onCancel={() => closeDocketTab(id)}
-              />
-            ) : p.kind === "source" ? (
-              <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
-            ) : p.kind === "workspace" ? (
-              <WorkspacePage docket={p.docket} name={p.name} onDocket={openDocket} onGone={() => closeDocketTab(id)} />
-            ) : null}
-          </div>
-        );
-      },
-    })),
-  ];
+  /** What a tab shows. Only the active one renders. */
+  const renderTab = (id: string): ReactNode => {
+    const { page: p, slug: s, docket: d } = tabPage(id);
+    if (s !== null) {
+      const it = items.find((i) => i.slug === s);
+      if (!it) return <div className="placeholder">This item is no longer in the queue.</div>;
+      return (
+        <ItemTab
+          item={it}
+          flow={flow}
+          view={views[it.slug]}
+          onView={(v) => setViews((all) => ({ ...all, [it.slug]: v }))}
+          states={agentStates}
+          shown={shown}
+          onShow={showInPanel}
+          onChanged={loadItem}
+          onRestarted={() => setChat({ state: "live", n: Date.now() })}
+        />
+      );
+    }
+    const name = d === NO_DOCKET ? null : d;
+    return (
+      <div className="page-area">
+        {p.kind === "settings" ? (
+          <SettingsPage />
+        ) : p.kind === "new-docket" ? (
+          <NewDocketPage
+            onCreated={async (n) => {
+              // Load the list first, so the new docket is in it.
+              setDockets(await api.listDockets());
+              setOpenTabs((open) => open.filter((t) => t !== id));
+              openDocket(n);
+            }}
+            onCancel={() => closeTab(id)}
+          />
+        ) : p.kind === "source" ? (
+          <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeTab(id)} />
+        ) : p.kind === "workspace" ? (
+          <WorkspacePage docket={p.docket} name={p.name} onDocket={openDocket} onGone={() => closeTab(id)} />
+        ) : name ? (
+          <DocketPage key={name} name={name} items={items} onOpen={setPage} onGone={() => closeTab(id)} />
+        ) : (
+          <AllDocketsPage items={items} onDocket={openDocket} onOpen={setPage} />
+        )}
+      </div>
+    );
+  };
+  const contentTabs: ContentTab[] = openTabs.map((id) => ({ id, label: tabLabel(id, items, NO_DOCKET), render: () => renderTab(id) }));
   const triageCount = items.filter((i) => i.status === "triage").length;
   const activeCount = items.filter((i) => isActive(i.status)).length;
 
@@ -618,7 +620,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItemCtx} />
+        <Queue items={items} dockets={dockets} docket={docket} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active
@@ -635,72 +637,25 @@ export default function App() {
             {title}
           </span>
           <div className="bar-actions">
-            <button className={onSettings ? "on" : ""} onClick={() => setPage({ kind: "settings" })}>
+            <button className={onSettings ? "on" : ""} onClick={() => show(SETTINGS)}>
               ⚙ Settings
             </button>
           </div>
         </div>
-        {!onSettings && <SetupBanner onOpen={() => setPage({ kind: "settings" })} />}
+        {!onSettings && <SetupBanner onOpen={() => show(SETTINGS)} />}
         <main className="work" style={grid}>
-          {!inItem ? (
-            <Viewer
-              key={ctxKey}
-              ctx={ctxKey}
-              fixed={docketFixed}
-              defaultTab="overview"
-              active={nav.ctx === ctxKey ? nav.tab : "overview"}
-              onActivate={(id, replace) => go({ ctx: ctxKey, tab: id }, replace)}
-              onCloseFixed={(id) => closeDocketTab(id)}
-              // Not before the dockets load: the remembered docket may be gone.
-              loadRoots={() =>
-                docketList ? api.docketRoots(docketName).then((r) => ((docketRoot.current = r[0]?.path ?? null), r)) : Promise.resolve([])
-              }
-              rootsKey={`${ctxKey}:${!!docketList}`}
-              showInTree={(p) => !!docketRoot.current && docketVisible(docketRoot.current, p, docketName ? "docket" : "all")}
-              guardDataDir={false}
-              bound
-              showFiles={showFiles}
-              nav={navProps}
-              onSelect={() => {}}
-            />
-          ) : item ? (
-            <Viewer
-              key={item.slug}
-              ctx={nav.ctx}
-              fixed={[
-                {
-                  id: "item",
-                  label: "Item",
-                  render: () => (
-                    <ItemTab
-                      item={item}
-                      flow={flow}
-                      view={views[item.slug]}
-                      onView={(v) => setViews((all) => ({ ...all, [item.slug]: v }))}
-                      states={agentStates}
-                      shown={shown}
-                      onShow={showInPanel}
-                      onChanged={loadItem}
-                    />
-                  ),
-                },
-                // The source's copy of the item (Issue, PR) and the notes each have their own tab.
-                ...tabs.map((t) => ({ id: t.name, label: t.name === "item.md" ? sourceKind(item) : t.name, render: () => <DocView doc={t} onSelect={onSelect} /> })),
-              ]}
-              defaultTab="item"
-              active={nav.tab}
-              onActivate={(id, replace) => go({ ctx: nav.ctx, tab: id }, replace)}
-              loadRoots={() => api.itemRoots(item.slug)}
-              rootsKey={JSON.stringify(item.docket)}
-              guardDataDir
-              bound={!!item.docket}
-              showFiles={showFiles}
-              nav={navProps}
-              onSelect={onSelect}
-            />
-          ) : (
-            <div className="placeholder">This item is no longer in the queue. Use ‹ to go back.</div>
-          )}
+          <Viewer
+            tabs={contentTabs}
+            ctx={nav.ctx || null}
+            files={fileCtx}
+            active={nav.tab}
+            onActivate={(ctx, tab) => go({ ctx, tab })}
+            onClose={closeTab}
+            onFileGone={fileGone}
+            showFiles={showFiles}
+            nav={navProps}
+            onSelect={onSelect}
+          />
           {/* One shell per context; the others are hidden, not removed, so they keep running. */}
           {shells.map((sh) => (
             <section key={sh.key} className="shell" data-shell={sh.key} hidden={!shellOpen || sh.key !== current.key}>
@@ -732,6 +687,11 @@ export default function App() {
                 <OrchestratorChat />
               </div>
               {shown.kind === "worker" && workerPane}
+              {shown.kind === "settings" && (
+                <div className="chat-pane">
+                  <AgentChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
+                </div>
+              )}
               {shown.kind === "task" && (
                 <div className="chat-pane">
                   <Term

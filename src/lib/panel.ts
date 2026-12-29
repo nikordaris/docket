@@ -1,5 +1,8 @@
 /** What the Claude panel shows, and the breadcrumb in its header. Pure.
  *
+ * It follows the active tab (`tabs.ts`): an item's tab shows its worker, the Settings tab the
+ * Settings session (which edits Docket's plugins and settings), anything else the orchestrator.
+ *
  * The panel is where every Claude chat happens. It shows the orchestrator (the app-wide chat), or the
  * selected item's worker (the chat about that item), or an agent session under the worker, shown
  * read-only: the user stays in the worker's chat, opens an agent only when they choose to, and types
@@ -10,14 +13,16 @@ import type { AgentState, Item } from "./api";
 
 export type PanelTarget =
   | { kind: "orchestrator" }
+  | { kind: "settings" }
   | { kind: "worker"; slug: string }
   | { kind: "task"; slug: string; agent: string; task: string };
 
 export const ORCHESTRATOR: PanelTarget = { kind: "orchestrator" };
+export const SETTINGS_SESSION: PanelTarget = { kind: "settings" };
 
 /** `target`, or the orchestrator when it belongs to an item that isn't the one open. */
 export function shownTarget(target: PanelTarget, item: Item | null): PanelTarget {
-  return target.kind === "orchestrator" || target.slug === item?.slug ? target : ORCHESTRATOR;
+  return target.kind === "orchestrator" || target.kind === "settings" || target.slug === item?.slug ? target : ORCHESTRATOR;
 }
 
 export interface Crumb {
@@ -29,10 +34,15 @@ export interface Crumb {
   current: boolean;
 }
 
-/** Docket › the open item's worker › the task shown, as far as applies. */
-export function crumbs(target: PanelTarget, item: Item | null): Crumb[] {
+/** Docket › the open item's worker › the task shown, as far as applies; Docket › Settings on the
+ * Settings tab. */
+export function crumbs(target: PanelTarget, item: Item | null, settings = false): Crumb[] {
   const t = shownTarget(target, item);
   const out: Crumb[] = [{ label: "Docket", aria: "Docket chat", title: "The orchestrator: Docket's chat about every docket and the app", target: ORCHESTRATOR, current: t.kind === "orchestrator" }];
+  if (settings) {
+    out.push({ label: "Settings", aria: "Settings chat", title: "The Settings session: writes plugins and changes Docket's settings", target: SETTINGS_SESSION, current: t.kind === "settings" });
+    return out;
+  }
   if (!item) return out;
   out.push({ label: item.title, title: `${item.title}: the item's worker`, target: { kind: "worker", slug: item.slug }, current: t.kind === "worker" });
   if (t.kind === "task") out.push({ label: t.task, title: `The ${t.task} session under the worker (read-only)`, target: t, current: true });
@@ -73,7 +83,7 @@ export function sessionTree(states: AgentState[], item: Item): SessionNode | nul
 /** Whether two targets are the same session. */
 export function sameTarget(a: PanelTarget, b: PanelTarget): boolean {
   if (a.kind !== b.kind) return false;
-  if (a.kind === "orchestrator") return true;
+  if (a.kind === "orchestrator" || a.kind === "settings") return true;
   if (a.kind === "worker") return a.slug === (b as typeof a).slug;
   return a.agent === (b as typeof a).agent;
 }

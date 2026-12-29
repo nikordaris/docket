@@ -71,7 +71,7 @@ describe("DocPane threads", () => {
     fireEvent.change(screen.getByPlaceholderText("Comment on this passage…"), { target: { value: "Tell the user" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() =>
-      expect(api.addComment).toHaveBeenCalledWith("s-1", { quote: "then gives up", heading: "Built", body: "Tell the user" }),
+      expect(api.addComment).toHaveBeenCalledWith("s-1", { doc: "doc.md", quote: "then gives up", heading: "Built", body: "Tell the user" }),
     );
     cleanup();
     pane({ queued: 2 });
@@ -128,11 +128,11 @@ describe("DocPane threads", () => {
   it("says what happens after Submit: sending, then waiting for Claude's reply", () => {
     const sent = (state: "submitted" | "delivered") => thread({ messages: [{ id: "m1", author: "you", body: "Why three?", at: 0, state }] });
     pane({ threads: [sent("submitted")] });
-    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the item's worker…");
+    expect(screen.getByRole("status").textContent).toBe("Sending your comment to the item's session…");
     expect(screen.getByText("sending…")).toBeTruthy();
     cleanup();
     pane({ threads: [sent("delivered")] });
-    expect(screen.getByRole("status").textContent).toContain("The item's worker has your comment; waiting for its reply.");
+    expect(screen.getByRole("status").textContent).toContain("The item's session has your comment; waiting for its reply.");
     expect(screen.getByText("delivered · waiting for Claude")).toBeTruthy();
     cleanup();
     // Once Claude replies, nothing is pending.
@@ -172,7 +172,7 @@ describe("DocPane highlights", () => {
     pane({ text: now, seen: before });
     const changed = Array.from(document.querySelectorAll(".doc .changed")).map((e) => e.textContent);
     expect(changed).toEqual(["The client retries three times.", "three"]);
-    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith("s-1"));
+    await waitFor(() => expect(api.markSeen).toHaveBeenCalledWith("s-1", "doc.md"));
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
     expect(document.querySelectorAll(".doc .changed")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Mark read" })).toBeNull();

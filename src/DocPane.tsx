@@ -1,16 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
 import { selectionIn } from "./lib/selection";
-import { api, ITEM_DOC, type Author, type Thread } from "./lib/api";
+import { api, ITEM_DOC, type Author, type SharedDoc, type Thread } from "./lib/api";
 import { anchor } from "./lib/anchors";
 import { Threads, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
 import type { FileTab } from "./lib/files";
 
 /**
- * The item doc: rendered Markdown, with an Edit toggle (CodeMirror on the source, saved through Docket
+ * The item doc, or the plan (`doc`): rendered Markdown, with an Edit toggle (CodeMirror on the source, saved through Docket
  * as a version by you). Showing it marks it seen, and so does leaving it.
  *
  * Blocks changed since you last looked are highlighted until you leave or press Mark read (the doc is
@@ -19,6 +19,10 @@ import type { FileTab } from "./lib/files";
  */
 export function DocPane(props: {
   slug: string;
+  /** Which doc: the item doc (the default) or the plan. */
+  doc?: SharedDoc;
+  /** Shown under the doc, in the same scroll (the plan's worker tasks). */
+  after?: ReactNode;
   text: string | null;
   /** Shown while there's no doc yet. */
   empty: string;
@@ -30,9 +34,13 @@ export function DocPane(props: {
   threads: Thread[];
   /** Your unsent messages. */
   queued: number;
+  /** Where they're sent from, when not the comments' own Submit button (`Threads`). */
+  sentBy?: string;
+  /** Why the doc can't be changed any more (a step you've passed): no editing or new comments. */
+  readOnly?: string;
 }) {
   const { slug, text } = props;
-  const doc = ITEM_DOC;
+  const doc = props.doc ?? ITEM_DOC;
   const body = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,14 +70,14 @@ export function DocPane(props: {
   // Seen when shown, and again when you leave (whatever arrived while you read it).
   useEffect(() => {
     if (text === null) return;
-    void api.markSeen(slug).catch(() => {});
-  }, [slug, text]);
-  useEffect(() => () => void api.markSeen(slug).catch(() => {}), [slug]);
+    void api.markSeen(slug, doc).catch(() => {});
+  }, [slug, doc, text]);
+  useEffect(() => () => void api.markSeen(slug, doc).catch(() => {}), [slug, doc]);
 
   const save = async () => {
     if (draft === null) return;
     try {
-      await api.saveDoc(slug, draft);
+      await api.saveDoc(slug, draft, doc);
       setDraft(null);
       setError(null);
     } catch (e) {
@@ -82,7 +90,7 @@ export function DocPane(props: {
 
   return (
     <div className="doc-pane with-threads">
-      <div className="doc-main">
+      <div className={`doc-main ${props.after ? "scrolls" : ""}`}>
       <div className="doc-tools">
         {changed.size > 0 && draft === null && (
           <button onClick={() => setBaseline(text)} title="Clear the highlights on what changed since you last looked">
@@ -90,7 +98,8 @@ export function DocPane(props: {
           </button>
         )}
         {error && <span className="error">{error}</span>}
-        {draft === null && (
+        {props.readOnly && <span className="muted">{props.readOnly}</span>}
+        {draft === null && !props.readOnly && (
           <button onClick={() => setDraft(text ?? "")} title="Edit the doc's Markdown; saving makes a new version">
             {text === null ? "Write it" : "Edit"}
           </button>
@@ -124,19 +133,24 @@ export function DocPane(props: {
             }
           }}
           onMouseUp={() => {
+            if (props.readOnly) return;
             const s = body.current && selectionIn(body.current, doc);
             if (!s) return;
             setCompose({ quote: s.text, heading: s.heading ?? null });
           }}
         />
       )}
+      {draft === null && props.after}
       </div>
       {text !== null && (
         <Threads
           slug={slug}
+          doc={doc}
           threads={props.threads}
           missing={missing}
           queued={props.queued}
+          sentBy={props.sentBy}
+          readOnly={props.readOnly}
           draft={compose}
           onDraftDone={() => {
             setCompose(null);

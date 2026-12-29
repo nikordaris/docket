@@ -39,7 +39,8 @@ export function Term({ spec, onExit, watch = false }: { spec: TermSpec; onExit?:
     let id: number | null = null;
     let disposed = false;
     const unlisten = listen<number>("pty-exit", (e) => {
-      if (e.payload === id) exitRef.current?.();
+      // Not once replaced: a restarted session's new view mustn't hear the old one end.
+      if (e.payload === id && !disposed) exitRef.current?.();
     });
     api
       .ptySpawn(JSON.parse(key), term.cols, term.rows, (s) => term.write(s))

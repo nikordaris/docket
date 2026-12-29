@@ -4,7 +4,7 @@
 //! A docket is `dockets/<name>/`. Docket keeps `docket.json` there (its workspace plugin instances),
 //! `sources.json` (the sources that fill it) and each item's data folder, `items/<slug>/` (a copy of
 //! the item kept in step with its source, plus notes), made when the item is synced. Its `agents/`
-//! and `worker.md` say what item sessions may do (see `agent.rs` and `worker.rs`). Each workspace
+//! say what item sessions may do (see `agent.rs`). Each workspace
 //! plugin instance added to the docket owns `dockets/<name>/<instance>/`: `add` sets it up once (e.g.
 //! clones a repo) and `prepare` gives one item directories to work in (e.g. a git worktree).
 //! `prepare` only runs when an item is opened, never on sync. The plugin API still calls the docket
@@ -124,11 +124,11 @@ pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
     Ok(rec)
 }
 
-/// Docket `name`'s default agents (`agents/`) and worker config (`worker.md`), leaving the user's
-/// own files alone.
+/// Docket `name`'s default agents (`agents/`) and event skills (`.claude/skills/`, see
+/// `events.rs`), leaving the user's own files alone.
 pub fn ensure_agents(store: &Store, name: &str) -> std::io::Result<()> {
     crate::agent::ensure_defaults(store, name)?;
-    crate::worker::ensure_default(store, name)
+    crate::events::ensure_skills(&store.docket_dir(name).join(crate::events::SKILLS))
 }
 
 /// Check the request and record the instance as `creating`. Fast; call [`add`] next.
@@ -826,9 +826,8 @@ esac
         let store = Store::new(t.path());
         crate::sync::tests::fake_source_in(&store, "a", "prs");
         create(&store, "b").unwrap();
-        // A new docket comes with the default agents and worker config to edit.
-        assert!(store.docket_dir("b").join("agents/plan/AGENTS.md").exists() && store.docket_dir("b").join("agents/build/settings.json").exists());
-        assert!(store.docket_dir("b").join("worker.md").exists());
+        // A new docket comes with the default agents to edit.
+        assert!(store.docket_dir("b").join("agents/build/AGENTS.md").exists() && store.docket_dir("b").join("agents/build/settings.json").exists());
         let cfg = BTreeMap::from([("repo".to_string(), "o/n".to_string())]);
         // Same name in another docket is fine; twice in one is not.
         add_source(&store, "b", "prs", "fake", cfg.clone()).unwrap();

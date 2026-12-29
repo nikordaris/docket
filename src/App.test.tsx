@@ -8,6 +8,8 @@ import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing
 configure({ asyncUtilTimeout: 5000 });
 
 const item: Record<string, unknown> = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
+/** A second item, listed when set. */
+let itemB: Record<string, unknown> | null = null;
 let dockets = [{ name: "web", plugins: [] }];
 /** When set, listDockets waits for it (to order the load against clicks). */
 let docketsGate: Promise<void> | null = null;
@@ -26,7 +28,7 @@ vi.mock("./lib/api", () => ({
     {
       get: (_t, k) =>
         k === "listItems"
-          ? async () => [item]
+          ? async () => (itemB ? [item, itemB] : [item])
           : k === "listDockets"
             ? async () => (await docketsGate, dockets)
             : k === "docketRoots"
@@ -78,37 +80,38 @@ vi.mock("./Term", async () => {
   };
 });
 vi.mock("./Viewer", async () => ({
-  // Tabs, history buttons and the active fixed tab's view; enough to drive navigation. Loads its file
-  // roots when they change, as the real one does.
+  // Tabs (each closable), history buttons and the active tab's view; enough to drive navigation.
+  // Loads its file roots when they change, as the real one does.
   Viewer: function Viewer({
-    fixed,
+    tabs,
     active,
     onActivate,
+    onClose,
     nav,
-    loadRoots,
-    rootsKey,
+    files,
   }: {
-    fixed: { id: string; label: string; render: () => React.ReactNode }[];
+    tabs: { id: string; label: string; render: () => React.ReactNode }[];
     active: string;
-    onActivate: (id: string) => void;
+    onActivate: (ctx: string, tab: string) => void;
+    onClose: (id: string) => void;
     nav: { back: () => void; forward: () => void; canBack: boolean; canForward: boolean };
-    loadRoots: () => Promise<unknown>;
-    rootsKey: string;
+    files: { loadRoots: () => Promise<unknown>; rootsKey: string } | null;
   }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => void loadRoots(), [rootsKey]);
+    useEffect(() => void files?.loadRoots(), [files?.rootsKey]);
     return (
-    <div className="viewer">
-      <button aria-label="Back" disabled={!nav.canBack} onClick={nav.back} />
-      <button aria-label="Forward" disabled={!nav.canForward} onClick={nav.forward} />
-      {fixed.map((t) => (
-        <button key={t.id} onClick={() => onActivate(t.id)}>
-          tab:{t.label}
-        </button>
-      ))}
-      <div data-testid="active">{active}</div>
-      {fixed.find((t) => t.id === active)?.render()}
-    </div>
+      <div className="viewer">
+        <button aria-label="Back" disabled={!nav.canBack} onClick={nav.back} />
+        <button aria-label="Forward" disabled={!nav.canForward} onClick={nav.forward} />
+        {tabs.map((t) => (
+          <span key={t.id}>
+            <button onClick={() => onActivate(t.id, t.id)}>tab:{t.label}</button>
+            <button aria-label={`Close ${t.label}`} onClick={() => onClose(t.id)} />
+          </span>
+        ))}
+        <div data-testid="active">{active}</div>
+        {tabs.find((t) => t.id === active)?.render()}
+      </div>
     );
   },
   DocView: () => null,
@@ -183,6 +186,7 @@ afterEach(() => {
   flow = null;
   alive = false;
   item.docket = null;
+  itemB = null;
   termMounts.length = 0;
   focus.length = 0;
   opened.orchestrator = 0;
@@ -380,14 +384,14 @@ describe("dockets", () => {
 });
 
 describe("tabs and history", () => {
-  it("opens a docket's sources as tabs next to its Overview, and walks back and forward across contexts", async () => {
+  it("opens a docket's sources as tabs next to its overview, and walks back and forward across tabs", async () => {
     render(<App />);
     expect(await screen.findByText("docket page web")).toBeTruthy();
     fireEvent.click(screen.getByText("Open source gh"));
     expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
     expect(screen.getByText("source page")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("tab:Overview"));
+    fireEvent.click(screen.getByText("tab:web"));
     expect(await screen.findByText("docket page web")).toBeTruthy();
     fireEvent.click(await screen.findByText("Item A"));
     await screen.findByText("term:shell");
@@ -401,11 +405,11 @@ describe("tabs and history", () => {
     expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
     for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     await screen.findByText("term:shell");
-    expect(screen.getByTestId("active").textContent).toBe("item");
+    expect(screen.getByTestId("active").textContent).toBe("item:a");
     expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("keeps each docket's tabs to itself", async () => {
+  it("keeps every tab in one strip, appending items and dockets, and closes any of them", async () => {
     dockets = [
       { name: "web", plugins: [] },
       { name: "ops", plugins: [] },
@@ -416,9 +420,20 @@ describe("tabs and history", () => {
     expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
     fireEvent.click(screen.getByText("Open docket ops"));
     await screen.findByText("docket page ops");
-    expect(screen.queryByText("tab:Source · gh")).toBeNull();
+    fireEvent.click(screen.getByText("Item A"));
+    await screen.findByText("item tab");
+    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:web", "tab:Source · gh", "tab:Item A"]);
+    // Opening it again shows its tab; it isn't added twice.
     fireEvent.click(screen.getByText("Open docket web"));
-    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
+    await screen.findByText("docket page web");
+    expect(screen.getAllByText("tab:web")).toHaveLength(1);
+    // Closing the tab shown shows its neighbour; closing another leaves the shown one.
+    fireEvent.click(screen.getByRole("button", { name: "Close web" }));
+    expect(await screen.findByText("source page")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close Item A" }));
+    expect(screen.getByText("source page")).toBeTruthy();
+    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:Source · gh"]);
+    expect(JSON.parse(localStorage.getItem("docket.openTabs")!)).toEqual(["docket:ops", "source:web:gh"]);
   });
 
   it("goes back with ⌘[", async () => {
@@ -438,7 +453,8 @@ describe("the orchestrator", () => {
   };
   const chatPanel = () => document.querySelector("section.chat") as HTMLElement | null;
 
-  const orchestratorPane = () => screen.getByText("term:agent").closest(".chat-pane") as HTMLElement;
+  // The orchestrator's pane comes first; on Settings the Settings session's is there too.
+  const orchestratorPane = () => screen.getAllByText("term:agent")[0].closest(".chat-pane") as HTMLElement;
   const crumb = (name: string) => screen.getByRole("button", { name });
 
   it("stays mounted while an item's worker is shown, and is started once", async () => {
@@ -451,8 +467,10 @@ describe("the orchestrator", () => {
     expect(orchestratorPane().hidden).toBe(true);
     fireEvent.click(crumb("Docket chat"));
     expect(orchestratorPane().hidden).toBe(false);
+    // Settings switches the panel to the Settings session; the orchestrator stays mounted.
     fireEvent.click(screen.getByRole("button", { name: "⚙ Settings" }));
-    expect(orchestratorPane().hidden).toBe(false);
+    await waitFor(() => expect(crumb("Settings chat").getAttribute("aria-current")).toBe("page"));
+    expect(orchestratorPane().hidden).toBe(true);
     fireEvent.click(screen.getByText("Open docket web"));
     await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
     expect(orchestratorPane().hidden).toBe(false);
@@ -502,6 +520,19 @@ describe("the item's worker in the panel", () => {
     expect(crumb("Docket chat").getAttribute("aria-current")).toBe("page");
     fireEvent.click(crumb("Item A"));
     expect(await screen.findByText("term:chat")).toBeTruthy();
+  });
+
+  it("follows the item tab shown: switching between open items switches their sessions", async () => {
+    itemB = { ...item, slug: "b", id: "2", title: "Item B" };
+    render(<App />);
+    await openItem();
+    expect(crumb("Item A").getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByText("Item B"));
+    await waitFor(() => expect(crumb("Item B").getAttribute("aria-current")).toBe("page"));
+    expect(screen.queryByRole("button", { name: "Item A" })).toBeNull();
+    fireEvent.click(screen.getByText("tab:Item A"));
+    await waitFor(() => expect(crumb("Item A").getAttribute("aria-current")).toBe("page"));
+    expect(screen.getAllByText(/^tab:Item/)).toHaveLength(2);
   });
 
   it("offers to open the worker when it isn't running", async () => {

@@ -27,7 +27,7 @@ pub struct AgentState {
     /// An item's session: its item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
-    /// A session under the item's worker: its worker task. None for the worker itself.
+    /// A session from before one session per item (its plan or build agent). None for the item's session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// The orchestrator's session.
@@ -40,9 +40,9 @@ pub struct AgentState {
 /// Who each Docket agent name belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
-    /// The item's own session: its worker.
+    /// The item's own session.
     Item(String),
-    /// A session under an item's worker, running a worker task.
+    /// A session from before one session per item, running its plan or build agent.
     Task { slug: String, task: String },
     Orchestrator,
 }

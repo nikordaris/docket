@@ -1,7 +1,7 @@
 //! The orchestrator: the app-wide Claude session, the chat the Claude panel shows unless an item's
-//! worker is picked (the user chats with that about the item). It sees every docket
+//! session is picked (the user chats with that about the item). It sees every docket
 //! and the app's settings, and drives the app through Docket's MCP tools. It does no item work
-//! itself: an item's work belongs to the item's worker, and plugin writing to the Settings session
+//! itself: an item's work belongs to the item's session, and plugin writing to the Settings session
 //! (`settings_session.rs`); it passes messages to them with MCP tools.
 //!
 //! It runs in `sessions/orchestrator/`, with the dockets folder added so it can read every docket.
@@ -69,8 +69,7 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          edit it.\n\
          - `agents/<name>/`: the docket's agents, a folder each: `AGENTS.md`, a Claude Code subagent file (frontmatter: \
          `description`, `tools`, `disallowedTools`, `model`; body: its instructions), and `settings.json` in \
-         Claude's settings format saying what else it may do (permission rules, network, secrets). Each item's own session is its worker, which starts these agents. `worker.md`: which agents an item's worker may \
-         start on its own (`auto`) or only once the user approves (`approve`). The user edits these in the app; \
+         Claude's settings format saying what else it may do (permission rules, network, secrets). Each item's own session runs `build`. The user edits these in the app; \
          you can't, but can suggest changes.\n\
          - `<instance>/`: each workspace plugin's own folder (a clone and its worktrees, for example).\n\n\
          ## Changing things\n\n\
@@ -90,11 +89,11 @@ pub fn files(store: &Store) -> (String, serde_json::Value) {
          for `ready` or `error`.\n\
          - App settings: `get_app_settings`, `set_app_settings` (the programs Docket runs and extra PATH folders).\n\n\
          ## Work you hand on\n\n\
-         - An item's work (research, plans, code, its item doc) belongs to the item's worker, its own Claude \
+         - An item's work (research, plans, code, its item doc) belongs to the item's own Claude \
          session. The user starts it from the item in Docket, and selecting the item opens a chat with it in the \
          Claude panel. Pass a message to it with `message_item` only when the user asks you to, such as when \
          they're managing several items from here. For back-and-forth on one item, suggest they select it and \
-         talk to its worker, so that conversation stays with the item.\n\
+         talk to its session, so that conversation stays with the item.\n\
          - Writing or changing a plugin belongs to the Settings session: pass the request with \
          `ask_settings_session`, then tell the user they can follow it on Docket's Settings page. Docket only runs \
          a plugin after the user reviews and enables it there.\n\n\
@@ -277,7 +276,7 @@ mod tests {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
         assert!(!deny.iter().any(|r| r.starts_with("Read(")), "it may read every docket: {deny:?}");
-        for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`", "talk to its worker"] {
+        for want in ["`get_focus`", "`create_docket`", "`message_item`", "`ask_settings_session`", "take its name as `docket`", "talk to its session"] {
             assert!(prompt.contains(want), "missing {want}: {prompt}");
         }
     }

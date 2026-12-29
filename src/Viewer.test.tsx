@@ -25,62 +25,52 @@ afterEach(() => {
 });
 
 const nav = { canBack: true, canForward: false, back: vi.fn(), forward: vi.fn() };
-const fixed = [
-  { id: "overview", label: "Overview", render: () => <p>overview body</p> },
-  { id: "source:gh", label: "Source · gh", closable: true, render: () => <p>gh body</p> },
+const tabs = [
+  { id: "docket:web", label: "web", render: () => <p>overview body</p> },
+  { id: "source:web:gh", label: "Source · gh", render: () => <p>gh body</p> },
 ];
+const files = { loadRoots: async () => [{ label: "Docket", path: "/dk" }], rootsKey: "web", guardDataDir: false, bound: true };
 
-function view(active: string, onActivate = vi.fn(), onCloseFixed = vi.fn()) {
+function view(active: string, ctx = "docket:web", onActivate = vi.fn(), onClose = vi.fn(), onFileGone = vi.fn()) {
   render(
-    <Viewer
-      ctx="docket"
-      fixed={fixed}
-      defaultTab="overview"
-      active={active}
-      onActivate={onActivate}
-      onCloseFixed={onCloseFixed}
-      loadRoots={async () => [{ label: "Docket", path: "/dk" }]}
-      rootsKey="docket"
-      guardDataDir={false}
-      bound
-      showFiles={false}
-      nav={nav}
-      onSelect={() => {}}
-    />,
+    <Viewer tabs={tabs} ctx={ctx} files={files} active={active} onActivate={onActivate} onClose={onClose} onFileGone={onFileGone} showFiles={false} nav={nav} onSelect={() => {}} />,
   );
-  return { onActivate, onCloseFixed };
+  return { onActivate, onClose, onFileGone };
 }
 
 describe("Viewer", () => {
-  it("shows the active fixed tab, and closes closable ones", () => {
-    const { onActivate, onCloseFixed } = view("source:gh");
+  it("shows the active tab in one strip where every tab closes", () => {
+    const { onActivate, onClose } = view("source:web:gh", "source:web:gh");
     expect(screen.getByText("gh body")).toBeTruthy();
-    fireEvent.click(screen.getByText("Overview"));
-    expect(onActivate).toHaveBeenCalledWith("overview");
+    fireEvent.click(screen.getByText("web"));
+    expect(onActivate).toHaveBeenCalledWith("docket:web", "docket:web");
     fireEvent.click(screen.getByRole("button", { name: "Close Source · gh" }));
-    expect(onCloseFixed).toHaveBeenCalledWith("source:gh");
-    expect(screen.queryByRole("button", { name: "Close Overview" })).toBeNull();
+    expect(onClose).toHaveBeenCalledWith("source:web:gh");
+    expect(screen.getByRole("button", { name: "Close web" })).toBeTruthy();
   });
 
-  it("opens a file when its path is the active tab (e.g. from history)", async () => {
+  it("opens a file in the active context when its path is the active tab (e.g. from history)", async () => {
     view("/dk/sources/gh/source.json");
     expect(await screen.findByText("editor:sources/gh/source.json")).toBeTruthy();
+    fireEvent.click(screen.getByText("sources/gh/source.json"));
     expect(screen.getByRole("button", { name: "Close sources/gh/source.json" })).toBeTruthy();
   });
 
-  it("falls back to the default tab, in place, when the active one is gone", async () => {
-    const a = view("source:deleted").onActivate;
-    await waitFor(() => expect(a).toHaveBeenCalledWith("overview", true));
+  it("gives up on a file that's gone or outside the context's folders", async () => {
+    const b = view("/dk/gone.ts").onFileGone;
+    await waitFor(() => expect(b).toHaveBeenCalledWith("docket:web"));
     cleanup();
-    const b = view("/dk/gone.ts").onActivate;
-    await waitFor(() => expect(b).toHaveBeenCalledWith("overview", true));
-    cleanup();
-    const c = view("/elsewhere/x.ts").onActivate;
-    await waitFor(() => expect(c).toHaveBeenCalledWith("overview", true));
+    const c = view("/elsewhere/x.ts").onFileGone;
+    await waitFor(() => expect(c).toHaveBeenCalledWith("docket:web"));
+  });
+
+  it("says so when nothing is open", () => {
+    render(<Viewer tabs={[]} ctx={null} files={null} active="" onActivate={vi.fn()} onClose={vi.fn()} onFileGone={vi.fn()} showFiles={false} nav={nav} onSelect={() => {}} />);
+    expect(screen.getByText(/Nothing open/)).toBeTruthy();
   });
 
   it("has back and forward buttons wired to the history", () => {
-    view("overview");
+    view("docket:web");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(nav.back).toHaveBeenCalled();
     expect((screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement).disabled).toBe(true);

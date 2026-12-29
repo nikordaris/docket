@@ -5,6 +5,10 @@
 //! What a session may do comes from its agent (`agent.rs`): its tools, and its Claude settings
 //! (`agents/<name>/settings.json`). Docket merges a baseline over those that the agent can't turn off.
 //!
+//! The permission mode is the item's, not the agent's: Claude's `plan` until you approve the plan,
+//! then the mode you approved it with (`acceptEdits` or `default`, see `flow.rs`). An agent's own
+//! `defaultMode` is ignored, and `bypassPermissions` is never used.
+//!
 //! # Sandbox
 //!
 //! Item sessions run in Claude Code's built-in sandbox with no way out (`failIfUnavailable`, no
@@ -15,20 +19,25 @@
 //!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
 //!   `~/.aws` are always blocked.
 //! - **Reads:** only the item's folders: its data folder and its workspace plugins' directories
-//!   (e.g. the repo's worktree), for Claude's tools and shell commands alike
-//!   (`blockReadsOutsideWorkingDirectories`). Claude's Read refuses a path elsewhere; a shell
-//!   command that names one asks, and the sandbox blocks it if allowed. Shell commands also read
-//!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, and git's config), the
+//!   (e.g. the repo's worktree). Claude's file tools refuse a path elsewhere
+//!   (`blockFileToolReadsOutsideWorkingDirectories`). For shell commands the sandbox denies the
+//!   home folder (`denyRead`) and lists what's open in it (`allowRead`). Not
+//!   `blockReadsOutsideWorkingDirectories`: it asks about every shell command whose paths it can't
+//!   check up front (a `cd`, a subshell), which a hook can't answer, so sessions stalled on a dialog
+//!   while planning. Shell commands also read
+//!   [`TOOL_CONFIGS`] (`gh`'s login, in its config and the login keychain, its extensions such as
+//!   `gh stack`, and git's config), the
 //!   package caches and the clone's shared `.git`. An agent that
 //!   needs more, such as a toolchain in the home folder, lists it in its settings'
 //!   `sandbox.filesystem.allowRead`.
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
-//! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/` and
-//!   `worker.md`, so a session can't widen its own agent. The item doc (`doc.md`), the brief
-//!   (`brief.md`), the plan's record (`plan.json`) and their history too, for its tools as well as its shell commands: Claude changes
-//!   the doc only through the MCP tools, which record each change as a version, and the brief is
-//!   the user's alone (see `itemdoc.rs`).
+//! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/`, so a
+//!   session can't widen its own agent. The item doc (`doc.md`), the plan
+//!   (`plan.md`), the brief (`brief.md`) and their history too, for its tools as well as its shell
+//!   commands: Claude changes the docs only through the MCP tools, which record each change as a
+//!   version, and the brief is the user's alone (see `itemdoc.rs`).
+//! - **Git remotes:** GitHub remotes go over HTTPS with `gh`'s login, not SSH ([`git_env`]).
 //! - On Linux the sandbox needs `bubblewrap` and `socat`.
 //!
 //! # Hooks
@@ -37,10 +46,14 @@
 //! `Bash` (`bash_hook.py`). It asks before any `gh api` call that writes, so an agent may allow
 //! `Bash(gh api:*)` for reading: a hook's `ask` beats an allow rule. It allows a command whose
 //! commands it can see, because Claude otherwise asks before any command with a variable or a loop,
-//! sandbox or not; deny and ask rules still apply over a hook's `allow`. The item's own session also
+//! sandbox or not; deny and ask rules still apply over a hook's `allow`. The item's session also
 //! gets `SessionStart` (the item's context), `UserPromptSubmit` (the saved highlight, comments),
-//! and a `PreToolUse` on `start_agent` (`docket hook may-start`, see `worker.rs`). A worker task's
-//! session gets none of those: comments are the item session's to deliver.
+//! and `PreToolUse` and `PermissionRequest` on `ExitPlanMode` (`plan_hook.py`). Before you approve,
+//! it hands the plan to Docket, which records it as `plan.md` by Claude (`itemdoc::PRESENTED`), and
+//! declines the call, so the plan waits for you in Docket instead of in Claude's dialog. Once you
+//! approve, the session calls it again and the hook answers Claude's approval for you, switching
+//! the same session to the mode you chose (`setMode`). Neither a PreToolUse allow nor an allow rule
+//! can change the mode; only a PermissionRequest answer can.
 //!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
 //! their network list, so a hijacked session could send data out through GitHub.
@@ -57,6 +70,7 @@ const SELECTION_HOOK: &str = include_str!("../hooks/selection_hook.py");
 const SESSION_START: &str = include_str!("../hooks/session_start.py");
 const COMMENTS_HOOK: &str = include_str!("../hooks/comments_hook.py");
 const BASH_HOOK: &str = include_str!("../hooks/bash_hook.py");
+const PLAN_HOOK: &str = include_str!("../hooks/plan_hook.py");
 
 /// The download caches of the package managers whose registries the default agents reach, under
 /// the home folder. Installs write there (npm fails with EPERM on `~/.npm/_cacache` otherwise).
@@ -89,7 +103,29 @@ pub fn package_caches(home: &Path) -> Vec<PathBuf> {
 /// `login.keychain-db` it reports its token invalid. Only that file, not the folder: other
 /// keychains stay closed, and the keychain's own access rules still decide which items a
 /// program may read.
-pub const TOOL_CONFIGS: &[&str] = &[".config/gh", ".gitconfig", ".config/git", "Library/Keychains/login.keychain-db"];
+pub const TOOL_CONFIGS: &[&str] =
+    &[".config/gh", ".local/share/gh", ".gitconfig", ".config/git", "Library/Keychains/login.keychain-db"];
+
+/// Environment for an item session's git: GitHub remotes go over HTTPS with `gh`'s login instead
+/// of SSH, which the sandbox blocks (`~/.ssh` is never readable). The session can already use that
+/// login through `gh`, so this opens nothing new. Set through `GIT_CONFIG_*`, so the user's git
+/// config and the clone's stay as they are. Pushing still asks (`Bash(git push:*)`).
+pub fn git_env(tools: &Tools) -> Vec<(String, String)> {
+    let gh = tools.which("gh").map(|p| p.display().to_string()).unwrap_or_else(|| "gh".into());
+    let pairs = [
+        ("url.https://github.com/.insteadOf", "git@github.com:".to_string()),
+        ("url.https://github.com/.insteadOf", "ssh://git@github.com/".to_string()),
+        // An empty helper first clears any other helper for GitHub, as `gh auth setup-git` does.
+        ("credential.https://github.com.helper", String::new()),
+        ("credential.https://github.com.helper", format!("!{} auth git-credential", sh_quote(&gh))),
+    ];
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
+    for (i, (k, v)) in pairs.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), v));
+    }
+    env
+}
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
@@ -106,6 +142,7 @@ pub fn install_scripts(store: &Store) -> io::Result<PathBuf> {
     write_atomic(&bin.join("session_start.py"), SESSION_START.as_bytes())?;
     write_atomic(&bin.join("comments_hook.py"), COMMENTS_HOOK.as_bytes())?;
     write_atomic(&bin.join("bash_hook.py"), BASH_HOOK.as_bytes())?;
+    write_atomic(&bin.join("plan_hook.py"), PLAN_HOOK.as_bytes())?;
     // Hooks of older sessions may still name these.
     let _ = std::fs::remove_file(bin.join("doc_guard.py"));
     let _ = std::fs::remove_file(bin.join("gh_api_hook.py"));
@@ -170,7 +207,7 @@ pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
         "allowUnsandboxedCommands": false,
         "network": { "allowedDomains": [], "strictAllowlist": true },
         "credentials": { "envVars": env },
-        "filesystem": { "allowRead": read, "allowWrite": allow, "denyWrite": deny },
+        "filesystem": { "denyRead": home.iter().collect::<Vec<_>>(), "allowRead": read, "allowWrite": allow, "denyWrite": deny },
     })
 }
 
@@ -228,21 +265,15 @@ pub struct SessionSettings<'a> {
     pub dirs: &'a [PathBuf],
     /// Files the session may read but not edit or write.
     pub locked: &'a [PathBuf],
-    /// The worker task this session runs, if it's an agent the worker started rather than the
-    /// item's own session. A task session gets none of the item session's hooks (its context,
-    /// the highlight, comments), only the Bash hook.
-    pub task: Option<&'a str>,
-    /// The item, for the item session's `start_agent` check (`worker::hook_main`).
-    pub slug: &'a str,
-    /// The Docket folder.
-    pub root: &'a Path,
+    /// Claude's permission mode: `plan` until the plan is approved, then the approved one.
+    pub mode: &'a str,
 }
 
 /// Claude settings for an item session: its agent's settings with Docket's baseline merged over
 /// them ([`merge`]). `dirs` become `permissions.additionalDirectories`: file access only; unlike
 /// `--add-dir`, no skills or agents load from them. `locked` are its `item.json` (and the copy in
 /// its docket), which change through the MCP tools, Docket's flow state, its own Claude config, and
-/// the dockets' agents and worker configs.
+/// the dockets' agents.
 ///
 /// Deny wins over ask and allow in Claude Code, so no agent can unlock what Docket locks. Docket's
 /// scalars win too (the sandbox stays on, and the permission mode is `default`, never bypassed), and the agent
@@ -273,42 +304,53 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     if !s.agent.writes_workspace() {
         deny.extend(s.dirs.iter().flat_map(|d| edit_rules(&d.join("**"))));
     }
-    // The item doc changes only through the MCP tools, and the brief is the user's alone.
+    // The item doc and the plan change only through the MCP tools, and the brief is the user's alone.
     let doc = s.data.join(crate::itemdoc::DOC);
     let brief = s.data.join(crate::itemdoc::BRIEF);
     let plan = s.data.join(crate::itemdoc::PLAN);
+    let presented = s.data.join(crate::itemdoc::PRESENTED);
     deny.extend(edit_rules(&doc));
+    deny.extend(edit_rules(&presented));
     deny.extend(edit_rules(&brief));
     deny.extend(edit_rules(&plan));
     deny.extend(SECRET_READS.iter().map(|r| r.to_string()));
     let mut sandbox = sandbox_json(s.agent, s.dirs);
+    // The home folder is denied to shell commands; the item's own folders are open.
+    if let Some(r) = sandbox["filesystem"]["allowRead"].as_array_mut() {
+        for d in [s.data, s.item].into_iter().chain(s.dirs.iter().map(PathBuf::as_path)) {
+            r.insert(0, json!(d));
+        }
+    }
     if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
         d.push(json!(doc));
         d.push(json!(brief));
         d.push(json!(plan));
+        d.push(json!(presented));
         d.push(json!(s.item.join(crate::itemdoc::HISTORY)));
     }
     // A `gh api` call that writes asks, even when the agent allows `gh api`; a command whose
     // commands can be seen runs without Claude's dialog for variables and loops.
     let bash = json!({ "matcher": "Bash", "hooks": [cmd("bash_hook.py")] });
-    let hooks = match s.task {
-        Some(_) => json!({ "PreToolUse": [bash] }),
-        None => json!({
-            "SessionStart": hook("session_start.py"),
-            // The saved highlight, and comments submitted in Docket (see `delivery`).
-            "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
-            // Starting an agent asks the user when the docket's `worker.md` says `approve`.
-            "PreToolUse": [bash, { "matcher": format!("mcp__{}__start_agent", crate::mcp::SERVER), "hooks": [may_start(s.root, s.slug)] }],
-            "PostToolUse": hook("comments_hook.py"),
-            "Stop": hook("comments_hook.py"),
-        }),
-    };
+    // The plan Claude presents becomes the Plan doc, and waits for you there; once you approve it,
+    // the same hook approves Claude's dialog in the mode you chose.
+    let plan_hook = json!({ "matcher": "ExitPlanMode", "hooks": [cmd("plan_hook.py")] });
+    let hooks = json!({
+        "SessionStart": hook("session_start.py"),
+        // The saved highlight, and comments submitted in Docket (see `delivery`).
+        "UserPromptSubmit": json!([{ "hooks": [cmd("selection_hook.py"), cmd("comments_hook.py")] }]),
+        "PreToolUse": [bash, plan_hook.clone()],
+        "PermissionRequest": [plan_hook],
+        "PostToolUse": hook("comments_hook.py"),
+        "Stop": hook("comments_hook.py"),
+    });
     let base = json!({
         "hooks": hooks,
+        // Claude writes its plan file in plan mode; keep it in the data folder it can reach.
+        "plansDirectory": ".plans",
         "permissions": {
-            "defaultMode": "default",
+            "defaultMode": s.mode,
             // Reads stay in the item's folders: see the module doc.
-            "blockReadsOutsideWorkingDirectories": true,
+            "blockFileToolReadsOutsideWorkingDirectories": true,
             "allow": allow,
             "ask": ask,
             "deny": deny,
@@ -327,52 +369,35 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     v
 }
 
-/// The item session's hook on `start_agent`: `docket hook may-start` (see `worker::hook_main`).
-fn may_start(root: &Path, slug: &str) -> Value {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "docket".into());
-    let command = format!("{} hook may-start --root {} --item {}", sh_quote(&exe), sh_quote(&root.display().to_string()), sh_quote(slug));
-    json!({ "type": "command", "command": command })
-}
-
 /// `items/<slug>/settings.json`.
 pub fn settings_path(store: &Store, slug: &str) -> PathBuf {
     store.item_dir(slug).join("settings.json")
 }
 
-/// Write the settings for the item's session, running `agent`, and return their path.
+/// Write the settings for the item's session, running `agent`, and return their path. Its
+/// permission mode is the item's: `plan` until you approve the plan (`flow::Flow::mode`).
 pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Agent, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
-    write_settings_for(store, tools, slug, None, agent, data, dirs)
-}
-
-/// Write the settings for a session of the item: its own (`task` is `None`) or a worker task's,
-/// in `items/<slug>/tasks/<id>/settings.json`. Returns their path.
-pub fn write_settings_for(store: &Store, tools: &Tools, slug: &str, task: Option<&str>, agent: &Agent, data: &Path, dirs: &[PathBuf]) -> io::Result<PathBuf> {
     let bin = install_scripts(store)?;
     let item = store.item_dir(slug);
     std::fs::create_dir_all(item.join("notes"))?;
-    let path = match task {
-        Some(id) => item.join(crate::tasks::DIR).join(id).join("settings.json"),
-        None => settings_path(store, slug),
-    };
+    let path = settings_path(store, slug);
+    let mode = crate::flow::read(store, slug).mode.unwrap_or_else(|| "plan".into());
     let locked = vec![
         item.join("item.json"),
         store.dockets_dir().join("*").join("items").join(slug).join("item.json"),
         // Its own Claude config, and any left from the two sessions items had before.
         item.join("settings*.json"),
         item.join("mcp*.json"),
-        // The item's flow and worker tasks: Docket alone writes these (see `flow`, `tasks`).
+        // The item's flow: Docket alone writes it (see `flow`).
         item.join(crate::flow::FLOW_FILE),
         item.join(crate::flow::COMMENTS_FILE),
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
         item.join(crate::itemdoc::HISTORY).join("**"),
-        item.join(crate::tasks::FILE),
-        item.join(crate::tasks::DIR).join("**"),
-        // What sessions may do: no session widens its own agent or the worker's rules.
+        // What sessions may do: no session widens its own agent.
         store.dockets_dir().join("*").join(crate::agent::AGENTS).join("**"),
-        store.dockets_dir().join("*").join(crate::worker::FILE),
     ];
-    let s = SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked, task, slug, root: &store.root };
+    let s = SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked, mode: &mode };
     let v = settings_json(tools, &s);
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
@@ -476,24 +501,30 @@ mod tests {
     }
 
     fn settings_with(agent: &Agent) -> serde_json::Value {
-        settings_as(agent, None)
+        settings_as(agent, "default")
     }
 
-    fn settings_as(agent: &Agent, task: Option<&str>) -> serde_json::Value {
+    fn settings_as(agent: &Agent, mode: &str) -> serde_json::Value {
         let dirs = vec![PathBuf::from("/w/code/wt")];
         let locked = vec![PathBuf::from("/i/item.json")];
-        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked, task, slug: "s-abc", root: Path::new("/r") };
+        let s = SessionSettings { agent, bin: Path::new("/b"), item: Path::new("/i"), data: Path::new("/d"), dirs: &dirs, locked: &locked, mode };
         settings_json(&Tools::current(), &s)
     }
 
     #[test]
     fn reads_stay_in_the_items_folders() {
-        for task in [None, Some("t1")] {
-            let v = settings_as(&agent(), task);
-            assert_eq!(v["permissions"]["blockReadsOutsideWorkingDirectories"], true);
+        for mode in ["plan", "default"] {
+            let v = settings_as(&agent(), mode);
+            assert_eq!(v["permissions"]["blockFileToolReadsOutsideWorkingDirectories"], true);
+            assert!(v["permissions"].get("blockReadsOutsideWorkingDirectories").is_none(), "it asks about any `cd`: {v}");
+            let home = std::env::var("HOME").unwrap();
+            assert_eq!(v["sandbox"]["filesystem"]["denyRead"], json!([home]), "shell commands read none of home…");
             assert_eq!(v["permissions"]["additionalDirectories"], json!(["/w/code/wt"]));
             assert!(!strs(&v["permissions"]["allow"]).iter().any(|r| r.starts_with("Read(")), "no read allowed beyond them");
             let read = strs(&v["sandbox"]["filesystem"]["allowRead"]);
+            for d in ["/w/code/wt", "/d", "/i"] {
+                assert!(read.contains(&d.to_string()), "…but the item's folders: {read:?}");
+            }
             assert!(read.iter().any(|p| p.ends_with("/.config/gh")), "gh's login: {read:?}");
             assert!(read.iter().any(|p| p.ends_with("/Library/Keychains/login.keychain-db")), "gh's token: {read:?}");
             assert!(!read.iter().any(|p| p.ends_with("/Library/Keychains")), "not every keychain");
@@ -517,9 +548,23 @@ mod tests {
         }
         let ask = strs(&v["permissions"]["ask"]);
         assert!(ask.contains(&"Bash(gh pr comment:*)".into()));
-        assert!(ask.contains(&"Bash(git push:*)".into()));
+        assert!(!ask.contains(&"Bash(git push:*)".into()), "the build agent allows pushing");
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
-        assert_eq!(v["permissions"]["allow"], json!(["WebSearch", "Bash(gh api:*)", "mcp__docket", "Edit(//d/**)", "Edit(//w/code/wt/**)"]));
+        assert_eq!(
+            v["permissions"]["allow"],
+            json!([
+                "WebSearch",
+                "Bash(gh api:*)",
+                "Bash(git push:*)",
+                "Bash(gh pr create:*)",
+                "Bash(gh pr edit:*)",
+                "Bash(gh stack submit:*)",
+                "Bash(gh stack push:*)",
+                "mcp__docket",
+                "Edit(//d/**)",
+                "Edit(//w/code/wt/**)"
+            ])
+        );
         let deny = strs(&v["permissions"]["deny"]);
         for r in ["Edit(//i/item.json)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
@@ -539,6 +584,22 @@ mod tests {
     }
 
     #[test]
+    fn git_in_the_session_reaches_github_over_https_with_gh_and_gh_stack_loads() {
+        let t = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").args(args).current_dir(t.path()).envs(git_env(&Tools::current())).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@github.com:acme/api.git"]);
+        assert_eq!(git(&["ls-remote", "--get-url", "origin"]), "https://github.com/acme/api.git", "not SSH, which the sandbox blocks");
+        let helpers = git(&["config", "--get-all", "credential.https://github.com.helper"]);
+        assert!(helpers.ends_with("auth git-credential"), "{helpers}");
+        // gh's extensions (gh stack) are readable to shell commands.
+        assert!(TOOL_CONFIGS.contains(&".local/share/gh"));
+    }
+
+    #[test]
     fn the_item_session_researches_builds_and_changes_the_doc_only_through_its_tools() {
         let v = settings();
         let deny = strs(&v["permissions"]["deny"]);
@@ -552,9 +613,9 @@ mod tests {
         let sb_deny = strs(&v["sandbox"]["filesystem"]["denyWrite"]);
         assert!(sb_deny.contains(&"/d/doc.md".into()) && sb_deny.contains(&"/d/brief.md".into()) && sb_deny.contains(&"/i/history.git".into()), "{sb_deny:?}");
         let pre = &v["hooks"]["PreToolUse"];
-        assert_eq!((pre[0]["matcher"].as_str(), pre[1]["matcher"].as_str()), (Some("Bash"), Some("mcp__docket__start_agent")), "{pre}");
-        let may_start = pre[1]["hooks"][0]["command"].as_str().unwrap();
-        assert!(may_start.ends_with(" hook may-start --root '/r' --item 's-abc'"), "{may_start}");
+        assert_eq!((pre[0]["matcher"].as_str(), pre[1]["matcher"].as_str()), (Some("Bash"), Some("ExitPlanMode")), "{pre}");
+        assert!(pre[1]["hooks"][0]["command"].as_str().unwrap().contains("plan_hook.py"), "{pre}");
+        assert_eq!(v["hooks"]["PermissionRequest"], json!([pre[1]]), "the same hook answers Claude's plan approval");
     }
 
     #[test]
@@ -567,7 +628,7 @@ mod tests {
         }
         // Its shell commands can't write the worktree either; it's still readable.
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/d/plan.json", "/i/history.git"]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/d/plan.md", "/d/.presented-plan.md", "/i/history.git"]));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["sandbox"]["failIfUnavailable"], true);
     }
@@ -576,7 +637,7 @@ mod tests {
     fn the_default_agents_merge_and_publish_nothing() {
         let build = settings();
         let (ask, deny) = (strs(&build["permissions"]["ask"]), strs(&build["permissions"]["deny"]));
-        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)", "Bash(git push:*)"] {
+        for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)"] {
             assert!(ask.contains(&r.to_string()) && !deny.contains(&r.to_string()), "{r}: {ask:?}");
         }
         let plan = settings_with(&planner());
@@ -588,6 +649,60 @@ mod tests {
         // Both read GitHub's API without a dialog; the hook asks before a call that writes.
         assert!(strs(&plan["permissions"]["allow"]).contains(&"Bash(gh api:*)".into()));
         assert!(!strs(&plan["permissions"]["ask"]).contains(&"Bash(gh api:*)".into()));
+    }
+
+    #[test]
+    fn the_session_runs_in_the_items_mode_not_its_agents() {
+        for m in ["plan", "acceptEdits", "default"] {
+            let v = settings_as(&with_settings(json!({ "permissions": { "defaultMode": "bypassPermissions" } })), m);
+            assert_eq!(v["permissions"]["defaultMode"], m);
+        }
+        // Plans are written in the item's data folder, which the session can reach.
+        assert_eq!(settings()["plansDirectory"], ".plans");
+    }
+
+    #[test]
+    fn the_plan_claude_presents_becomes_the_plan_doc_and_waits_for_you() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t);
+        let data = store.docket_item_dir("web", "manual-aaaaaaaaaaaa");
+        let pre = v["hooks"]["PreToolUse"][1]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let event = json!({ "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_input": { "plan": "# Plan\n\nDo it." } });
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&pre, &event.to_string())).unwrap();
+        // Docket records it as Claude's version of the plan (`itemdoc::record_external`).
+        assert_eq!(std::fs::read_to_string(data.join(crate::itemdoc::PRESENTED)).unwrap(), "# Plan\n\nDo it.\n");
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("wait"), "{out}");
+        // An empty plan is sent back.
+        let event = json!({ "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_input": { "plan": " " } });
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&pre, &event.to_string())).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(std::fs::read_to_string(data.join(crate::itemdoc::PRESENTED)).unwrap(), "# Plan\n\nDo it.\n", "kept");
+        // Before you approve, Claude's approval step isn't answered (it never gets there anyway).
+        let ask = json!({ "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "tool_input": { "plan": "# Plan" } });
+        assert_eq!(run_hook_with(&pre, &ask.to_string()).trim(), "");
+    }
+
+    #[test]
+    fn once_you_approve_the_same_session_leaves_plan_mode_in_your_mode() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, v) = flow_item(&t);
+        let slug = "manual-aaaaaaaaaaaa";
+        let data = store.docket_item_dir("web", slug);
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        let cmd = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let input = json!({ "plan": "# Plan\n\nDo it.", "planFilePath": "/d/.plans/p.md" });
+        // PreToolUse lets the call through, and doesn't present it again.
+        let pre = json!({ "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_input": input });
+        assert_eq!(run_hook_with(&cmd, &pre.to_string()).trim(), "");
+        assert!(!data.join(crate::itemdoc::PRESENTED).exists());
+        // PermissionRequest approves it, with its own input, and switches the session's mode.
+        let ask = json!({ "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "tool_input": input });
+        let out: serde_json::Value = serde_json::from_str(&run_hook_with(&cmd, &ask.to_string())).unwrap();
+        let d = &out["hookSpecificOutput"]["decision"];
+        assert_eq!(d["behavior"], "allow");
+        assert_eq!(d["updatedInput"], input);
+        assert_eq!(d["updatedPermissions"], json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));
     }
 
     #[test]
@@ -716,11 +831,9 @@ mod tests {
         assert!(deny.contains(&format!("Edit({})", rule_path(&item.join("history.git/**")))), "{deny:?}");
         assert!(!deny.iter().any(|r| r.starts_with("Write(")), "Edit rules cover Write; Write rules never match: {deny:?}");
         assert!(!store.bin_dir().join("doc_guard.py").exists());
-        // No session can widen its own agent or the worker's rules, in any docket.
-        let dockets = store.dockets_dir().join("*");
-        for p in [dockets.join("agents/**"), dockets.join("worker.md")] {
-            assert!(deny.contains(&format!("Edit({})", rule_path(&p))), "{p:?}: {deny:?}");
-        }
+        // No session can widen its own agent, in any docket.
+        let p = store.dockets_dir().join("*").join("agents/**");
+        assert!(deny.contains(&format!("Edit({})", rule_path(&p))), "{p:?}: {deny:?}");
     }
 
     #[test]
@@ -861,44 +974,13 @@ mod tests {
         // Where the item doc is, so prompts can just say "the item doc", and how to change it.
         assert!(out.contains(&format!("The item doc is {}", item.join("doc.md").display())), "{out}");
         assert!(out.contains("`edit_doc`") && out.contains("`write_doc`") && out.contains("`read_doc`"), "{out}");
-        assert!(out.contains("## Existing work") && out.contains("no terminal") && out.contains("`start_agent`"), "{out}");
-        assert!(out.contains("don't search code") && !out.contains("Grep"), "code research is an agent's: {out}");
-        assert!(out.contains("You have proposed no worker plan and started no worker tasks yet."), "{out}");
-        assert!(out.contains("`propose_plan`") && out.contains("only as tasks of the approved plan"), "{out}");
+        assert!(out.contains("## Existing work"), "{out}");
+        assert!(out.contains(&format!("The plan is {}", item.join("plan.md").display())) && out.contains("ExitPlanMode"), "{out}");
+        assert!(!out.contains("worker") && !out.contains("propose_plan") && !out.contains("start_agent"), "{out}");
         assert!(out.contains("kind=\"question\"") && out.contains("conclusions"), "{out}");
         assert!(out.contains("`reply_comment`") && out.contains("Only the user resolves"), "{out}");
         // No GitHub tags: nothing to say about existing PRs.
         assert!(!out.contains("closedByPullRequestsReferences") && !out.contains("Existing work on"), "{out}");
-    }
-
-    #[test]
-    fn a_restarted_worker_is_told_its_tasks() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
-        store.init().unwrap();
-        let item = store.item_dir("s-abc");
-        std::fs::create_dir_all(&item).unwrap();
-        std::fs::write(item.join("item.json"), r#"{"title":"Fix retry loop","status":"in_progress"}"#).unwrap();
-        crate::tasks::add(&store, "s-abc", "plan", "Find the existing PRs.\nThen plan.", vec!["Retries stop".into()], 1).unwrap();
-        crate::tasks::add(&store, "s-abc", "build", "Build it.", vec![], 2).unwrap();
-        crate::tasks::update(&store, "s-abc", "t1", |t| (t.state, t.summary) = (crate::tasks::State::Done, "Plan is in the doc.".into())).unwrap();
-        let p = write_settings(&store, &Tools::current(), "s-abc", &agent(), &item, &[]).unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
-        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
-        assert!(out.contains("you may have been restarted") && out.contains("`list_tasks`"), "{out}");
-        assert!(out.contains("- t1 (plan, done): Find the existing PRs. Criteria: Retries stop. Last report: Plan is in the doc."), "{out}");
-        assert!(out.contains("- t2 (build, running): Build it."), "{out}");
-        assert!(!out.contains("Worker plan version"), "no plan yet: {out}");
-
-        // With a plan: its approval, and what each planned task waits for.
-        let plan = vec![crate::tasks::PlannedTask { id: "t3".into(), agent: "build".into(), instructions: "Test it.".into(), criteria: vec![], depends_on: vec!["t2".into()] }];
-        crate::tasks::set_plan(&store, "s-abc", plan, crate::flow::Author::Claude, &["build".into()]).unwrap();
-        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
-        assert!(out.contains("Worker plan version 1: waiting for the user to approve it."), "{out}");
-        assert!(out.contains("- t3 (build, planned): Test it. Waits for: t2."), "{out}");
-        crate::tasks::approve(&store, "s-abc", 1).unwrap();
-        let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
-        assert!(out.contains("Worker plan version 1: approved by the user"), "{out}");
     }
 
     #[test]
@@ -918,7 +1000,7 @@ mod tests {
         let issue = context(r#"{"repo":"acme/web","issue":"42","kind":"issue"}"#);
         assert!(issue.contains("Existing work on issue #42 in acme/web"), "{issue}");
         assert!(issue.contains("gh issue view 42 -R acme/web --json closedByPullRequestsReferences"), "{issue}");
-        assert!(issue.contains("repos/acme/web/issues/42/timeline") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
+        assert!(issue.contains("gh pr list -R acme/web --state all --search 42") && issue.contains("gh pr diff <number> -R acme/web"), "{issue}");
         let pr = context(r#"{"repo":"acme/web","pr":"7","kind":"pr"}"#);
         assert!(pr.contains("this item is pull request #7 in acme/web") && pr.contains("gh pr diff 7 -R acme/web"), "{pr}");
     }

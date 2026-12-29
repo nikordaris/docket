@@ -1,14 +1,15 @@
-// The brief: the doc you write to start an item's work with its worker, holding intent and
+// The brief: the doc you write to start an item's work with its Claude session, holding intent and
 // context (see `brief.md` in `src-tauri/src/itemdoc.rs`). It starts as the source's copy of the item.
-// You edit it here, saved as versions, and Submit brief sends it to the worker. The first submit starts
-// the worker with the whole brief; later ones send what changed since the last submit, which is
-// highlighted here until you submit it.
+// You edit it here, saved as versions, and Submit brief sends it to the session. The first submit starts
+// the session with the whole brief; later ones send what changed since the last submit, which is
+// highlighted here until you submit it. Once Claude has presented a plan, the brief is read-only:
+// the steps go one way, and only Start over goes back (`lib/flow.ts`).
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
-import { briefChanged } from "./lib/flow";
+import { briefChanged, briefSubmitted, stepPassed } from "./lib/flow";
 import { api, type Flow } from "./lib/api";
 import { FileEditor } from "./FileEditor";
 import type { FileTab } from "./lib/files";
@@ -18,6 +19,8 @@ export function BriefPane(props: {
   flow: Flow;
   /** The brief was saved or submitted: read the flow again. */
   onChanged: () => void;
+  /** The brief was submitted: Claude plans next. */
+  onSubmitted?: () => void;
 }) {
   const { slug, flow } = props;
   const text = flow.brief ?? "";
@@ -55,16 +58,18 @@ export function BriefPane(props: {
     }
   };
   const save = () => (draft === null ? Promise.resolve() : run(() => api.saveBrief(slug, draft)));
-  const submit = () => run(() => api.submitBrief(slug, draft ?? text));
+  const submit = () => run(() => api.submitBrief(slug, draft ?? text).then(() => props.onSubmitted?.()));
 
-  const pending = draft !== null ? draft !== flow.briefSubmitted : briefChanged(flow) || !flow.started;
-  const state = !flow.started
-    ? "Not submitted: the worker starts when you submit the brief."
-    : flow.briefSubmitted === null
-      ? "Not submitted yet."
+  const passed = stepPassed(flow, "brief");
+  const submitted = briefSubmitted(flow);
+  const pending = draft !== null ? draft !== flow.briefSubmitted : briefChanged(flow) || !submitted;
+  const state = passed
+    ? "Claude planned from this brief. It's read-only now: Start over to change it."
+    : !submitted
+      ? "Not submitted: Claude starts planning when you submit the brief."
       : briefChanged(flow)
         ? "Changed since you submitted it."
-        : "Submitted to the worker.";
+        : "Submitted to Claude.";
   const tab: FileTab | null =
     draft === null ? null : { path: "brief.md", label: "brief.md", content: draft, saved: text, readOnly: false, diskChanged: null, problem: null };
 
@@ -73,7 +78,7 @@ export function BriefPane(props: {
       <div className="doc-tools">
         <span className="muted">{state}</span>
         {error && <span className="error">{error}</span>}
-        {draft === null ? (
+        {passed ? null : draft === null ? (
           <button onClick={() => setDraft(text)} title="Edit the brief's Markdown; saving makes a new version">
             Edit
           </button>
@@ -87,18 +92,20 @@ export function BriefPane(props: {
             </button>
           </>
         )}
-        <button
-          className="primary"
-          onClick={submit}
-          disabled={busy || !pending || !(draft ?? text).trim()}
-          title={
-            flow.started
-              ? "Send the worker what changed in the brief since you last submitted it"
-              : "Start the item's worker with this brief: it plans the work and runs agents to do it"
-          }
-        >
-          {busy ? "Submitting…" : "Submit brief"}
-        </button>
+        {!passed && (
+          <button
+            className="primary"
+            onClick={submit}
+            disabled={busy || !pending || !(draft ?? text).trim()}
+            title={
+              submitted
+                ? "Send Claude what changed in the brief since you last submitted it"
+                : "Start the item's Claude session with this brief: it plans the work in plan mode for you to approve"
+            }
+          >
+            {busy ? "Submitting…" : "Submit brief"}
+          </button>
+        )}
       </div>
       {tab ? (
         <FileEditor tab={tab} onEdit={setDraft} onSave={save} onReload={() => {}} onKeep={() => {}} onSelect={() => {}} />

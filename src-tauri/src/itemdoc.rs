@@ -1,7 +1,7 @@
 //! The item doc: one versioned Markdown doc per item, `doc.md` in the item's data folder.
 //!
-//! The user and the item's session share it for the item's whole life: it starts as a plan and
-//! becomes the record of the work. It's free-form Markdown for people and AI to read; Docket
+//! The user and the item's session share it once the plan is approved: it's the record of the work, beside
+//! the plan (`plan.md`) that came before it. It's free-form Markdown for people and AI to read; Docket
 //! doesn't parse it. Anything the app needs as data (status, criteria, evidence) comes through
 //! Docket's MCP tools instead.
 //!
@@ -9,7 +9,7 @@
 //!
 //! Every change is a version: a commit in a bare git repo in Docket's state,
 //! `items/<slug>/history.git`, whose work tree is the data folder and which tracks only three
-//! files: `doc.md`, the brief (`brief.md`) and the worker plan (`plan.json`). Each commit holds one
+//! files: `doc.md`, the plan (`plan.md`) and the brief (`brief.md`). Each commit holds one
 //! of them, and each one's history is its own (`git log -- <file>`, [`versions`]).
 //! Each commit's author is who made the change ([`Author`]: `You` or `Claude`), so `git blame`
 //! says who wrote each line. Reverting restores an old version's text as a new version; history
@@ -18,11 +18,13 @@
 //!
 //! # Who writes it
 //!
-//! - **You:** the app's editor ([`write`]), a restore ([`restore`]), Start over, which removes the
-//!   doc and every other doc but the brief as versions ([`clear`]), or any other editor. The app
-//!   watches the file and records a change it didn't make as yours ([`record_external`]).
-//! - **Claude:** only through the MCP tools `write_doc` and `edit_doc`. Item sessions can't edit
-//!   the file or the history directly (`hooks.rs` locks both).
+//! The item doc and the plan are written the same way ([`write_file`], [`edit_file`]):
+//!
+//! - **You:** the app's editor, a restore ([`restore_file`]), Start over, which removes every
+//!   doc but the brief as versions ([`clear`]), or any other editor. The app watches the files and
+//!   records a change it didn't make as yours ([`record_external`]).
+//! - **Claude:** only through the MCP tools `write_doc` and `edit_doc` (`doc: "plan"` for the
+//!   plan). Item sessions can't edit the files or the history directly (`hooks.rs` locks both).
 //!
 //! Writes and the watcher take one lock, so a change is recorded under the right author even when
 //! the watcher sees the file before its commit.
@@ -31,23 +33,29 @@
 //!
 //! `brief.md` is the user's doc for starting the item's work: intent and context. It starts as
 //! the source's copy of the item (`item.md`, see [`ensure_brief`]), and the user edits it from
-//! there. Submitting it (`flow::submit_brief`) is what sends it to the worker. Only you write it:
+//! there. Submitting it (`flow::submit_brief`) is what sends it to the session. Only you write it:
 //! the app's editor ([`write_brief`]) or any other editor, which the watcher records as yours. No
 //! session edits it (`hooks.rs`), and no MCP tool writes it.
 //!
-//! # The worker plan
+//! # One way
 //!
-//! The plan itself is `tasks.json` (`tasks.rs`). Each time it changes, Docket writes the planned
-//! tasks to `plan.json` and records it as a version ([`record_plan`]), by the worker or by you, with
-//! the plan's version number in the summary ("Version 3: …"). So the plan has a history like the
-//! docs; restoring one proposes it again as your edit (`app::restore_doc`). `plan.json` is a record,
-//! not the source: nothing reads it back except history, and sessions can't edit it.
+//! The steps go Brief → Plan → Review, and each doc is read-only once the next step starts
+//! ([`check_writable`]): the brief once there's a plan, the plan once you approve it. Every later
+//! round happens on the item doc. Start over ([`clear`], `flow::reset`) is the only way back.
+//!
+//! # The plan
+//!
+//! `plan.md` is the session's plan for the item's work, in Markdown: approach, criteria, decisions.
+//! The session presents it in Claude's plan mode after researching the brief (`plan_hook.py` saves
+//! it here, as a version by Claude), and the user edits it and comments on it (its threads are in
+//! `flow.rs`) until they approve it. The approval is `flow::Flow::mode`, not in this file.
 //!
 //! # Migration
 //!
 //! Items from before had `plan.md` and `artifact.md`. [`ensure`] moves them into `doc.md` once,
 //! plan then Artifact, word for word, so comment threads on either still find their text; their
-//! threads move to `doc.md` (see `flow::migrate`).
+//! threads move to `doc.md` (see `flow::migrate`). Only an item with no history yet is moved: the
+//! `plan.md` of today is written through the history, so it's never taken for an old one.
 use crate::flow::Author;
 use crate::store::{write_atomic, Store};
 use crate::tools::Tools;
@@ -59,8 +67,11 @@ use std::process::Command;
 pub const DOC: &str = "doc.md";
 /// The brief's file name, beside the item doc.
 pub const BRIEF: &str = "brief.md";
-/// Each version of the worker plan, as Docket recorded it (`tasks::PlannedTask`s), beside the doc.
-pub const PLAN: &str = "plan.json";
+/// The plan's file name, beside the item doc.
+pub const PLAN: &str = "plan.md";
+/// Where `plan_hook.py` leaves the plan Claude presented, beside `plan.md`, for
+/// [`record_external`] to record as Claude's version of the plan.
+pub const PRESENTED: &str = ".presented-plan.md";
 
 /// Whether `file` is one of the docs this history keeps.
 pub fn check_file(file: &str) -> Result<(), String> {
@@ -109,7 +120,12 @@ fn author_of(name: &str) -> Author {
 
 /// The doc's path: in the item's data folder.
 pub fn path(store: &Store, slug: &str) -> PathBuf {
-    crate::flow::doc_dir(store, slug).join(DOC)
+    file_path(store, slug, DOC)
+}
+
+/// The path of one of the docs (`DOC`, `PLAN` or `BRIEF`).
+pub fn file_path(store: &Store, slug: &str, file: &str) -> PathBuf {
+    crate::flow::doc_dir(store, slug).join(file)
 }
 
 pub fn history_dir(store: &Store, slug: &str) -> PathBuf {
@@ -141,7 +157,12 @@ fn run(mut c: Command) -> Result<String, String> {
 
 /// The doc's text, if it has one.
 pub fn read(store: &Store, slug: &str) -> Option<String> {
-    std::fs::read_to_string(path(store, slug)).ok()
+    read_file(store, slug, DOC)
+}
+
+/// One of the docs' text, if it has one.
+pub fn read_file(store: &Store, slug: &str, file: &str) -> Option<String> {
+    std::fs::read_to_string(file_path(store, slug, file)).ok()
 }
 
 /// Make the history if it's missing, and move an older item's plan and Artifact into the doc.
@@ -163,7 +184,7 @@ fn ensure_locked(tools: &Tools, store: &Store, slug: &str) -> Result<(), String>
     let doc = dir.join(DOC);
     let olds: Vec<(&str, String)> =
         OLD_DOCS.iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok().map(|t| (*n, t))).collect();
-    if !doc.exists() && !olds.is_empty() {
+    if !doc.exists() && !olds.is_empty() && head(tools, store, slug).is_none() {
         let text = olds.iter().map(|(_, t)| t.trim_end().to_string()).collect::<Vec<_>>().join("\n\n") + "\n";
         write_atomic(&doc, text.as_bytes()).map_err(|e| e.to_string())?;
         let names = olds.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" and ");
@@ -214,10 +235,40 @@ fn commit_file(tools: &Tools, store: &Store, slug: &str, file: &str, author: Aut
 /// Write the doc as `author` and record it as a version. Returns the version, or `None` when the
 /// text didn't change.
 pub fn write(tools: &Tools, store: &Store, slug: &str, text: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    write_file(tools, store, slug, DOC, text, author, summary)
+}
+
+/// Write the item doc or the plan (`file`) as `author`, as a version.
+pub fn write_file(tools: &Tools, store: &Store, slug: &str, file: &str, text: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
+    check_shared(file)?;
+    check_writable(store, slug, file)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
-    write_atomic(&path(store, slug), text.as_bytes()).map_err(|e| e.to_string())?;
-    commit(tools, store, slug, author, summary)
+    write_atomic(&file_path(store, slug, file), text.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, file, author, summary)
+}
+
+/// The item's steps go one way, Brief → Plan → Review, and each step's doc is read-only once the
+/// next one starts: the brief once there's a plan, the plan once you approve it. From then on the
+/// work changes through the item doc. Only Start over goes back.
+pub fn check_writable(store: &Store, slug: &str, file: &str) -> Result<(), String> {
+    let approved = crate::flow::read(store, slug).mode.is_some();
+    match file {
+        BRIEF if approved || file_path(store, slug, PLAN).exists() => {
+            Err("the plan was made from this brief, so it's read-only now. Start over to change it".into())
+        }
+        PLAN if approved => Err("you approved this plan, so it's read-only now: change the work through the item doc on Review, or start over".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The docs the user and Claude both write: the item doc and the plan.
+fn check_shared(file: &str) -> Result<(), String> {
+    if [DOC, PLAN].contains(&file) {
+        Ok(())
+    } else {
+        Err(format!("`{file}` isn't the item doc or the plan"))
+    }
 }
 
 /// Start the item over: remove every doc in its history but the brief, each as a version by you.
@@ -247,9 +298,17 @@ pub fn clear(tools: &Tools, store: &Store, slug: &str) -> Result<(), String> {
 
 /// Replace `old` with `new` in the doc, as Claude. `old` must appear exactly once unless `all`.
 pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all: bool, summary: &str) -> Result<Option<Version>, String> {
+    edit_file(tools, store, slug, DOC, old, new, all, summary)
+}
+
+/// [`edit`] for the item doc or the plan (`file`).
+#[allow(clippy::too_many_arguments)]
+pub fn edit_file(tools: &Tools, store: &Store, slug: &str, file: &str, old: &str, new: &str, all: bool, summary: &str) -> Result<Option<Version>, String> {
+    check_shared(file)?;
+    check_writable(store, slug, file)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
-    let text = read(store, slug).unwrap_or_default();
+    let text = read_file(store, slug, file).unwrap_or_default();
     if old.is_empty() {
         return Err("`old` is empty: use write_doc to replace the whole doc".into());
     }
@@ -261,20 +320,29 @@ pub fn edit(tools: &Tools, store: &Store, slug: &str, old: &str, new: &str, all:
         return Err(format!("`old` is in the doc {n} times; give more context, or set `all`"));
     }
     let next = if all { text.replace(old, new) } else { text.replacen(old, new, 1) };
-    write_atomic(&path(store, slug), next.as_bytes()).map_err(|e| e.to_string())?;
-    commit(tools, store, slug, Author::Claude, summary)
+    write_atomic(&file_path(store, slug, file), next.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, file, Author::Claude, summary)
 }
 
 /// The file changed on disk: if it isn't the latest version, it was someone outside Docket's own
-/// writes, which is you (sessions can't edit it). Returns whether a version was recorded.
+/// writes, which is you (sessions can't edit it). A plan Claude presented ([`PRESENTED`]) is
+/// Claude's. Returns whether a version was recorded.
 pub fn record_external(tools: &Tools, store: &Store, slug: &str) -> Result<bool, String> {
     let _g = lock();
     if !history_dir(store, slug).join("HEAD").exists() {
         return Ok(false);
     }
     let doc = path(store, slug).exists() && commit(tools, store, slug, Author::You, "Edited the doc")?.is_some();
+    let presented = file_path(store, slug, PLAN).with_file_name(PRESENTED);
+    let mut claude = false;
+    if let Ok(text) = std::fs::read_to_string(&presented) {
+        write_atomic(&file_path(store, slug, PLAN), text.as_bytes()).map_err(|e| e.to_string())?;
+        claude = commit_file(tools, store, slug, PLAN, Author::Claude, "Presented the plan")?.is_some();
+        let _ = std::fs::remove_file(&presented);
+    }
+    let plan = file_path(store, slug, PLAN).exists() && commit_file(tools, store, slug, PLAN, Author::You, "Edited the plan")?.is_some();
     let brief = brief_path(store, slug).exists() && commit_file(tools, store, slug, BRIEF, Author::You, "Edited the brief")?.is_some();
-    Ok(doc || brief)
+    Ok(doc || claude || plan || brief)
 }
 
 /// Every version, newest first.
@@ -334,6 +402,19 @@ pub fn file_at(tools: &Tools, store: &Store, slug: &str, file: &str, id: &str) -
     run(c).map_err(|_| format!("no version `{id}` of {file}"))
 }
 
+/// Your edits to the item doc since Claude last wrote it: the doc as Claude last wrote it, and as it
+/// is now. `None` when the latest version isn't yours, or Claude never wrote it.
+pub fn your_edits(tools: &Tools, store: &Store, slug: &str) -> Option<(String, String)> {
+    let all = versions(tools, store, slug, DOC).ok()?;
+    if all.first()?.author != Author::You {
+        return None;
+    }
+    let claude = all.iter().find(|v| v.author == Author::Claude)?;
+    let before = file_at(tools, store, slug, DOC, &claude.id).ok()?;
+    let now = read(store, slug)?;
+    (before != now).then_some((before, now))
+}
+
 /// Every version of `file`, newest first.
 pub fn versions(tools: &Tools, store: &Store, slug: &str, file: &str) -> Result<Vec<Version>, String> {
     check_file(file)?;
@@ -344,29 +425,33 @@ pub fn versions(tools: &Tools, store: &Store, slug: &str, file: &str) -> Result<
     log(tools, store, slug, file)
 }
 
-/// Record a version of the worker plan, `plan` (as JSON), by `author`. Docket alone calls it, each
-/// time the plan changes (`tasks::set_plan`); no change, no version.
-pub fn record_plan(tools: &Tools, store: &Store, slug: &str, plan: &str, author: Author, summary: &str) -> Result<Option<Version>, String> {
-    let _g = lock();
-    ensure_locked(tools, store, slug)?;
-    write_atomic(&crate::flow::doc_dir(store, slug).join(PLAN), plan.as_bytes()).map_err(|e| e.to_string())?;
-    commit_file(tools, store, slug, PLAN, author, summary)
-}
-
 /// Restore version `id` as a new version by you. History stays as it was.
 pub fn restore(tools: &Tools, store: &Store, slug: &str, id: &str) -> Result<Option<Version>, String> {
-    let text = at(tools, store, slug, id)?;
-    write(tools, store, slug, &text, Author::You, &format!("Restored version {}", &id[..7]))
+    restore_file(tools, store, slug, DOC, id)
+}
+
+/// [`restore`] for the item doc or the plan (`file`).
+pub fn restore_file(tools: &Tools, store: &Store, slug: &str, file: &str, id: &str) -> Result<Option<Version>, String> {
+    let text = file_at(tools, store, slug, file, id)?;
+    write_file(tools, store, slug, file, &text, Author::You, &format!("Restored version {}", &id[..7]))
 }
 
 /// Who wrote each line of the latest version.
 pub fn authors(tools: &Tools, store: &Store, slug: &str) -> Vec<Author> {
+    authors_of(tools, store, slug, DOC)
+}
+
+/// Who wrote each line of `file`'s latest version.
+pub fn authors_of(tools: &Tools, store: &Store, slug: &str, file: &str) -> Vec<Author> {
     let _g = lock();
+    if !file_path(store, slug, file).exists() {
+        return vec![];
+    }
     if head(tools, store, slug).is_none() {
         return vec![];
     }
     let mut c = git(tools, store, slug);
-    c.args(["blame", "--line-porcelain", "HEAD", "--", DOC]);
+    c.args(["blame", "--line-porcelain", "HEAD", "--", file]);
     run(c)
         .map(|out| out.lines().filter_map(|l| l.strip_prefix("author ")).map(author_of).collect())
         .unwrap_or_default()
@@ -405,6 +490,7 @@ pub fn ensure_brief(tools: &Tools, store: &Store, slug: &str) -> Result<(), Stri
 
 /// Write the brief as you, as a version. `None` when the text didn't change.
 pub fn write_brief(tools: &Tools, store: &Store, slug: &str, text: &str) -> Result<Option<Version>, String> {
+    check_writable(store, slug, BRIEF)?;
     let _g = lock();
     ensure_locked(tools, store, slug)?;
     write_atomic(&brief_path(store, slug), text.as_bytes()).map_err(|e| e.to_string())?;
@@ -456,6 +542,19 @@ mod tests {
     }
 
     #[test]
+    fn your_edits_are_what_changed_since_claude_last_wrote_the_doc() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write(&tools, &store, slug, "# Built\n\nA queue.\n", Author::Claude, "Built it").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), None, "Claude wrote it last");
+        write(&tools, &store, slug, "# Built\n\nA queue, with retries.\n", Author::You, "Edited").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), Some(("# Built\n\nA queue.\n".into(), "# Built\n\nA queue, with retries.\n".into())));
+        write(&tools, &store, slug, "# Built\n\nA queue, with retries.\n\nAdded retries.\n", Author::Claude, "Fixed").unwrap();
+        assert_eq!(your_edits(&tools, &store, slug), None, "Claude took them in");
+    }
+
+    #[test]
     fn the_brief_starts_from_the_item_and_has_its_own_history() {
         let t = tempfile::tempdir().unwrap();
         let (store, slug) = item(&t);
@@ -481,6 +580,25 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_claude_presented_is_recorded_as_claudes() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write(&tools, &store, slug, "# Notes\n", Author::Claude, "Wrote the doc").unwrap();
+        let presented = file_path(&store, slug, PLAN).with_file_name(PRESENTED);
+        std::fs::write(&presented, "# Plan\n\nDo it.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert!(!presented.exists(), "taken");
+        assert_eq!(std::fs::read_to_string(file_path(&store, slug, PLAN)).unwrap(), "# Plan\n\nDo it.\n");
+        let v = versions(&tools, &store, slug, PLAN).unwrap();
+        assert_eq!((v[0].author, v[0].summary.as_str()), (Author::Claude, "Presented the plan"));
+        // Then you edit it: yours.
+        std::fs::write(file_path(&store, slug, PLAN), "# Plan\n\nDo it well.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert_eq!(versions(&tools, &store, slug, PLAN).unwrap()[0].author, Author::You);
+    }
+
+    #[test]
     fn an_item_with_no_copy_starts_its_brief_from_its_title() {
         let t = tempfile::tempdir().unwrap();
         let (store, slug) = item(&t);
@@ -490,24 +608,70 @@ mod tests {
     }
 
     #[test]
+    fn each_step_is_read_only_once_the_next_starts_until_start_over() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        write_brief(&tools, &store, slug, "# Brief\n").unwrap();
+        write_file(&tools, &store, slug, PLAN, "# Plan\n", Author::Claude, "").unwrap();
+        assert!(write_brief(&tools, &store, slug, "# Other\n").unwrap_err().contains("Start over"), "a plan: the brief is done");
+        write_file(&tools, &store, slug, PLAN, "# Plan, refined\n", Author::You, "").unwrap();
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        assert!(write_file(&tools, &store, slug, PLAN, "# Plan 3\n", Author::Claude, "").unwrap_err().contains("read-only"));
+        assert!(edit_file(&tools, &store, slug, PLAN, "Plan", "Plot", false, "").unwrap_err().contains("read-only"));
+        write(&tools, &store, slug, "# Built\n", Author::Claude, "").unwrap();
+        write(&tools, &store, slug, "# Built, more\n", Author::You, "").unwrap();
+        // Start over goes back to the brief.
+        clear(&tools, &store, slug).unwrap();
+        crate::flow::reset(&store, slug).unwrap();
+        write_brief(&tools, &store, slug, "# Again\n").unwrap();
+    }
+
+    #[test]
     fn clearing_removes_every_doc_but_the_brief_and_keeps_their_history() {
         let t = tempfile::tempdir().unwrap();
         let (store, slug) = item(&t);
         let tools = Tools::current();
         clear(&tools, &store, slug).unwrap();
         assert!(history(&tools, &store, slug).unwrap().is_empty(), "no doc, nothing to do");
-        let v1 = write(&tools, &store, slug, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
-        record_plan(&tools, &store, slug, "[]\n", Author::Claude, "Version 1").unwrap();
         write_brief(&tools, &store, slug, "# Brief\n").unwrap();
+        let v1 = write(&tools, &store, slug, "# Notes\n", Author::Claude, "Wrote the doc").unwrap().unwrap();
+        let p1 = write_file(&tools, &store, slug, PLAN, "# Plan\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
+        // A doc an older Docket kept (the plan's record, plan.json) goes too.
+        std::fs::write(crate::flow::doc_dir(&store, slug).join("plan.json"), "[]\n").unwrap();
+        commit_file(&tools, &store, slug, "plan.json", Author::Claude, "Version 1").unwrap();
         clear(&tools, &store, slug).unwrap();
-        let h = history(&tools, &store, slug).unwrap();
-        assert_eq!((h[0].author, h[0].summary.as_str()), (Author::You, "Started the item over"));
-        assert_eq!(versions(&tools, &store, slug, PLAN).unwrap()[0].summary, "Started the item over");
-        assert!(read(&store, slug).is_none() && !crate::flow::doc_dir(&store, slug).join(PLAN).exists());
+        assert!(!crate::flow::doc_dir(&store, slug).join("plan.json").exists());
         assert_eq!(read_brief(&store, slug).unwrap(), "# Brief\n", "the brief stays");
-        assert_eq!(at(&tools, &store, slug, &v1.id).unwrap(), "# Plan\n");
+        let (h, ph) = (history(&tools, &store, slug).unwrap(), versions(&tools, &store, slug, PLAN).unwrap());
+        assert_eq!((h[0].author, h[0].summary.as_str()), (Author::You, "Started the item over"));
+        assert_eq!(ph[0].summary, "Started the item over");
+        assert!(read(&store, slug).is_none() && read_file(&store, slug, PLAN).is_none());
+        assert_eq!(at(&tools, &store, slug, &v1.id).unwrap(), "# Notes\n");
+        assert_eq!(file_at(&tools, &store, slug, PLAN, &p1.id).unwrap(), "# Plan\n");
         write(&tools, &store, slug, "# Again\n", Author::Claude, "").unwrap().unwrap();
         assert_eq!(history(&tools, &store, slug).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_plan_is_a_doc_of_its_own_that_both_sides_write() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, slug) = item(&t);
+        let tools = Tools::current();
+        let v1 = write_file(&tools, &store, slug, PLAN, "# Plan\n\nUse a queue.\n", Author::Claude, "Wrote the plan").unwrap().unwrap();
+        edit_file(&tools, &store, slug, PLAN, "a queue", "a stack", false, "Stack").unwrap();
+        assert_eq!(read_file(&store, slug, PLAN).unwrap(), "# Plan\n\nUse a stack.\n");
+        assert!(read(&store, slug).is_none() && history(&tools, &store, slug).unwrap().is_empty(), "the item doc has none of it");
+        std::fs::write(file_path(&store, slug, PLAN), "# Plan\n\nUse a stack.\nAnd retries.\n").unwrap();
+        assert!(record_external(&tools, &store, slug).unwrap());
+        assert_eq!(authors_of(&tools, &store, slug, PLAN), [Author::Claude, Author::Claude, Author::Claude, Author::You]);
+        restore_file(&tools, &store, slug, PLAN, &v1.id).unwrap();
+        let h = versions(&tools, &store, slug, PLAN).unwrap();
+        assert_eq!(h.iter().map(|v| v.author).collect::<Vec<_>>(), [Author::You, Author::You, Author::Claude, Author::Claude]);
+        assert!(write_file(&tools, &store, slug, BRIEF, "x", Author::Claude, "").is_err(), "only you write the brief");
+        // A plan.md written through the history is no older item's plan: it stays.
+        ensure(&tools, &store, slug).unwrap();
+        assert!(read_file(&store, slug, PLAN).is_some() && read(&store, slug).is_none());
     }
 
     #[test]

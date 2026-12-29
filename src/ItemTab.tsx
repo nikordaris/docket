@@ -1,28 +1,33 @@
 // An item's tab: a progress tracker through its three docs, Brief → Plan → Review (`lib/flow.ts`).
-// The brief is what you want (`BriefPane.tsx`); submitting it starts the item's worker. The plan is
-// the worker's graph of worker tasks (`PlanPane.tsx`), which you approve. Review is the item doc
-// (`DocPane.tsx`): what was built, the decisions and the evidence, with comment threads. The tracker
-// shows where each step stands and highlights the one that needs attention; every step can always be
-// opened and nothing locks, since work goes back and forth. Each step has its own history, behind its
-// History button. The source's copy of the item is its own viewer tab, and the item's sessions are in
-// the Claude panel (its Sessions switcher). A worker waiting on a dialog shows as "Answer" in the
+// The brief is what you want (`BriefPane.tsx`); submitting it starts the item's Claude session in
+// plan mode. The plan is what Claude presents, which you comment on to refine it and approve with
+// Claude's own choices (`PlanPane.tsx`). Review is the item doc (`ReviewPane.tsx`): what was built, the
+// decisions and the evidence, with comment threads. It opens once you approve the plan, shows
+// Building while Claude works, then waits for you to accept the work or keep building. Submitting
+// the brief moves you to the plan, and approving the plan to Review. The steps go one way, by the
+// item's docs (`lib/flow.ts`, `stage`): a step you've passed opens read-only, and only Start over
+// goes back. The tracker
+// shows where each step stands and highlights the one that needs attention. Each step has its own
+// history, behind its History button. Left of the steps, the item's source and id (`GH:#50`) link to
+// where it came from. The item's sessions are in the Claude panel (its Sessions switcher). A session waiting on a dialog shows as "Answer" in the
 // header, which brings it up in the panel.
 
 import { useEffect, useRef, useState } from "react";
-import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Item, type PlannedTask } from "./lib/api";
-import { DocPane } from "./DocPane";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { sourceLabel } from "./lib/tabs";
+import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Item } from "./lib/api";
 import { BriefPane } from "./BriefPane";
-import { PlanGraph, PlanPane } from "./PlanPane";
+import { PlanPane } from "./PlanPane";
+import { ReviewPane } from "./ReviewPane";
 import { History } from "./History";
-import { currentStep, openQuestions, openThreads, queued, shownView, stateFor, statusText, STEP_LABEL, stepState, VIEWS, type View } from "./lib/flow";
-import { awaitingApproval } from "./lib/plangraph";
+import { currentStep, stage, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
 import { sameTarget, type PanelTarget } from "./lib/panel";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
 const WRITING_MS = 20_000;
 
 /**
- * The item's pinned tab. Submitting the brief opens the item's worker and starts its work the first
+ * The item's pinned tab. Submitting the brief opens the item's session and starts its work the first
  * time. Only you switch the step.
  */
 export function ItemTab(props: {
@@ -36,6 +41,8 @@ export function ItemTab(props: {
   onShow: (t: PanelTarget) => void;
   /** A doc changed here (a save, submit or restore): read it again. */
   onChanged: () => void;
+  /** Approving the plan with clear context started a new session: attach the Claude panel to it. */
+  onRestarted?: () => void;
 }) {
   const { item, flow } = props;
   const [busy, setBusy] = useState(false);
@@ -44,7 +51,8 @@ export function ItemTab(props: {
   const shown = shownView(flow, props.view);
   const current = currentStep(flow);
   const status = stateFor(props.states, item);
-  const writing = useWriting(flow?.doc ?? null) && status === "working";
+  const writing = useWriting(flow ? flow.doc : undefined) && status === "working";
+  const writingPlan = useWriting(flow ? flow.plan : undefined) && status === "working";
   const worker: PanelTarget = { kind: "worker", slug: item.slug };
 
   const submit = async () => {
@@ -54,6 +62,7 @@ export function ItemTab(props: {
     try {
       await api.submitBrief(item.slug, flow.brief);
       props.onChanged();
+      open("plan");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -71,35 +80,53 @@ export function ItemTab(props: {
         <span className="item-title" title={item.title}>
           {item.title}
         </span>
-        {flow?.started && (
+        {status !== null && (
           <span className={`item-status ${status ?? ""}`}>
             <span className={`dot ${status === "working" ? "busy pulse" : status === "blocked" ? "err" : "ok"}`} />
             {statusText(status)}
           </span>
         )}
         {status === "blocked" && !sameTarget(props.shown, worker) && (
-          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's worker is waiting on a dialog: show it in the Claude panel">
+          <button className="item-chat primary" onClick={() => props.onShow(worker)} title="The item's session is waiting on a dialog: show it in the Claude panel">
             Answer
           </button>
         )}
       </header>
       <nav className="tracker" aria-label="Item progress">
+        {item.tags.url ? (
+          <button className="link item-source" onClick={() => openUrl(item.tags.url!)} title={`Open ${item.id} where it came from: ${item.tags.url}`}>
+            {sourceLabel(item)}
+          </button>
+        ) : (
+          <span className="item-source muted" title={item.id}>
+            {sourceLabel(item)}
+          </span>
+        )}
         <ol>
           {VIEWS.map((v, i) => {
-            const st = flow ? stepState(flow, v) : { text: "", done: false };
+            const st = flow ? stepState(flow, v, status) : { text: "", done: false, busy: false };
+            const locked = stepLocked(flow, v);
+            const doc = v === "plan" ? PLAN_DOC : ITEM_DOC;
+            const badges = flow && !locked && v !== "brief";
             return (
-              <li key={v} className={`track-step ${st.done ? "done" : ""} ${current === v ? "current" : ""}`}>
+              <li key={v} className={`track-step ${st.done ? "done" : ""} ${current === v ? "current" : ""} ${locked ? "locked" : ""}`}>
                 {i > 0 && <span className="track-line" aria-hidden />}
-                <button aria-current={shown === v ? "page" : undefined} className={shown === v ? "on" : ""} onClick={() => open(v)}>
+                <button
+                  aria-current={shown === v ? "page" : undefined}
+                  className={shown === v ? "on" : ""}
+                  onClick={() => open(v)}
+                  disabled={locked}
+                  title={locked ? "Review opens once you approve the plan, and Claude builds it" : undefined}
+                >
                   <span className="track-dot" aria-hidden>
                     {st.done ? "✓" : i + 1}
                   </span>
                   <span className="track-text">
                     <span className="track-label">
                       {STEP_LABEL[v]}
-                      {v === "review" && flow && writing && <span className="dot busy pulse" aria-label="Claude is writing" />}
-                      {v === "review" && flow && !!openThreads(flow) && <span className="count" title="Open threads">💬{openThreads(flow)}</span>}
-                      {v === "review" && flow && !!openQuestions(flow) && <span className="count question" title="Questions from Claude">?{openQuestions(flow)}</span>}
+                      {(st.busy || (badges && (v === "plan" ? writingPlan : writing))) && <span className="dot busy pulse" aria-label="Claude is at work" />}
+                      {badges && !!openThreads(flow, doc) && <span className="count" title="Open threads">💬{openThreads(flow, doc)}</span>}
+                      {badges && !!openQuestions(flow, doc) && <span className="count question" title="Questions from Claude">?{openQuestions(flow, doc)}</span>}
                     </span>
                     <span className="track-state">{st.text}</span>
                   </span>
@@ -109,8 +136,8 @@ export function ItemTab(props: {
           })}
         </ol>
         <span className="step-action">
-          {flow && !flow.started && shown !== "brief" && (
-            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's worker with the brief: it plans the work and runs agents to do it. After End session, submitting starts a new worker">
+          {flow && stage(flow) === "brief" && flow.briefSubmitted === null && shown !== "brief" && (
+            <button className="primary" onClick={submit} disabled={busy || !flow.brief?.trim()} title="Start the item's Claude session with the brief: it plans the work in plan mode for you to approve.">
               {busy ? "Submitting…" : "Submit brief"}
             </button>
           )}
@@ -125,32 +152,30 @@ export function ItemTab(props: {
           (history ? (
             <StepHistory step={shown} slug={item.slug} flow={flow} onChanged={props.onChanged} onDone={() => setHistory(false)} />
           ) : (
-            <Step step={shown} item={item} flow={flow} onChanged={props.onChanged} />
+            <Step step={shown} item={item} flow={flow} status={status} onChanged={props.onChanged} onRestarted={props.onRestarted} onAdvance={open} />
           ))}
       </div>
     </div>
   );
 }
 
-function Step({ step, item, flow, onChanged }: { step: View; item: Item; flow: Flow; onChanged: () => void }) {
-  if (step === "brief") return <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} />;
-  if (step === "plan") return <PlanPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} />;
-  return (
-    <DocPane
-      key={item.slug}
-      slug={item.slug}
-      text={flow.doc}
-      empty={
-        flow.started
-          ? "Review: what the worker built, the decisions behind it and the evidence for each criterion, as it works."
-          : "Review: what the worker built and why, shared by you and Claude. Submit the brief to start, or write it yourself."
-      }
-      seen={flow.seen}
-      authors={flow.authors}
-      threads={flow.threads}
-      queued={queued(flow)}
-    />
-  );
+function Step(props: {
+  step: View;
+  item: Item;
+  flow: Flow;
+  status: AgentState["status"] | null;
+  onChanged: () => void;
+  onRestarted?: () => void;
+  /** A submit moved the work on: show the next step. */
+  onAdvance: (v: View) => void;
+}) {
+  const { step, item, flow, status, onChanged } = props;
+  if (step === "brief") return <BriefPane key={item.slug} slug={item.slug} flow={flow} onChanged={onChanged} onSubmitted={() => props.onAdvance("plan")} />;
+  if (step === "plan")
+    return (
+      <PlanPane key={item.slug} slug={item.slug} flow={flow} status={status} onChanged={onChanged} onRestarted={props.onRestarted} onApproved={() => props.onAdvance("review")} />
+    );
+  return <ReviewPane key={item.slug} slug={item.slug} flow={flow} status={status} onChanged={onChanged} />;
 }
 
 /** The step's own history: the brief's versions, the plan's, or the item doc's. */
@@ -160,38 +185,17 @@ function StepHistory({ step, slug, flow, onChanged, onDone }: { step: View; slug
     onDone();
   };
   if (step === "brief") return <History key={`${slug}-brief`} slug={slug} doc={BRIEF_DOC} current={flow.brief} onRestored={restored} />;
-  if (step === "plan")
-    return (
-      <History
-        key={`${slug}-plan`}
-        slug={slug}
-        doc={PLAN_DOC}
-        current={`${flow.tasks.plan.version}`}
-        render={(text) => <PlanVersion text={text} flow={flow} />}
-        restoreNote={`It becomes the plan again, as your edit${awaitingApproval(flow.tasks.plan) ? "" : ", and waits for your approval"}; tasks that started since stay out of it.`}
-        onRestored={restored}
-      />
-    );
+  if (step === "plan") return <History key={`${slug}-plan`} slug={slug} doc={PLAN_DOC} current={flow.plan} onRestored={restored} />;
   return <History key={`${slug}-doc`} slug={slug} doc={ITEM_DOC} current={flow.doc} onRestored={restored} />;
 }
 
-/** A recorded plan version, drawn as the graph it was. */
-function PlanVersion({ text, flow }: { text: string; flow: Flow }) {
-  let plan: PlannedTask[];
-  try {
-    plan = JSON.parse(text);
-  } catch {
-    return <div className="doc-empty muted">This version can't be read.</div>;
-  }
-  return <PlanGraph tasks={plan.map((p) => ({ ...p, state: "planned" as const, summary: "", startedAt: 0 }))} agents={flow.agents} />;
-}
-
-/** Whether `text` changed within the last `WRITING_MS`, re-rendering when that runs out. */
-function useWriting(text: string | null): boolean {
-  const last = useRef<{ text: string | null; at: number } | null>(null);
+/** Whether `text` changed within the last `WRITING_MS`, re-rendering when that runs out. `undefined`
+ * is not loaded yet: the first text that loads is no change. */
+function useWriting(text: string | null | undefined): boolean {
+  const last = useRef<{ text: string | null | undefined; at: number } | null>(null);
   const [, tick] = useState(0);
   const now = Date.now();
-  if (!last.current) last.current = { text, at: 0 };
+  if (!last.current || last.current.text === undefined) last.current = { text, at: 0 };
   else if (last.current.text !== text) last.current = { text, at: now };
   const recent = now - last.current.at < WRITING_MS;
   useEffect(() => {

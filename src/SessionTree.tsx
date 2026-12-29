@@ -31,7 +31,7 @@ export function SessionTree({
     return (
       <div className="session-tree empty">
         <p className="muted">No Claude session is running for this item.</p>
-        <button onClick={() => onShow({ kind: "worker", slug: item.slug })}>Open the worker in the Claude panel</button>
+        <button onClick={() => onShow({ kind: "worker", slug: item.slug })}>Open the session in the Claude panel</button>
       </div>
     );
   const node = (n: SessionNode) => {
@@ -82,7 +82,7 @@ export function SessionsMenu(props: { item: Item; states: AgentState[]; shown: P
   }, [open]);
   return (
     <div className="sessions-menu" ref={box}>
-      <button className={`link ${open ? "on" : ""}`} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The item's sessions: its worker and the agents it runs">
+      <button className={`link ${open ? "on" : ""}`} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The item's Claude sessions">
         {waiting && <span className="dot err" aria-label="A session is waiting on you" />}
         Sessions{n ? ` (${n})` : ""}
       </button>

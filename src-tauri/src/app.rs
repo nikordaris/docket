@@ -299,7 +299,7 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                         if let (Some(slug), Some(f)) = (comps.next(), comps.next()) {
                             match f {
                                 crate::flow::DELIVERED => delivered.push(slug.to_string()),
-                                crate::itemdoc::DOC | crate::itemdoc::BRIEF => docs.push(slug.to_string()),
+                                crate::itemdoc::DOC | crate::itemdoc::PLAN | crate::itemdoc::BRIEF => docs.push(slug.to_string()),
                                 _ => {}
                             }
                         }
@@ -323,7 +323,7 @@ pub fn start_background(app: &AppHandle, state: AppState) {
                             let slug = comps.next().unwrap_or("").to_string();
                             match comps.next() {
                                 Some("notes") => items = true,
-                                Some(crate::itemdoc::DOC | crate::itemdoc::BRIEF) => {
+                                Some(crate::itemdoc::DOC | crate::itemdoc::PLAN | crate::itemdoc::BRIEF | crate::itemdoc::PRESENTED) => {
                                     items = true;
                                     docs.push(slug);
                                 }
@@ -632,7 +632,11 @@ pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow:
         let authors = crate::itemdoc::authors(&tools, &s.store, &slug);
         let brief = crate::itemdoc::read_brief(&s.store, &slug);
         let mut v = flow::view(&s.store, &slug, doc, authors, brief);
-        v.agents = agent_starts(&s.store, &slug);
+        v.plan = crate::itemdoc::read_file(&s.store, &slug, crate::itemdoc::PLAN);
+        v.plan_authors = crate::itemdoc::authors_of(&tools, &s.store, &slug, crate::itemdoc::PLAN);
+        // Your edits count once the plan is approved, when the doc is what was built.
+        v.doc_edited = v.mode.is_some()
+            && crate::itemdoc::your_edits(&tools, &s.store, &slug).is_some_and(|(_, now)| !flow::review_sent(&s.store, &slug, &now));
         v
     })
     .await
@@ -663,8 +667,8 @@ pub async fn save_brief(state: State<'_, AppState>, slug: String, text: String) 
         .map_err(err)?
 }
 
-/// Submit the brief: save `text` as a version, send it (or what changed) to the item's worker, and
-/// open the worker, starting it the first time.
+/// Submit the brief: save `text` as a version, send it (or what changed) to the item's session, and
+/// open the session, starting it the first time.
 #[tauri::command]
 pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String) -> Result<Session, String> {
     check_slug(&slug)?;
@@ -683,54 +687,86 @@ pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String
     .map_err(err)?
 }
 
-/// The item's docket's agents, each with its start policy; none when `worker.md` can't be read.
-fn agent_starts(store: &crate::store::Store, slug: &str) -> Vec<flow::AgentStart> {
-    let docket = store.read_item(slug).ok().flatten().and_then(|i| i.docket).map(|b| b.name);
-    let (Ok(names), Ok(w)) = (crate::mcp::agent_names(store, slug), crate::worker::load(store, docket.as_deref())) else { return vec![] };
-    names.into_iter().map(|n| flow::AgentStart { start: w.start(&n), name: n }).collect()
-}
-
-/// Submit the worker plan you looked at (`version`), with your edits: it's approved, and the
-/// worker is told to start its tasks.
+/// Approve the plan with one of Claude's own choices (`flow::Approval`), and tell the session to
+/// build it (`plan.md`, with any edits you made). Keeping context, the same session leaves plan mode
+/// for the mode you chose (`plan_hook.py`). Clearing context, a new session starts in that mode.
+/// Returns whether the session was started again.
 #[tauri::command]
-pub async fn submit_plan(state: State<'_, AppState>, slug: String, tasks: Vec<crate::tasks::PlannedTask>, version: u32) -> Result<(), String> {
+pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flow::Approval) -> Result<bool, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let agents = crate::mcp::agent_names(&s.store, &slug)?;
-        let (t, edited) = crate::tasks::submit(&s.store, &slug, tasks, version, &agents)?;
-        if edited {
-            crate::tasks::record(&s.tools(), &s.store, &slug, &t)?;
+        if crate::itemdoc::read_file(&s.store, &slug, crate::itemdoc::PLAN).is_none() {
+            return Err("there's no plan to approve yet".to_string());
         }
-        flow::enqueue_prompt(&s.store, &slug, crate::tasks::approved_prompt(&t, edited))
+        flow::approve(&s.store, &slug, approval)?;
+        let prompt = flow::approved_prompt(&s.store, &slug, approval)?;
+        if approval.keeps_context() {
+            return flow::enqueue_prompt(&s.store, &slug, prompt).map(|_| false);
+        }
+        session::restart_item(&s.store, &s.tools(), &s.herdr(), &slug, prompt).map(|_| true).map_err(err)
     })
     .await
     .map_err(err)?
 }
 
-/// Save your edit of the item doc as a version, and take it as seen.
+/// "No, keep planning": submit your queued comments, which say what to change, with word to revise
+/// the plan and present it again. Returns how many went; there must be at least one.
 #[tauri::command]
-pub async fn save_doc(state: State<'_, AppState>, slug: String, text: String) -> Result<(), String> {
+pub fn keep_planning(state: State<AppState>, slug: String) -> Result<usize, String> {
+    check_slug(&slug)?;
+    flow::keep_planning(&state.0.store, &slug)
+}
+
+/// "Accept": you accept the work as the item doc says it is now, and the session gets the
+/// `work.accepted` event (by default: publish it, opening or updating its pull request).
+#[tauri::command]
+pub fn accept_work(state: State<AppState>, slug: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    let text = crate::itemdoc::read(&state.0.store, &slug).ok_or("there's nothing built to accept yet")?;
+    flow::accept(&state.0.store, &slug, &text)
+}
+
+/// "No, keep building": send your comments on the item doc, and your edits to it, for the session
+/// to change the code to match. Returns how many comments went.
+#[tauri::command]
+pub async fn keep_building(state: State<'_, AppState>, slug: String) -> Result<usize, String> {
     check_slug(&slug)?;
     let s = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::itemdoc::write(&s.tools(), &s.store, &slug, &text, flow::Author::You, "Edited the doc")?;
-        flow::mark_seen(&s.store, &slug, &text)
+        let edits = crate::itemdoc::your_edits(&s.tools(), &s.store, &slug).filter(|(_, now)| !flow::review_sent(&s.store, &slug, now));
+        flow::keep_building(&s.store, &slug, edits)
     })
     .await
     .map_err(err)?
 }
 
-/// You've seen the item doc as it is now.
+/// Save your edit of the item doc (or the plan, `doc`) as a version, and take it as seen.
 #[tauri::command]
-pub fn mark_seen(state: State<AppState>, slug: String) -> Result<(), String> {
+pub async fn save_doc(state: State<'_, AppState>, slug: String, text: String, doc: Option<String>) -> Result<(), String> {
     check_slug(&slug)?;
-    let text = crate::itemdoc::read(&state.0.store, &slug).unwrap_or_default();
-    flow::mark_seen(&state.0.store, &slug, &text)
+    let s = state.0.clone();
+    let doc = doc.unwrap_or_else(|| crate::itemdoc::DOC.into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let summary = if doc == crate::itemdoc::PLAN { "Edited the plan" } else { "Edited the doc" };
+        crate::itemdoc::write_file(&s.tools(), &s.store, &slug, &doc, &text, flow::Author::You, summary)?;
+        flow::mark_seen_doc(&s.store, &slug, &doc, &text)
+    })
+    .await
+    .map_err(err)?
 }
 
-/// Every version of one of the item's docs, newest first: the item doc (the default), the brief or
-/// the worker plan (`itemdoc::check_file`).
+/// You've seen the item doc (or the plan, `doc`) as it is now.
+#[tauri::command]
+pub fn mark_seen(state: State<AppState>, slug: String, doc: Option<String>) -> Result<(), String> {
+    check_slug(&slug)?;
+    let doc = doc.unwrap_or_else(|| crate::itemdoc::DOC.into());
+    let text = crate::itemdoc::read_file(&state.0.store, &slug, &doc).unwrap_or_default();
+    flow::mark_seen_doc(&state.0.store, &slug, &doc, &text)
+}
+
+/// Every version of one of the item's docs, newest first: the item doc (the default), the plan or
+/// the brief (`itemdoc::check_file`).
 #[tauri::command]
 pub async fn doc_history(state: State<'_, AppState>, slug: String, doc: Option<String>) -> Result<Vec<crate::itemdoc::Version>, String> {
     check_slug(&slug)?;
@@ -748,8 +784,7 @@ pub async fn doc_version(state: State<'_, AppState>, slug: String, id: String, d
     tauri::async_runtime::spawn_blocking(move || crate::itemdoc::file_at(&s.tools(), &s.store, &slug, &doc, &id)).await.map_err(err)?
 }
 
-/// Restore an earlier version of one of the item's docs, as a new version by you. A plan version
-/// comes back as your edit of the plan, which waits for your approval like any other.
+/// Restore an earlier version of one of the item's docs, as a new version by you.
 #[tauri::command]
 pub async fn restore_doc(state: State<'_, AppState>, slug: String, id: String, doc: Option<String>) -> Result<(), String> {
     check_slug(&slug)?;
@@ -762,15 +797,9 @@ pub(crate) fn restore_version(tools: &crate::tools::Tools, store: &crate::store:
     let text = crate::itemdoc::file_at(tools, store, slug, doc, id)?;
     match doc {
         crate::itemdoc::BRIEF => crate::itemdoc::write_brief(tools, store, slug, &text).map(|_| ()),
-        crate::itemdoc::PLAN => {
-            let plan = crate::tasks::from_record(&text, &crate::tasks::read(store, slug))?;
-            let t = crate::tasks::set_plan(store, slug, plan, flow::Author::You, &crate::mcp::agent_names(store, slug)?)?;
-            crate::tasks::record(tools, store, slug, &t)
-        }
         _ => {
-            crate::itemdoc::restore(tools, store, slug, id)?;
-            let text = crate::itemdoc::read(store, slug).unwrap_or_default();
-            flow::mark_seen(store, slug, &text)
+            crate::itemdoc::restore_file(tools, store, slug, doc, id)?;
+            flow::mark_seen_doc(store, slug, doc, &text)
         }
     }
 }
@@ -818,7 +847,7 @@ pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<
         .map_err(err)?
 }
 
-/// End the item's session and forget its worker's work: tasks, item doc, notes and threads (see
+/// End the item's session and forget its work: the plan's approval, item doc, notes and threads (see
 /// `session::start_over`). Returns the workspace plugins' release failures, as `close_item` does.
 #[tauri::command]
 pub async fn start_over(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {

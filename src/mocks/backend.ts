@@ -15,7 +15,7 @@ import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
-import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type PlannedTask, type Task, type Thread, type Version } from "../lib/api";
+import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
 type Api = typeof api;
@@ -93,13 +93,10 @@ function addDocVersion(s: State, slug: string, doc: string, text: string, author
   list.unshift({ version: { id: (++nextId).toString(16).padStart(40, "0"), author, at: nowSecs(), summary }, text });
 }
 
-/** The planned tasks, as `plan.json` records them. */
-const planRecord = (f: Flow) =>
-  JSON.stringify(
-    f.tasks.tasks.filter((t) => t.state === "planned").map((t) => ({ id: t.id, agent: t.agent, instructions: t.instructions, criteria: t.criteria, dependsOn: t.dependsOn ?? [] })),
-    null,
-    2,
-  ) + "\n";
+/** As `itemdoc::check_writable`: the brief is read-only once there's a plan. */
+function briefOpen(f: Flow) {
+  if (f.plan !== null || f.mode !== null) throw new Error("the plan was made from this brief, so it's read-only now. Start over to change it");
+}
 
 /** End the item's session, as `session::close_item`. */
 function closeSession(s: State, slug: string): string[] {
@@ -108,8 +105,7 @@ function closeSession(s: State, slug: string): string[] {
   s.agents = s.agents.filter((a) => a.slug !== slug);
   void emit("agent-status", structuredClone(s.agents));
   if (i.docket) i.docket.dirs = [];
-  // As `flow::end`: Start shows again.
-  flowOf(s, slug).started = false;
+  // The item's flow stays where it was, as in `session::close_item`.
   changed("items-changed");
   return [];
 }
@@ -159,30 +155,37 @@ export const handlers = {
     // Like Docket, the brief starts as the source's copy of the item.
     const f = flowOf(s, slug);
     f.brief ??= (s.docs[slug] ?? []).find((d) => d.name === "item.md")?.content || `# ${item(s, slug).title}\n`;
-    // The default worker.md: both default agents start on their own.
-    if (!f.agents.length) f.agents = [{ name: "build", start: "auto" }, { name: "plan", start: "auto" }];
     return structuredClone(f);
   },
-  submitPlan: ({ slug, tasks, version }, s) => {
-    const t = flowOf(s, slug).tasks;
-    if (t.plan.version !== version) throw new Error(`the worker changed the plan since you looked (now version ${t.plan.version})`);
-    const planned: Task[] = (tasks as PlannedTask[]).map((p) => ({
-      ...p,
-      criteria: p.criteria.map((c) => c.trim()).filter(Boolean),
-      state: "planned",
-      summary: "",
-      startedAt: 0,
-    }));
-    const before = JSON.stringify(t.tasks.filter((x) => x.state === "planned"));
-    if (JSON.stringify(planned) !== before) {
-      t.tasks = [...t.tasks.filter((x) => x.state !== "planned"), ...planned];
-      t.plan = { ...t.plan, version: t.plan.version + 1, by: "you" };
-      addDocVersion(s, slug, PLAN_DOC, planRecord(flowOf(s, slug)), "you", `Version ${t.plan.version}: your edits`);
-    }
-    t.plan.approved = t.plan.version;
+  submitPlan: ({ slug, approval }, s) => {
+    const f = flowOf(s, slug);
+    if (f.plan === null) throw new Error("there's no plan to approve yet");
+    if (f.mode !== null) throw new Error("you already approved the plan");
+    f.mode = approval === "manual-edits" ? "default" : "acceptEdits";
+    changed("items-changed");
+    return approval === "clear-accept-edits";
+  },
+  keepPlanning: (args, s) => {
+    const n = handlers.submitComments(args, s) as number;
+    if (n === 0) throw new Error("comment on the plan first, to say what to change");
+    return n;
+  },
+  acceptWork: ({ slug }, s) => {
+    const f = flowOf(s, slug);
+    if (f.doc === null) throw new Error("there's nothing built to accept yet");
+    f.accepted = true;
     changed("items-changed");
   },
+  keepBuilding: (args, s) => {
+    const f = flowOf(s, args.slug as string);
+    const n = handlers.submitComments(args, s) as number;
+    if (n === 0 && !f.docEdited) throw new Error("comment on the doc or edit it first, to say what to change");
+    f.docEdited = false;
+    changed("items-changed");
+    return n;
+  },
   saveBrief: ({ slug, text }, s) => {
+    briefOpen(flowOf(s, slug));
     flowOf(s, slug).brief = text;
     addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
     changed("items-changed");
@@ -190,6 +193,7 @@ export const handlers = {
   submitBrief: ({ slug, text }, s) => {
     if (!text.trim()) throw new Error("the brief is empty: say what you want done");
     const f = flowOf(s, slug);
+    briefOpen(f);
     f.brief = text;
     f.briefSubmitted = text;
     addDocVersion(s, slug, BRIEF_DOC, text, "you", "Edited the brief");
@@ -201,14 +205,22 @@ export const handlers = {
     flowOf(s, slug).started = true;
     return startSession(s, slug);
   },
-  saveDoc: ({ slug, text }, s) => {
-    addVersion(s, slug, text, "you", "Edited the doc");
-    flowOf(s, slug).seen = text;
+  saveDoc: ({ slug, text, doc }, s) => {
+    if (doc === PLAN_DOC) {
+      const f = flowOf(s, slug);
+      if (f.mode !== null) throw new Error("you approved this plan, so it's read-only now");
+      f.plan = f.planSeen = text;
+      addDocVersion(s, slug, PLAN_DOC, text, "you", "Edited the plan");
+    } else {
+      addVersion(s, slug, text, "you", "Edited the doc");
+      flowOf(s, slug).seen = text;
+    }
     changed("items-changed");
   },
-  markSeen: ({ slug }, s) => {
+  markSeen: ({ slug, doc }, s) => {
     const f = flowOf(s, slug);
-    f.seen = f.doc;
+    if (doc === PLAN_DOC) f.planSeen = f.plan;
+    else f.seen = f.doc;
   },
   docHistory: ({ slug, doc }, s) => structuredClone((s.versions[versionsKey(slug, doc)] ?? []).map((v) => v.version)),
   docVersion: ({ slug, id, doc }, s) => {
@@ -224,14 +236,8 @@ export const handlers = {
       f.brief = v.text;
       addDocVersion(s, slug, BRIEF_DOC, v.text, "you", "Edited the brief");
     } else if (doc === PLAN_DOC) {
-      const started = new Set(f.tasks.tasks.filter((t) => t.state !== "planned").map((t) => t.id));
-      const plan: PlannedTask[] = JSON.parse(v.text);
-      f.tasks.tasks = [
-        ...f.tasks.tasks.filter((t) => t.state !== "planned"),
-        ...plan.filter((p) => !started.has(p.id)).map((p): Task => ({ ...p, state: "planned", summary: "", startedAt: 0 })),
-      ];
-      f.tasks.plan = { ...f.tasks.plan, version: f.tasks.plan.version + 1, by: "you" };
-      addDocVersion(s, slug, PLAN_DOC, planRecord(f), "you", `Version ${f.tasks.plan.version}: your edits`);
+      f.plan = f.planSeen = v.text;
+      addDocVersion(s, slug, PLAN_DOC, v.text, "you", `Restored version ${id.slice(0, 7)}`);
     } else {
       addVersion(s, slug, v.text, "you", `Restored version ${id.slice(0, 7)}`);
       f.seen = v.text;
@@ -241,7 +247,7 @@ export const handlers = {
   addComment: ({ slug, comment }, s) => {
     const t: Thread = {
       id: `t${++nextId}`,
-      doc: ITEM_DOC,
+      doc: comment.doc ?? ITEM_DOC,
       quote: comment.quote,
       heading: comment.heading ?? undefined,
       by: "you",

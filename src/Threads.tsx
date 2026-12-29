@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, threadOpen, type Thread } from "./lib/api";
+import { api, ITEM_DOC, threadOpen, type SharedDoc, type Thread } from "./lib/api";
 
 /** Where a new comment goes: the passage you selected. */
 export interface Draft {
@@ -8,16 +8,22 @@ export interface Draft {
 }
 
 /**
- * The item doc's comment threads, beside it. Your comments and replies queue until Submit (one way to send);
- * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same.
+ * A doc's comment threads (the item doc's or the plan's), beside it. Your comments and replies queue until Submit (one way to send);
+ * Claude always replies; only you resolve, and accepting Claude's answer or pick is the same, and tells the session.
  */
 export function Threads(props: {
   slug: string;
+  /** The doc new threads go on. */
+  doc?: SharedDoc;
   threads: Thread[];
   /** Threads whose quoted text is no longer in the doc. */
   missing: Set<string>;
   /** Your unsent messages (Submit sends them all). */
   queued: number;
+  /** Where your unsent messages are sent from instead of the Submit button, when it's elsewhere. */
+  sentBy?: string;
+  /** Why the doc's threads can't take replies any more (a step you've passed). */
+  readOnly?: string;
   draft: Draft | null;
   onDraftDone: () => void;
   active: string | null;
@@ -41,18 +47,22 @@ export function Threads(props: {
   const lastOf = (t: Thread) => t.messages[t.messages.length - 1];
   const awaiting = open.filter((t) => lastOf(t)?.author === "you" && lastOf(t)?.state !== "queued");
   const sending = awaiting.some((t) => lastOf(t)?.state === "submitted");
-  const session = "item's worker";
+  const session = "item's session";
 
   return (
     <aside className="threads" aria-label="Comments">
-      {props.queued > 0 && (
+      {props.queued > 0 && !props.readOnly && (
         <div className="submit-bar">
           <span>
             {props.queued} unsent {props.queued === 1 ? "comment" : "comments"}
           </span>
-          <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
-            Submit ({props.queued})
-          </button>
+          {props.sentBy ? (
+            <span className="muted">{props.sentBy}</span>
+          ) : (
+            <button className="primary" onClick={() => run(() => api.submitComments(slug))}>
+              Submit ({props.queued})
+            </button>
+          )}
         </div>
       )}
       {awaiting.length > 0 && (
@@ -72,13 +82,13 @@ export function Threads(props: {
           placeholder="Comment on this passage…"
           onCancel={props.onDraftDone}
           onSend={async (body) => {
-            const ok = await run(() => api.addComment(slug, { quote: props.draft!.quote, heading: props.draft!.heading, body }));
+            const ok = await run(() => api.addComment(slug, { doc: props.doc ?? ITEM_DOC, quote: props.draft!.quote, heading: props.draft!.heading, body }));
             if (ok) props.onDraftDone();
           }}
         />
       )}
       {!threads.length && !props.draft && (
-        <p className="muted threads-empty">Select text in the doc to comment on it.</p>
+        <p className="muted threads-empty">{props.readOnly ? "No comments." : "Select text in the doc to comment on it."}</p>
       )}
       {[...open, ...done].map((t) => (
         <ThreadCard
@@ -90,6 +100,7 @@ export function Threads(props: {
           onDeactivate={() => props.active === t.id && props.onActive(null)}
           run={run}
           slug={slug}
+          readOnly={props.readOnly}
         />
       ))}
     </aside>
@@ -104,6 +115,7 @@ function ThreadCard(props: {
   onActive: () => void;
   onDeactivate: () => void;
   run: (f: () => Promise<unknown>) => Promise<boolean>;
+  readOnly?: string;
 }) {
   const { thread: t, slug, run } = props;
   const [replying, setReplying] = useState(false);
@@ -173,8 +185,8 @@ function ThreadCard(props: {
           )}
         </div>
       ))}
-      {t.readonly ? (
-        <p className="muted small">Read-only: this thread was on the plan when it locked.</p>
+      {t.readonly || props.readOnly ? (
+        <p className="muted small">{props.readOnly ? "Read-only." : "Read-only: this thread was on the plan when it locked."}</p>
       ) : replying ? (
         <Composer
           placeholder={t.resolved ? "Reply to reopen…" : "Reply…"}

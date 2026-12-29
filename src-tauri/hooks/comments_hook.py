@@ -57,11 +57,13 @@ def render(b, data):
     new = set(b.get("messageIds") or [])
     if threads:
         out += (
-            "The user submitted comments on the item doc. Reply to each thread with the docket `reply_comment` "
-            "tool (thread id below). Change the doc (with edit_doc or write_doc) or the code only if you agree, or the user asks.\n"
+            "The user submitted comments on the item doc or the plan. Reply to each thread with the docket `reply_comment` "
+            "tool (thread id below). Change the doc it's on (with edit_doc or write_doc; `doc: \"plan\"` for the plan) or the "
+            "code only if you agree, or the user asks.\n"
         )
     for t in threads:
-        out += f"\nThread {t.get('id')} on the item doc ({os.path.join(data, t.get('doc', ''))})"
+        label = "the plan" if t.get("doc") == "plan.md" else "the item doc"
+        out += f"\nThread {t.get('id')} on {label} ({os.path.join(data, t.get('doc', ''))})"
         if t.get("heading"):
             out += f", under \"{t['heading']}\""
         out += ":\n"

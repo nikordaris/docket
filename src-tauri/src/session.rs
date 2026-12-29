@@ -7,12 +7,11 @@
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses `docket-dev`, so dev never touches the installed app's agents). Agents are
-//! named `dk-<hash>` for items, `dk-<hash>-<task id>` for the worker tasks an item's worker starts
-//! ([`start_task`], recorded in `tasks.rs`), `dk-orchestrator` for the orchestrator, and
-//! `dk-settings` for Settings.
-//!
-//! A worker task runs in its own Herdr workspace (`<slug>-<task id>`), not the item's, so
-//! restarting the item's session leaves its tasks running; ending the item ends them.
+//! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
+//! Settings. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
+//! the item is in (`flow.rs`), given as `--permission-mode` as well as in the settings. Approving
+//! the plan keeps the same session, which leaves plan mode itself (`plan_hook.py`), unless you
+//! clear context: then [`restart_item`] starts a new one in the mode you chose.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -98,176 +97,40 @@ fn old_sessions(slug: &str) -> [(String, String); 2] {
 }
 
 /// What Herdr clients (the desktop app, TUI and phone companion) show for the item's session,
-/// since the `dk-…` name says nothing: the item's slug and title, and the worker task, which today
-/// is the agent the session runs.
+/// since the `dk-…` name says nothing: the item's slug and title, and the agent the session runs.
 pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
-    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
+    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::agent::BUILD)]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec()
 }
 
-/// The Herdr agent running worker task `id` of the item: `dk-<12 hex>-<id>`.
-pub fn task_agent(slug: &str, id: &str) -> String {
-    format!("{}-{id}", agent_name(slug))
+/// The sessions an item had under it before it had one session, as people see them: the planning
+/// and build sessions (`plan`, `build`). Ending an item closes them too.
+pub fn task_agents(_store: &Store, slug: &str) -> Vec<(String, String)> {
+    old_sessions(slug).iter().zip(["plan", "build"]).map(|((a, _), t)| (a.clone(), t.to_string())).collect()
 }
 
-/// A worker task's Herdr workspace label. Not the item's own (`<slug>`), so restarting the item's
-/// session, which clears that label, leaves its agents running.
-fn task_label(slug: &str, id: &str) -> String {
-    format!("{slug}-{id}")
-}
-
-/// The sessions an item can have under its worker, with their worker task as people see it: each
-/// task in `tasks.json` (`plan (t1)`), and the two sessions items had before one session per item.
-pub fn task_agents(store: &Store, slug: &str) -> Vec<(String, String)> {
-    let tasks = crate::tasks::read(store, slug).tasks.into_iter().map(|t| (task_agent(slug, &t.id), format!("{} ({})", t.agent, t.id)));
-    old_sessions(slug).iter().zip(["plan", "build"]).map(|((a, _), t)| (a.clone(), t.to_string())).chain(tasks).collect()
-}
-
-/// Every agent name an item can have: its session, its worker tasks', and the two from before.
+/// Every agent name an item can have: its session, and the two from before.
 pub fn item_agents(store: &Store, slug: &str) -> Vec<String> {
     std::iter::once(agent_name(slug)).chain(task_agents(store, slug).into_iter().map(|(a, _)| a)).collect()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum StartError {
-    /// `worker.md` doesn't let the worker start it, or can't be read.
-    #[error("{0}")]
-    NotAllowed(String),
-    #[error("{0}")]
-    Failed(String),
-}
-
-/// What a task session is told first: the worker's instructions, the criteria it answers for, and
-/// how to report back.
-fn task_prompt(t: &crate::tasks::Task) -> String {
-    let mut p = format!("You are worker task {} of this Docket item, started by the item's worker.\n\n{}\n", t.id, t.instructions.trim());
-    if !t.criteria.is_empty() {
-        p.push_str("\nYou are responsible for these criteria:\n");
-        for c in &t.criteria {
-            p.push_str(&format!("- {c}\n"));
-        }
-    }
-    p.push_str(
-        "\nReport with the docket `report_task` tool: a short summary of where you are when something changes, and state \
-         `done` with what you did and the evidence for each criterion when you finish. The worker may send you more \
-         instructions here.",
-    );
-    p
-}
-
-/// What the worker asks `start_agent` to start: a task of the approved worker plan, by its id, or
-/// a task outside the plan.
-#[derive(Debug)]
-pub enum NewTask {
-    Planned(String),
-    AdHoc { agent: String, instructions: String, criteria: Vec<String> },
-}
-
-/// Start a worker task for the item, as its worker asked through `start_agent`. Only agents the
-/// docket's `worker.md` lets it start (`worker::may_start`); for `approve` ones the user has
-/// already said yes in the worker's chat (see `worker.rs`). A planned task starts only while the
-/// worker plan is approved (`tasks::start_planned`). Outside the plan, only agents that change no
-/// workspace start, for research: work that changes the workspace goes through the plan, so the
-/// user has checked it first. The session runs the docket's agent in the item's workspace, with
-/// its own settings and MCP config in `items/<slug>/tasks/<id>/`, and the item open (its workspace
-/// prepared) as the worker left it.
-pub fn start_task(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, new: NewTask, now: u64) -> Result<crate::tasks::Task, StartError> {
-    use crate::worker::Start;
-    let failed = |e: String| StartError::Failed(e);
-    let item = store.read_item(slug).map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed(format!("no item `{slug}`")))?;
-    let docket = item.docket.as_ref().map(|b| b.name.as_str());
-    let agent = match &new {
-        NewTask::AdHoc { agent, .. } => agent.clone(),
-        NewTask::Planned(id) => {
-            let tasks = crate::tasks::read(store, slug);
-            let t = tasks.tasks.iter().find(|t| &t.id == id).ok_or_else(|| failed(format!("no task `{id}`")))?;
-            t.agent.clone()
-        }
-    };
-    let agent = agent.as_str();
-    match crate::worker::may_start(store, docket, agent) {
-        Ok(Start::Auto | Start::Approve) => {}
-        Ok(Start::NotAllowed) => {
-            return Err(StartError::NotAllowed(format!("the docket's worker.md doesn't list `{agent}`, so it can't be started")))
-        }
-        Err(e) => return Err(StartError::NotAllowed(format!("no agent starts while worker.md is broken: {e}"))),
-    }
-    let a = crate::agent::load(store, docket, agent).map_err(failed)?;
-    if matches!(new, NewTask::AdHoc { .. }) && a.writes_workspace() {
-        return Err(StartError::NotAllowed(format!(
-            "`{agent}` changes the workspace, so it starts only as a task of the worker plan once the user approves it: \
-             propose the plan with propose_plan, then start the task by its id"
-        )));
-    }
-    if let Some(msg) = hooks::sandbox_missing(tools) {
-        return Err(failed(msg));
-    }
-    let (cwd, dirs) = match &item.docket {
-        Some(b) => (b.cwd.clone(), b.dirs.clone()),
-        None => (store.item_dir(slug), vec![]),
-    };
-    let planned = matches!(new, NewTask::Planned(_));
-    let task = match new {
-        NewTask::Planned(id) => crate::tasks::start_planned(store, slug, &id, now).map_err(StartError::NotAllowed)?,
-        NewTask::AdHoc { instructions, criteria, .. } => crate::tasks::add(store, slug, agent, &instructions, criteria, now).map_err(failed)?,
-    };
-    let started = (|| -> Result<(), String> {
-        let settings = hooks::write_settings_for(store, tools, slug, Some(&task.id), &a, &cwd, &dirs).map_err(|e| e.to_string())?;
-        let mcp = store.item_dir(slug).join(crate::tasks::DIR).join(&task.id).join("mcp.json");
-        crate::mcp::write_config(store, &mcp, &crate::mcp::Caller::Task(slug.into(), task.id.clone())).map_err(|e| e.to_string())?;
-        herdr.ensure_server()?;
-        let (name, label) = (task_agent(slug, &task.id), task_label(slug, &task.id));
-        herdr.close_agent(&name)?;
-        herdr.close_workspaces_labeled(&label)?;
-        let env = vec![("DOCKET_ITEM".to_string(), store.item_dir(slug).display().to_string())];
-        let pane = herdr.create_workspace(&cwd, &label, &env)?;
-        let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
-        args.extend(a.cli_args());
-        args.push(task_prompt(&task));
-        let labels = [("docket.item", slug), ("docket.title", item.title.as_str()), ("docket.task", task.id.as_str()), ("docket.agent", agent)]
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .to_vec();
-        herdr.start_agent(&name, &pane, &args, &labels)
-    })();
-    match started {
-        Ok(()) => Ok(task),
-        Err(e) => {
-            // A planned task goes back to waiting in the plan; one outside it goes.
-            let _ = if planned {
-                crate::tasks::update(store, slug, &task.id, |t| (t.state, t.started_at) = (crate::tasks::State::Planned, 0)).map(|_| ())
-            } else {
-                crate::tasks::remove(store, slug, &task.id)
-            };
-            Err(failed(e))
-        }
-    }
-}
-
-/// End worker task `id`'s session. It's recorded `stopped` unless it said it was done.
-pub fn stop_task(store: &Store, herdr: &dyn Herdr, slug: &str, id: &str) -> Result<crate::tasks::Task, String> {
-    use crate::tasks::State;
-    if !crate::tasks::read(store, slug).tasks.iter().any(|t| t.id == id) {
-        return Err(format!("no task `{id}`"));
-    }
-    herdr.ensure_server()?;
-    herdr.close_agent(&task_agent(slug, id))?;
-    herdr.close_workspaces_labeled(&task_label(slug, id))?;
-    crate::tasks::update(store, slug, id, |t| {
-        if t.state == State::Running {
-            t.state = State::Stopped;
-        }
-    })
-}
-
-/// Open (or attach to) the item's Claude session, its worker (see `worker.rs`), in its docket. A
-/// worker that has gone is started again; it picks up from the item doc and its tasks, which keep
-/// running (see `flow.rs`). The
+/// Open (or attach to) the item's Claude session in its docket. A session that has gone is started
+/// again; it picks up from the plan and the item doc (see `flow.rs`). The
 /// docket's workspace plugins prepare the item's directories now (e.g. a git worktree). An item
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
-    open(store, tools, herdr, slug)
+    open(store, tools, herdr, slug, None)
+}
+
+/// End the item's session and start a new conversation, in the permission mode the item is in now
+/// (its settings are written afresh), with `prompt` first. Approving the plan with "clear context"
+/// does this (`app::submit_plan`); the other choices keep the same session.
+pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: String) -> Result<Session, OpenError> {
+    herdr.ensure_server().map_err(OpenError::Herdr)?;
+    herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
+    open(store, tools, herdr, slug, Some(prompt))
 }
 
 /// Close Docket agents (`dk-*`) whose Claude has exited and that no current item would use, e.g.
@@ -302,16 +165,11 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     for a in item_agents(store, slug) {
         herdr.close_agent(&a).map_err(OpenError::Herdr)?;
     }
-    let tasks = crate::tasks::read(store, slug).tasks;
-    let task_labels = tasks.iter().map(|t| task_label(slug, &t.id));
-    for label in std::iter::once(slug.to_string()).chain(old_sessions(slug).map(|(_, l)| l)).chain(task_labels) {
+    for label in std::iter::once(slug.to_string()).chain(old_sessions(slug).map(|(_, l)| l)) {
         herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
     }
-    for t in tasks.iter().filter(|t| t.state == crate::tasks::State::Running) {
-        let _ = crate::tasks::update(store, slug, &t.id, |t| t.state = crate::tasks::State::Stopped);
-    }
-    // Back to the start: Start shows again and sends the next worker its opening prompt.
-    crate::flow::end(store, slug).map_err(OpenError::Agent)?;
+    // The item stays where it is (`flow.rs`): the next session picks up from its docs, and gets
+    // whatever is still waiting in its outbox.
     let errors = match &item.docket {
         Some(b) => docket::release(store, &b.name, &item),
         None => vec![],
@@ -333,16 +191,17 @@ pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> 
     Ok(errors)
 }
 
-/// Start the item over: end its session as [`close_item`] does, then forget what the worker and
-/// its agents left, so the next Start plans from the item alone. Gone: the worker tasks
-/// (`tasks.json` and their session files; ids start at `t1` again), the docs but the brief
+/// Start the item over: end its session as [`close_item`] does, then forget what it left, so the
+/// next Start plans from the item alone, in plan mode again. Gone: the docs but the brief
 /// (each removed as a version, so its history can bring it back; `itemdoc::clear`), the notes, the
 /// comment threads and the outbox. The item, its source copy (`item.md`), the brief and its status
 /// stay. Returns `close_item`'s release failures;
 /// the state is cleared either way.
 pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let errors = close_item(store, herdr, slug, force)?;
-    crate::tasks::clear(store, slug).map_err(OpenError::Agent)?;
+    // Worker tasks from before (`tasks.json` and their session files).
+    let _ = std::fs::remove_file(store.item_dir(slug).join("tasks.json"));
+    let _ = std::fs::remove_dir_all(store.item_dir(slug).join("tasks"));
     crate::itemdoc::clear(tools, store, slug).map_err(OpenError::Agent)?;
     for dir in [crate::flow::doc_dir(store, slug), store.item_dir(slug)] {
         for e in std::fs::read_dir(dir.join("notes")).into_iter().flatten().flatten() {
@@ -354,7 +213,7 @@ pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, f
     Ok(errors)
 }
 
-fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
+fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Option<String>) -> Result<Session, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     let item_dir = store.item_dir(slug);
     let name = agent_name(slug);
@@ -382,15 +241,16 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        // The item's session is its worker (see `worker.rs`): no terminal, it runs agents.
+        // The item's session runs the docket's build agent, in the item's permission mode.
         let docket = binding.as_ref().map(|b| b.name.as_str());
-        let agent = crate::worker::agent(store, docket).map_err(OpenError::Agent)?;
+        let agent = crate::agent::load(store, docket, crate::agent::BUILD).map_err(OpenError::Agent)?;
         let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
         herdr.close_agent(&name).map_err(OpenError::Herdr)?;
         herdr.close_workspaces_labeled(&label).map_err(OpenError::Herdr)?;
-        let env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
+        let mut env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
+        env.extend(hooks::git_env(tools));
         let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
         // Plugin directories come in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
@@ -398,6 +258,11 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
         // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
         let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         args.extend(agent.cli_args());
+        // The mode is in the settings too; the flag also wins over a resumed conversation's own mode.
+        args.extend(["--permission-mode".into(), crate::flow::read(store, slug).mode.unwrap_or_else(|| "plan".into())]);
+        if let Some(p) = prompt {
+            args.push(p);
+        }
         herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
@@ -417,6 +282,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<S
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
     use crate::store::{ItemRecord, SourceState};
     use std::sync::Mutex;
 
@@ -542,7 +408,7 @@ pub(crate) mod tests {
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         let want = |title: &str| {
-            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::worker::NAME)]
+            [("docket.item", slug), ("docket.title", title), ("docket.task", crate::agent::BUILD)]
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .to_vec()
         };
@@ -627,8 +493,7 @@ pub(crate) mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
-        assert!(calls[2].ends_with(" --agent worker"), "runs as the item's worker: {}", calls[2]);
-        assert!(calls[2].contains("\"disallowedTools\":[\"Bash\",\"Edit\",\"Write\",\"NotebookEdit\",\"Grep\",\"Glob\",\"Agent\",\"Task\"]"), "no terminal: {}", calls[2]);
+        assert!(calls[2].ends_with(" --agent build --permission-mode plan"), "runs the build agent, planning: {}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
@@ -687,9 +552,14 @@ pub(crate) mod tests {
         let herdr = FakeHerdr::default();
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.docket_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
+        crate::flow::submit_brief(&store, slug, "# Do it\n").unwrap();
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
 
         assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
+        let v = crate::flow::view(&store, slug, None, vec![], None);
+        assert!(v.started && v.mode.as_deref() == Some("acceptEdits"), "the item stays where it was: no Submit brief again");
+        assert!(crate::flow::claim(&store, slug).is_some(), "what's waiting goes to the next session");
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
         assert_eq!(it.status, Status::InProgress, "ending the session keeps it in progress");
@@ -771,15 +641,14 @@ pub(crate) mod tests {
         assert!(Tools { path: real }.which("git").is_some());
     }
 
-    /// An item in docket `web`, open (its worker running), and the docket's `worker.md`.
-    fn worker_item(worker_md: &str) -> (tempfile::TempDir, Store, FakeHerdr, &'static str) {
+    /// An item in docket `web`, open (its session running).
+    fn docket_item() -> (tempfile::TempDir, Store, FakeHerdr, &'static str) {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         store.init().unwrap();
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         docket::create(&store, "web").unwrap();
-        std::fs::write(crate::worker::path(&store, "web"), worker_md).unwrap();
         let cwd = store.docket_item_dir("web", slug);
         std::fs::create_dir_all(&cwd).unwrap();
         store.update_item(slug, |r| r.map(|mut r| (r.docket = Some(DocketBinding { name: "web".into(), cwd, dirs: vec![] }), r).1)).unwrap();
@@ -788,153 +657,52 @@ pub(crate) mod tests {
         (t, store, herdr, slug)
     }
 
-    fn start(store: &Store, herdr: &FakeHerdr, slug: &str, agent: &str) -> Result<crate::tasks::Task, StartError> {
-        let new = NewTask::AdHoc { agent: agent.into(), instructions: "Research the cache.".into(), criteria: vec!["Carts survive expiry".into()] };
-        start_task(store, &Tools::current(), herdr, slug, new, 5)
-    }
-
-    fn start_planned(store: &Store, herdr: &FakeHerdr, slug: &str, id: &str) -> Result<crate::tasks::Task, StartError> {
-        start_task(store, &Tools::current(), herdr, slug, NewTask::Planned(id.into()), 5)
-    }
-
-    /// A plan of one `build` task, `t2`, after research task `t1`, approved.
-    fn approved_build(store: &Store, slug: &str) {
-        let plan = vec![crate::tasks::PlannedTask {
-            id: "t2".into(),
-            agent: "build".into(),
-            instructions: "Build the cache.".into(),
-            criteria: vec!["Carts survive expiry".into()],
-            depends_on: vec!["t1".into()],
-        }];
-        let v = crate::tasks::set_plan(store, slug, plan, crate::flow::Author::Claude, &["plan".into(), "build".into()]).unwrap().plan.version;
-        crate::tasks::approve(store, slug, v).unwrap();
+    fn settings(store: &Store, slug: &str) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap()
     }
 
     #[test]
-    fn the_worker_starts_only_agents_worker_md_allows() {
-        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n  build: approve\n---\n");
-        // auto, and approve (the user said yes in the worker's chat, by the hook): both start.
-        let t1 = start(&store, &herdr, slug, "plan").unwrap();
-        approved_build(&store, slug);
-        let t2 = start_planned(&store, &herdr, slug, "t2").unwrap();
-        assert_eq!((t1.id.as_str(), t2.id.as_str()), ("t1", "t2"));
-        assert!(herdr.agent_alive(&task_agent(slug, "t1")) && herdr.agent_alive(&agent_name(slug)));
+    fn the_session_plans_in_plan_mode_then_builds_in_the_mode_you_approved() {
+        let (_t, store, herdr, slug) = docket_item();
+        let v = settings(&store, slug);
+        assert_eq!(v["permissions"]["defaultMode"], "plan");
         let calls = herdr.calls.lock().unwrap().clone();
-        let run = calls.iter().find(|c| c.starts_with(&format!("start {}", task_agent(slug, "t1")))).unwrap();
-        assert!(run.contains("--agent plan You are worker task t1") && run.contains("Research the cache.") && run.contains("- Carts survive expiry"), "{run}");
-        let task_dir = store.item_dir(slug).join("tasks/t1");
-        assert!(run.contains(&format!("--mcp-config {}", task_dir.join("mcp.json").display())), "{run}");
-        let cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(task_dir.join("mcp.json")).unwrap()).unwrap();
-        assert_eq!(cfg["mcpServers"]["docket"]["args"][4], format!("task:{slug}:t1"));
-        // Its settings are the plan agent's: no edits to the workspace, only the gh api hook.
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(task_dir.join("settings.json")).unwrap()).unwrap();
-        assert_eq!(v["hooks"].as_object().unwrap().keys().collect::<Vec<_>>(), ["PreToolUse"], "no comments or item context: {v}");
-        assert!(v["permissions"]["allow"].as_array().unwrap().contains(&serde_json::json!("Bash(gh api:*)")));
-        let labels = herdr.agent_labels.lock().unwrap()[&task_agent(slug, "t1")].clone();
-        assert!(labels.contains(&("docket.task".into(), "t1".into())) && labels.contains(&("docket.agent".into(), "plan".into())));
-        assert_eq!(task_agents(&store, slug).last().unwrap(), &(task_agent(slug, "t2"), "build (t2)".to_string()));
+        assert!(calls.iter().any(|c| c.starts_with(&format!("start {}", agent_name(slug))) && c.contains("--agent build --permission-mode plan")), "the build agent, planning: {calls:?}");
+        assert!(!v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "a terminal of its own");
 
-        assert!(run.contains("Research the cache."));
-        let build = calls.iter().find(|c| c.starts_with(&format!("start {}", task_agent(slug, "t2")))).unwrap();
-        assert!(build.contains("--agent build") && build.contains("Build the cache."), "the plan's instructions: {build}");
-
-        // Not listed, a broken worker.md, or an agent the docket doesn't have: nothing starts.
-        assert!(matches!(start(&store, &herdr, slug, "deploy"), Err(StartError::NotAllowed(_))));
-        std::fs::write(crate::worker::path(&store, "web"), "---\nagents:\n  deploy: auto\n---\n").unwrap();
-        assert!(matches!(start(&store, &herdr, slug, "deploy"), Err(StartError::Failed(e)) if e.contains("no agent `deploy`")));
-        std::fs::write(crate::worker::path(&store, "web"), "---\nagents: [\n---\n").unwrap();
-        assert!(matches!(start(&store, &herdr, slug, "plan"), Err(StartError::NotAllowed(_))));
-        assert_eq!(crate::tasks::read(&store, slug).tasks.len(), 2, "refused starts leave no task");
+        crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        // Clearing context: a new conversation, in the approved mode, with the prompt first.
+        restart_item(&store, &Tools::current(), &herdr, slug, "Fresh.".into()).unwrap();
+        assert_eq!(settings(&store, slug)["permissions"]["defaultMode"], "acceptEdits");
+        let calls = herdr.calls.lock().unwrap().clone();
+        let last = calls.iter().rev().find(|c| c.starts_with("start ")).unwrap();
+        assert!(last.ends_with("--agent build --permission-mode acceptEdits Fresh."), "{last}");
+        assert!(!last.contains("--continue"), "{last}");
+        assert_eq!(calls.iter().filter(|c| c.starts_with("start ")).count(), 2);
     }
 
     #[test]
-    fn work_that_changes_the_workspace_waits_for_the_approved_plan() {
-        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n  build: auto\n---\n");
-        // Research starts outside the plan; building doesn't, even when worker.md says auto.
-        start(&store, &herdr, slug, "plan").unwrap();
-        assert!(matches!(start(&store, &herdr, slug, "build"), Err(StartError::NotAllowed(e)) if e.contains("propose_plan")));
-        let plan = vec![crate::tasks::PlannedTask { id: "t2".into(), agent: "build".into(), instructions: "Build.".into(), criteria: vec![], depends_on: vec![] }];
-        crate::tasks::set_plan(&store, slug, plan, crate::flow::Author::Claude, &["plan".into(), "build".into()]).unwrap();
-        assert!(matches!(start_planned(&store, &herdr, slug, "t2"), Err(StartError::NotAllowed(e)) if e.contains("isn't approved")));
-        assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
-        assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Planned, "still waiting");
-        crate::tasks::approve(&store, slug, 1).unwrap();
-        assert_eq!(start_planned(&store, &herdr, slug, "t2").unwrap().state, crate::tasks::State::Running);
-        assert!(herdr.agent_alive(&task_agent(slug, "t2")));
-        assert!(matches!(start_planned(&store, &herdr, slug, "t9"), Err(StartError::Failed(e)) if e.contains("no task")));
-    }
-
-    #[test]
-    fn tasks_stop_end_with_the_item_and_survive_a_sweep() {
-        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
-        start(&store, &herdr, slug, "plan").unwrap();
-        start(&store, &herdr, slug, "plan").unwrap();
-        // Ended tasks' agents are kept by the sweep: they're the item's.
-        herdr.dead.lock().unwrap().push(task_agent(slug, "t1"));
-        herdr.agents.lock().unwrap().retain(|a| a != &task_agent(slug, "t1"));
-        assert!(sweep_ended(&store, &herdr).unwrap().is_empty());
-
-        let t = stop_task(&store, &herdr, slug, "t1").unwrap();
-        assert_eq!(t.state, crate::tasks::State::Stopped);
-        crate::tasks::update(&store, slug, "t1", |t| t.state = crate::tasks::State::Done).unwrap();
-        assert_eq!(stop_task(&store, &herdr, slug, "t1").unwrap().state, crate::tasks::State::Done, "done stays done");
-        assert!(stop_task(&store, &herdr, slug, "t9").is_err());
-
-        crate::flow::start(&store, slug).unwrap();
-        close_item(&store, &herdr, slug, false).unwrap();
-        assert!(crate::flow::start(&store, slug).unwrap(), "ending brought Start back");
-        assert!(!herdr.agent_alive(&task_agent(slug, "t2")));
-        assert!(herdr.calls.lock().unwrap().iter().any(|c| c == &format!("close {slug}-t2")));
-        assert_eq!(crate::tasks::read(&store, slug).tasks[1].state, crate::tasks::State::Stopped);
-    }
-
-
-    #[test]
-    fn starting_over_forgets_the_tasks_doc_notes_and_threads() {
-        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
+    fn starting_over_forgets_the_docs_notes_threads_and_the_approval() {
+        let (_t, store, herdr, slug) = docket_item();
         let tools = Tools::current();
         crate::flow::start(&store, slug).unwrap();
-        start(&store, &herdr, slug, "plan").unwrap();
-        start(&store, &herdr, slug, "plan").unwrap();
-        crate::itemdoc::write(&tools, &store, slug, "# Plan\n\nt2 is researching.\n", crate::flow::Author::Claude, "").unwrap();
+        crate::flow::approve(&store, slug, crate::flow::Approval::ManualEdits).unwrap();
+        crate::itemdoc::write(&tools, &store, slug, "# Built\n", crate::flow::Author::Claude, "").unwrap();
         let notes = crate::flow::doc_dir(&store, slug).join("notes");
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("existing-work.md"), "old").unwrap();
-        crate::flow::enqueue_prompt(&store, slug, "Task t1 is done.".into()).unwrap();
+        std::fs::write(store.item_dir(slug).join("tasks.json"), "{}").unwrap();
+        crate::flow::enqueue_prompt(&store, slug, "More.".into()).unwrap();
 
         assert!(start_over(&store, &tools, &herdr, slug, false).unwrap().is_empty());
-        assert!(!herdr.agent_alive(&task_agent(slug, "t2")), "its agents ended");
-        assert!(crate::tasks::read(&store, slug).tasks.is_empty());
-        assert!(!store.item_dir(slug).join(crate::tasks::DIR).exists());
+        assert!(!herdr.agent_alive(&agent_name(slug)), "its session ended");
         assert!(crate::itemdoc::read(&store, slug).is_none(), "no doc");
         assert_eq!(crate::itemdoc::history(&tools, &store, slug).unwrap().len(), 2, "its history stays");
         assert!(notes.is_dir() && std::fs::read_dir(&notes).unwrap().next().is_none(), "notes emptied");
-        assert!(crate::flow::claim(&store, slug).is_none(), "nothing waiting for a worker");
-        assert!(store.read_item(slug).unwrap().is_some(), "the item stays");
+        assert!(!store.item_dir(slug).join("tasks.json").exists(), "worker tasks from before go");
+        assert!(crate::flow::claim(&store, slug).is_none(), "nothing waiting");
+        assert_eq!(crate::flow::read(&store, slug).mode, None, "plan mode again");
         assert!(crate::flow::start(&store, slug).unwrap(), "Start is back");
-        assert_eq!(start(&store, &herdr, slug, "plan").unwrap().id, "t1", "task ids start over");
-    }
-
-    #[test]
-    fn a_worker_that_has_gone_is_rebuilt_and_its_tasks_keep_running() {
-        let (_t, store, herdr, slug) = worker_item("---\nagents:\n  plan: auto\n---\n");
-        start(&store, &herdr, slug, "plan").unwrap();
-        let worker = agent_name(slug);
-        // The worker's Claude exits (killed, or crashed); its task's session doesn't.
-        herdr.agents.lock().unwrap().retain(|a| a != &worker);
-        herdr.dead.lock().unwrap().push(worker.clone());
-        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        let calls = herdr.calls.lock().unwrap().clone();
-        let starts = |name: &str| calls.iter().filter(|c| c.starts_with(&format!("start {name} "))).count();
-        assert_eq!(starts(&worker), 2, "started again: {calls:?}");
-        assert_eq!(starts(&task_agent(slug, "t1")), 1, "the task wasn't restarted");
-        assert!(herdr.agent_alive(&task_agent(slug, "t1")), "{calls:?}");
-        let closes = calls.iter().filter(|c| *c == &format!("close {slug}-t1")).count();
-        assert_eq!(closes, 1, "only start_task cleared its workspace; reopening didn't");
-        // What it picks up from: the item doc and the task, unchanged.
-        assert_eq!(crate::tasks::read(&store, slug).tasks[0].state, crate::tasks::State::Running);
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
-        assert!(v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "no terminal");
     }
 
 }

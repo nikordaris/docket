@@ -125,11 +125,14 @@ export type Page =
 export type Author = "you" | "claude";
 /** The item doc: one versioned doc per item, shared by you and the item's session. */
 export const ITEM_DOC = "doc.md";
-/** The brief, and the record of the worker plan's versions: each has its own history, like the item doc. */
+/** The plan: the worker's Markdown plan for the item's work, which you comment on and approve. */
+export const PLAN_DOC = "plan.md";
+/** The brief: what you want from the item. Each doc has its own history. */
 export const BRIEF_DOC = "brief.md";
-export const PLAN_DOC = "plan.json";
 /** One of the docs with a history. */
 export type HistoryDoc = typeof ITEM_DOC | typeof BRIEF_DOC | typeof PLAN_DOC;
+/** The docs you and Claude both write and comment on. */
+export type SharedDoc = typeof ITEM_DOC | typeof PLAN_DOC;
 
 export interface Message {
   id: string;
@@ -140,10 +143,10 @@ export interface Message {
   state: "queued" | "submitted" | "delivered";
 }
 
-/** A comment thread on the item doc, attached to a passage of it. */
+/** A comment thread on the item doc or the plan, attached to a passage of it. */
 export interface Thread {
   id: string;
-  doc: string;
+  doc: SharedDoc;
   quote: string;
   heading?: string;
   by: Author;
@@ -160,7 +163,7 @@ export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
 
 /** The item doc and its threads. */
 export interface Flow {
-  /** The worker was started: by submitting the brief, or Start before there were briefs. */
+  /** The session was started: by submitting the brief, or Start before there were briefs. */
   started: boolean;
   /** The item doc's text, once it has one. */
   doc: string | null;
@@ -168,61 +171,33 @@ export interface Flow {
   seen: string | null;
   /** Who wrote each line of `doc`. */
   authors: Author[];
+  /** The plan (`plan.md`), once the session presents it; what of it you last saw; who wrote each line. */
+  plan: string | null;
+  planSeen: string | null;
+  planAuthors: Author[];
+  /** The threads on the item doc and the plan (each names its `doc`). */
   threads: Thread[];
   /** The brief (`brief.md`): what you want from the item. It starts as the source's copy of the item. */
   brief: string | null;
-  /** The brief as you last submitted it to the worker; none before the first submit. */
+  /** The brief as you last submitted it to the session; none before the first submit. */
   briefSubmitted: string | null;
-  /** The worker plan and the item's worker tasks (`src-tauri/src/tasks.rs`). */
-  tasks: Tasks;
-  /** The docket's agents, with whether the worker may start each one (`worker.md`). */
-  agents: AgentStart[];
+  /** The permission mode you approved the plan with (`acceptEdits` or `default`); null while the session plans. */
+  mode: string | null;
+  /** You accepted the work as the item doc is now. */
+  accepted: boolean;
+  /** You edited the item doc since Claude last wrote it, and haven't sent the edits ("No, keep building"). */
+  docEdited: boolean;
 }
 
-/** A worker task's state: `planned` is in the worker plan, waiting to start. */
-export type TaskState = "planned" | "running" | "done" | "stopped";
+/** How you approve the plan: Claude's own choices when a plan is ready (`PLAN_APPROVALS`). */
+export type Approval = "accept-edits" | "manual-edits" | "clear-accept-edits";
 
-/** A worker task: one agent session's piece of the item's work, or a task in the plan waiting to start. */
-export interface Task {
-  id: string;
-  agent: string;
-  instructions: string;
-  criteria: string[];
-  /** The tasks this one waits for. */
-  dependsOn?: string[];
-  state: TaskState;
-  /** The agent's latest word on what it's doing or did. */
-  summary: string;
-  /** Unix seconds; 0 while planned. */
-  startedAt: number;
-}
-
-/** The worker plan's current version, the one you approved (0: none), and who wrote it. */
-export interface PlanMeta {
-  version: number;
-  approved: number;
-  by?: Author;
-}
-
-export interface Tasks {
-  plan: PlanMeta;
-  tasks: Task[];
-}
-
-/** A task as you edit it in the plan. */
-export interface PlannedTask {
-  id: string;
-  agent: string;
-  instructions: string;
-  criteria: string[];
-  dependsOn: string[];
-}
-
-/** One of the docket's agents: on its own (`auto`), only once you confirm (`approve`), or not at all. */
-export interface AgentStart {
-  name: string;
-  start: "auto" | "approve" | "not-allowed";
-}
+/** Claude Code's plan approval choices, in its words, the default first. */
+export const PLAN_APPROVALS: { approval: Approval; label: string; detail: string }[] = [
+  { approval: "accept-edits", label: "Yes, auto-accept edits", detail: "Claude builds the plan in this session, and edits files without asking." },
+  { approval: "manual-edits", label: "Yes, manually approve edits", detail: "Claude builds the plan in this session, and asks before each edit." },
+  { approval: "clear-accept-edits", label: "Yes, clear context and auto-accept edits", detail: "A fresh session builds the plan from the plan doc, and edits files without asking." },
+];
 
 /** One version of the item doc. Every change is one; restoring an old one adds another. */
 export interface Version {
@@ -234,6 +209,8 @@ export interface Version {
 }
 
 export interface NewComment {
+  /** The item doc when left out. */
+  doc?: SharedDoc;
   quote: string;
   heading?: string | null;
   body: string;
@@ -324,22 +301,29 @@ export const api = {
   startItem: (slug: string) => invoke<Session>("start_item", { slug }),
   /** Save your edit of the brief as a new version; it isn't sent until you submit it. */
   saveBrief: (slug: string, text: string) => invoke<void>("save_brief", { slug, text }),
-  /** Save the brief and submit it to the item's worker: the first submit starts the worker with the whole
-   * brief, later ones send what changed. Opens the worker. */
+  /** Save the brief and submit it to the item's session: the first submit starts it with the whole
+   * brief, later ones send what changed. Opens the session. */
   submitBrief: (slug: string, text: string) => invoke<Session>("submit_brief", { slug, text }),
-  /** Submit the worker plan you looked at (`version`), with your edits: it's approved, and the worker is
-   * told to start its tasks. Refused when the worker changed the plan since. */
-  submitPlan: (slug: string, tasks: PlannedTask[], version: number) => invoke<void>("submit_plan", { slug, tasks, version }),
-  /** Save your edit of the item doc as a new version. */
-  saveDoc: (slug: string, text: string) => invoke<void>("save_doc", { slug, text }),
-  /** You've looked at the item doc: nothing in it is new any more. */
-  markSeen: (slug: string) => invoke<void>("mark_seen", { slug }),
+  /** Approve the plan with one of Claude's choices, and the session builds it: the same session leaves
+   * plan mode in that permission mode, or a new one starts when you clear context. Resolves to
+   * whether a new session started. */
+  submitPlan: (slug: string, approval: Approval) => invoke<boolean>("submit_plan", { slug, approval }),
+  /** "No, keep planning": submit your queued comments with word to revise the plan. Resolves to how many went. */
+  keepPlanning: (slug: string) => invoke<number>("keep_planning", { slug }),
+  /** "Accept": you accept the work as the item doc says it is now. */
+  acceptWork: (slug: string) => invoke<void>("accept_work", { slug }),
+  /** "No, keep building": send your comments on the item doc and your edits to it; the session changes
+   * the code to match. Resolves to how many comments went. */
+  keepBuilding: (slug: string) => invoke<number>("keep_building", { slug }),
+  /** Save your edit of the item doc (or the plan) as a new version. */
+  saveDoc: (slug: string, text: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("save_doc", { slug, text, doc }),
+  /** You've looked at the item doc (or the plan): nothing in it is new any more. */
+  markSeen: (slug: string, doc: SharedDoc = ITEM_DOC) => invoke<void>("mark_seen", { slug, doc }),
   /** Every version of one of the item's docs (the item doc by default), newest first. */
   docHistory: (slug: string, doc: HistoryDoc = ITEM_DOC) => invoke<Version[]>("doc_history", { slug, doc }),
   /** One of the item's docs at a version. */
   docVersion: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<string>("doc_version", { slug, id, doc }),
-  /** Restore an earlier version of one of the item's docs, as a new version by you. A plan version comes back
-   * as your edit of the plan, waiting for your approval. */
+  /** Restore an earlier version of one of the item's docs, as a new version by you. */
   restoreDoc: (slug: string, id: string, doc: HistoryDoc = ITEM_DOC) => invoke<void>("restore_doc", { slug, id, doc }),
   addComment: (slug: string, comment: NewComment) => invoke<Thread>("add_comment", { slug, comment }),
   replyComment: (slug: string, thread: string, body: string) => invoke<Thread>("reply_comment", { slug, thread, body }),

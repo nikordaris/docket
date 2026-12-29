@@ -15,9 +15,9 @@ export type SettingsSession =
 /** The Settings session as App keeps it (see `useSettingsSession`). */
 export type AgentSession = ReturnType<typeof useAgentSession>;
 
-/** Global settings page: the plugin-writing session, the tools Docket runs, and the source and
- * workspace plugins. */
-export function SettingsPage({ session }: { session?: AgentSession }) {
+/** Global settings page: the tools Docket runs, and the source and workspace plugins. Its Claude
+ * session, which writes plugins and changes settings, is in the Claude panel while this tab shows. */
+export function SettingsPage() {
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +36,7 @@ export function SettingsPage({ session }: { session?: AgentSession }) {
     <div className="page">
       <h2>Settings</h2>
       {error && <p className="error">{error}</p>}
-      {session && <PluginSession s={session} />}
+      <p className="muted">Ask Claude in the panel to write a plugin or change a setting: on this tab, the panel is the Settings session.</p>
       <h3>Tools</h3>
       <ToolsSection />
       <h3>Source plugins</h3>
@@ -61,36 +61,9 @@ export function SettingsPage({ session }: { session?: AgentSession }) {
   );
 }
 
-/** The plugin-writing Claude session, shown read-only on the Settings page. Ask the orchestrator for
- * a plugin and it passes the request here; type into it only to answer a dialog. */
-function PluginSession({ s }: { s: AgentSession }) {
-  const [watching, setWatching] = useState(true);
-  return (
-    <section className="plugin-session">
-      <div className="plugin-session-head">
-        <h3>Plugin writing</h3>
-        <span className="muted">Ask Claude in the panel for a plugin; this session writes it.</span>
-        {s.session.state === "live" && (
-          <button
-            className="link watch-toggle"
-            aria-pressed={watching}
-            onClick={() => setWatching((w) => !w)}
-            title={watching ? "Type into the session, to answer a dialog" : "Watch the session read-only"}
-          >
-            {watching ? "Type" : "Watch"}
-          </button>
-        )}
-      </div>
-      <div className="session-box">
-        <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} watch={watching} />
-      </div>
-    </section>
-  );
-}
-
-/** The plugin-writing Claude session. It starts when Settings is shown (or when the orchestrator
- * asks); after it ends, a new one starts the next time Settings is shown. Lives in App so it
- * survives leaving Settings. */
+/** The Settings Claude session, shown in the Claude panel on the Settings tab. It starts when
+ * Settings is shown (or when the orchestrator asks); after it ends, a new one starts the next time
+ * Settings is shown. Lives in App so it survives leaving Settings. */
 export const useSettingsSession = (active: boolean) => useAgentSession(active, api.openSettingsSession);
 
 /** A Docket-owned Claude session (the orchestrator, Settings) that starts when it's shown and,

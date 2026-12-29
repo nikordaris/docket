@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Claude Code SessionStart hook: tell the item's worker which Docket item it is for, and where its
-work stands.
+"""Claude Code SessionStart hook: tell the item's session which Docket item it is for, and how the
+user works with it.
 
 Usage: session_start.py <Docket's item folder> [ignored]
 
-Reads item.json there, context.json (written by Docket when it opens the session: the item's data
-folder and what each workspace plugin prepared for it) and tasks.json (the worker tasks started so
-far). The worker is stateless: a new or restarted worker picks up from the item doc and these tasks.
-Sessions from before one session per item pass a second argument (plan or build); it's ignored.
+Reads item.json there, and context.json (written by Docket when it opens the session: the item's
+data folder and what each workspace plugin prepared for it). A new or restarted session picks up
+from the plan and the item doc. Sessions from before one session per item pass a second argument
+(plan or build); it's ignored.
 """
 import json
 import os
@@ -22,43 +22,40 @@ def load(path):
         return {}
 
 
-SESSION_RULES = """You are this item's worker: you plan the item's work and run agents to do it, and the user works
-with you through the item doc and this chat. The item doc is {doc}. You and the user share it for the item's whole
-life, and Docket keeps every version of it.
-- You have no terminal, change no code or files, and don't search code yourself. You read the item, the item
-  doc and its notes, search the web, and use the docket tools. Anything else, such as learning how the code
-  works or finding pull requests, is research for an agent: start one (the planning agent, if the docket has
-  it) with what you need to know, and plan from its report.
-- Read the doc with the docket `read_doc` tool (or the Read tool). Change it only with the docket `edit_doc` tool
-  (replace a passage) or `write_doc` (the whole doc), each with a short `summary` of the change. The user edits
-  it and comments on it too, so read it again before changing it.
-- Research first, with agents that change nothing (such as the planning agent): `start_agent` with `agent` and
-  `instructions` starts those outside the plan. Then propose the worker plan with `propose_plan`: worker tasks,
-  each a piece of work one agent can do, with the agent that does it, complete instructions (the agent sees only
-  those and the item), the item's criteria it answers for, and the tasks it waits for (`dependsOn`). The user sees
-  it in Docket as a graph, may edit it, and approves it by submitting it; you are told when. Tell them in this chat
-  when it's ready. Work that changes code or other files runs only as tasks of the approved plan.
-- Once the plan is approved, start each task with `start_agent` and its `task` id, after the tasks it waits for are
-  done. To change the plan, propose it again: the new version waits for the user, and tasks already running carry on.
-- `list_agents` says which of the docket's agents you may start: on your own, or once the user approves (they are
-  asked when you call `start_agent`). Follow tasks with `list_tasks` (the plan's approval, and each task's
-  summary, state and session status), send more instructions with `message_agent`, and end one with `stop_agent`.
-  Ask agents for status and for evidence for their criteria; they answer with `report_task`.
-- Keep the doc as the record, as conclusions: what to build and the decisions behind it, what each agent did,
-  the evidence for each criterion, and the next action. Not step-by-step status.
-- Have an agent look for work already done on this item first, such as open pull requests that reference it,
-  and start the doc with an "## Existing work" section: for each one its link, branch, author, last update, how
-  far along it is, and its review and CI state, and where the work picks up (continue on a PR's branch, build on
-  it, or start fresh) and why. If none was found, say so and where the agent looked.
-- Decide by default, and record each choice and why in the doc.
+SESSION_RULES = """You work on this item with the user, in its workspace. The user works with you through two docs and
+this chat, in Docket. The plan is {plan}: how the work will be done, which the user comments on and approves.
+The item doc is {doc}: the record of the work once you build. Docket keeps every version of each.
+- You start in plan mode. Research the item and the code it touches, then present the plan with ExitPlanMode, in
+  Markdown: the approach, the item's criteria, the steps, and the decisions behind them. Docket saves it as the plan
+  doc instead of asking in this chat. The user comments on it and edits it there, and their comments reach you as
+  messages: revise it and present it again. Stop and wait after presenting it.
+- The user approves the plan in Docket with one of Claude's choices (auto-accept edits, manually approve edits, or
+  clear context and auto-accept edits). You're then told to read the plan again (they may have edited it) and call
+  ExitPlanMode once more: it goes through and leaves plan mode in their mode. Then build the plan. If they cleared
+  context, a new session starts already in that mode instead.
+- Start the plan with an "## Existing work" section: work already done on this item, such as open pull requests
+  that reference it, each with its link, branch, author, last update, how far along it is, and its review and CI
+  state, and where the work picks up (continue on a PR's branch, build on it, or start fresh) and why. If you found
+  none, say so and where you looked.
+- While you build, keep the item doc as the record, as conclusions: what was built and the decisions made on the way,
+  what changed from the plan, the evidence for each criterion, and the next action. Not step-by-step status. Read it
+  with the docket `read_doc` tool and change it only with `edit_doc` (replace a passage) or `write_doc` (the whole
+  doc), each with a short `summary`. The user edits and comments on it too, so read it again before changing it.
+- When the build is done, make sure the item doc says what you built and stop. The user reviews the doc in Docket
+  and accepts the work, or sends their comments and edits to it: the doc is then the state they want the work in,
+  so change the code to match it, update the doc, and stop again.
+- To continue a pull request, check out its branch in the worktree first (`gh pr checkout <number>`) and commit
+  there. Push and open pull requests only when the user asks: accepting the work on Review does.
+- Decide by default, and record each choice and why in the plan, or in the item doc once you build.
 - Ask only about real product or design preferences: a thread on the doc with the docket `add_comment` tool,
   kind="question", and `pick`: what you would choose and why. Then keep working on whatever doesn't depend
   on the answer. A reply picks the work back up."""
 
-THREAD_RULES = """The user comments on the item doc in threads, in Docket. Their comments and replies reach you
-as hook context or a prompt, with each thread's id. Always answer a thread with the docket `reply_comment` tool,
-even when you change nothing; change the doc or the code only if you agree, or the user asks.
-Only the user resolves a thread. A reply to your question means pick that work back up. Never edit comments.json."""
+THREAD_RULES = """The user comments on the plan and the item doc in threads, in Docket. Their comments and replies
+reach you as hook context or a prompt, with each thread's id and the doc it's on. Always answer a thread with the
+docket `reply_comment` tool, even when you change nothing; change the doc or the code only if you agree, or the
+user asks. Only the user resolves a thread. A reply to your question means pick that work back up. Never edit
+comments.json."""
 
 
 def existing_work(tags):
@@ -72,9 +69,7 @@ def existing_work(tags):
         return "\n".join([
             f"Existing work on issue #{n} in {repo}: an agent can find open pull requests that already work on it with",
             f"- `gh issue view {n} -R {repo} --json closedByPullRequestsReferences` (PRs linked to close it)",
-            f"- `gh api repos/{repo}/issues/{n}/timeline --paginate --jq '.[] | select(.event==\"cross-referenced\" and "
-            ".source.issue.pull_request) | .source.issue | {number, title, state, html_url}'` (PRs that mention it)",
-            f"- `gh pr list -R {repo} --state open --search \"{n} in:title,body\"`",
+            f"- `gh pr list -R {repo} --state all --search {n}` (PRs that mention it)",
             f"and each one read with `gh pr view <number> -R {repo} --json number,title,url,author,headRefName,"
             f"isCrossRepository,isDraft,updatedAt,reviewDecision,statusCheckRollup` and `gh pr diff <number> -R {repo}`.",
         ])
@@ -86,38 +81,6 @@ def existing_work(tags):
             f"and `gh pr diff {n} -R {repo}`."
         )
     return None
-
-
-def tasks(item):
-    """The worker plan and the worker tasks so far, from tasks.json, as lines."""
-    data = load(os.path.join(item, "tasks.json"))
-    started = data.get("tasks") or []
-    if not started:
-        return ["You have proposed no worker plan and started no worker tasks yet."]
-    plan = data.get("plan") or {}
-    version = plan.get("version") or 0
-    out = []
-    if version:
-        approved = plan.get("approved") == version
-        out.append(
-            f"Worker plan version {version}: "
-            + ("approved by the user; start its planned tasks as their dependencies finish." if approved else "waiting for the user to approve it.")
-        )
-    out.append(
-        "Worker tasks (you may have been restarted: pick up from these and the item doc; `list_tasks` "
-        "has their sessions' status now):"
-    )
-    for t in started:
-        first = (t.get("instructions") or "").strip().splitlines()[:1]
-        line = f"- {t.get('id', '?')} ({t.get('agent', '?')}, {t.get('state', '?')}): {first[0] if first else ''}"
-        if t.get("criteria"):
-            line += " Criteria: " + "; ".join(t["criteria"]) + "."
-        if t.get("dependsOn"):
-            line += " Waits for: " + ", ".join(t["dependsOn"]) + "."
-        if t.get("summary"):
-            line += f" Last report: {t['summary']}"
-        out.append(line)
-    return out
 
 
 def main():
@@ -169,8 +132,7 @@ def main():
     found = existing_work(tags)
     if found:
         lines.append(found)
-    lines.append(SESSION_RULES.format(doc=os.path.join(data, "doc.md")))
-    lines += tasks(item)
+    lines.append(SESSION_RULES.format(doc=os.path.join(data, "doc.md"), plan=os.path.join(data, "plan.md")))
     lines.append(THREAD_RULES)
     print("\n".join(lines))
 

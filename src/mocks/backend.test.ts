@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readDir, readFile, stat } from "@tauri-apps/plugin-fs";
 import { Channel } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { api } from "../lib/api";
+import { api, PLAN_DOC } from "../lib/api";
 import { installBackend } from "./backend";
 import { defaultState, slugOf } from "./fixtures";
 import { progress } from "./term";
@@ -20,6 +20,8 @@ describe("mock backend", () => {
     const s = defaultState();
     remove = installBackend(s);
     const slug = s.items[0].slug;
+    // The brief is read-only once there's a plan: brief commands go to an item without one.
+    const fresh = s.items.find((i) => !s.flows[i.slug]?.plan && !s.flows[i.slug]?.mode)!.slug;
     const calls: Record<keyof typeof api, () => Promise<unknown>> = {
       listItems: () => api.listItems(),
       readDocs: () => api.readDocs(slug),
@@ -35,9 +37,24 @@ describe("mock backend", () => {
       sessionAlive: () => api.sessionAlive(slug),
       readFlow: () => api.readFlow(slug),
       startItem: () => api.startItem(slug),
-      saveBrief: () => api.saveBrief(slug, "# Brief\n"),
-      submitBrief: () => api.submitBrief(slug, "# Brief\n"),
-      submitPlan: async () => api.submitPlan(slug, [{ id: "t9", agent: "plan", instructions: "Look.", criteria: [], dependsOn: [] }], (await api.readFlow(slug)).tasks.plan.version),
+      saveBrief: () => api.saveBrief(fresh, "# Brief\n"),
+      submitBrief: () => api.submitBrief(fresh, "# Brief\n"),
+      submitPlan: async () => {
+        await api.saveDoc(fresh, "# Plan\n", PLAN_DOC);
+        return api.submitPlan(fresh, "accept-edits");
+      },
+      keepPlanning: async () => {
+        await api.addComment(slug, { quote: "x", body: "Split it in two." });
+        return api.keepPlanning(slug);
+      },
+      acceptWork: async () => {
+        await api.saveDoc(slug, "# Built\n");
+        return api.acceptWork(slug);
+      },
+      keepBuilding: async () => {
+        await api.addComment(slug, { quote: "x", body: "Retry it." });
+        return api.keepBuilding(slug);
+      },
       saveDoc: () => api.saveDoc(slug, "# Plan\n"),
       markSeen: () => api.markSeen(slug),
       docHistory: () => api.docHistory(slug),
