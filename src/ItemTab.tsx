@@ -9,8 +9,8 @@
 // goes back. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. Left of the steps, the item's source and id (`GH:#50`) link to
-// where it came from. The item's sessions are in the Claude panel (its Sessions switcher). When a
-// session is waiting on a dialog, the header says why and offers "Answer", which brings that
+// where it came from. The header shows the item's attention status (`lib/attention.ts`). The item's
+// sessions are in the Claude panel (its Sessions switcher). When a session is waiting on a dialog, the header says why and offers "Answer", which brings that
 // session up in the panel: the session itself if it's the one blocked, else the task, ready to type
 // into.
 
@@ -22,7 +22,8 @@ import { BriefPane } from "./BriefPane";
 import { PlanPane } from "./PlanPane";
 import { ReviewPane } from "./ReviewPane";
 import { History } from "./History";
-import { currentStep, stage, openQuestions, openThreads, shownView, stateFor, statusText, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
+import { currentStep, stage, openQuestions, openThreads, shownView, stateFor, progressOf, STEP_LABEL, stepLocked, stepState, VIEWS, type View } from "./lib/flow";
+import { attention, attentionDot, ATTENTION_LABEL } from "./lib/attention";
 import { answerTarget, blockedSessions, reasonText, sameTarget, sessionLabel, type PanelTarget } from "./lib/panel";
 
 /** How long the doc counts as "being written" after it last changed while the session works. */
@@ -77,6 +78,7 @@ export function ItemTab(props: {
   };
   const blocked = blockedSessions(props.states, item)[0];
   const answer = answerTarget(props.states, item);
+  const att = attention(item, flow && progressOf(flow), props.states);
 
   return (
     <div className="item-tab">
@@ -84,10 +86,10 @@ export function ItemTab(props: {
         <span className="item-title" title={item.title}>
           {item.title}
         </span>
-        {status !== null && (
-          <span className={`item-status ${status ?? ""}`}>
-            <span className={`dot ${status === "working" ? "busy pulse" : status === "blocked" ? "err" : "ok"}`} />
-            {statusText(status)}
+        {flow && (
+          <span className={`item-status ${att ?? "none"}`} title="What the item needs from you, from its docs and its sessions">
+            {att && <span className={`dot ${attentionDot(att)}`} />}
+            {att ? ATTENTION_LABEL[att] : "Not started"}
           </span>
         )}
         {blocked && (blocked.task || blocked.msg || blocked.kind) && (

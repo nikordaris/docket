@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 import { Queue, ALL_DOCKETS } from "./Queue";
 import { defaultState, slugOf } from "./mocks/fixtures";
+import type { Progress } from "./lib/api";
 
 /** The docket panel's queue: every docket as a foldable group of its items. */
 const meta: Meta<typeof Queue> = {
@@ -32,6 +33,26 @@ export const NeedsYou: Story = {
       { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "blocked", kind: "permission", msg: "Bash(npm test -- cart)" },
       { agent: "dk-rate-limit", slug: slugOf(s, "Rate-limit"), status: "blocked", kind: "question" },
     ],
+  },
+};
+
+const progress = (over: Partial<Progress> = {}): Progress => ({ started: true, briefSubmitted: true, plan: true, doc: false, approved: false, accepted: false, ...over });
+
+/** Each item's attention status, from its docs and its sessions: running, needs you (a dialog, or
+ * a plan to approve), ready to verify, blocked externally (accepted, waiting on GitHub). Items
+ * not started show none, and done ones only their status. */
+export const Attention: Story = {
+  args: {
+    items: s.items,
+    dockets: s.dockets,
+    docket: "web-app",
+    progress: {
+      [slugOf(s, "Checkout")]: progress({ approved: true }),
+      [slugOf(s, "Rate-limit")]: progress(),
+      [slugOf(s, "Search results")]: progress({ approved: true, doc: true }),
+      [slugOf(s, "README")]: progress({ approved: true, doc: true, accepted: true }),
+    },
+    states: [{ agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "working" }],
   },
 };
 

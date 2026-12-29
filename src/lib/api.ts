@@ -161,6 +161,21 @@ export interface Thread {
 
 export const threadOpen = (t: Thread) => !t.resolved && !t.readonly;
 
+/** Where an item's work stands, by its docs alone (`flow::Progress`): enough for its attention
+ * status (`lib/attention.ts`) without reading the docs. */
+export interface Progress {
+  started: boolean;
+  briefSubmitted: boolean;
+  /** Claude presented a plan. */
+  plan: boolean;
+  /** There's an item doc. */
+  doc: boolean;
+  /** You approved the plan. */
+  approved: boolean;
+  /** You accepted the work, and the item doc is still what you accepted. */
+  accepted: boolean;
+}
+
 /** The item doc and its threads. */
 export interface Flow {
   /** The session was started: by submitting the brief, or Start before there were briefs. */
@@ -301,6 +316,8 @@ export const api = {
   sessionAlive: (slug: string) => invoke<boolean>("session_alive", { slug }),
   /** The item doc, what you've seen of it, who wrote each line, and its threads. */
   readFlow: (slug: string) => invoke<Flow>("read_flow", { slug }),
+  /** Every item's progress, by slug, for the side panel's attention statuses. */
+  itemProgress: () => invoke<Record<string, Progress>>("item_progress"),
   /** Open the item's session and, the first time, send it its opening prompt. */
   startItem: (slug: string) => invoke<Session>("start_item", { slug }),
   /** Save your edit of the brief as a new version; it isn't sent until you submit it. */

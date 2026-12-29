@@ -1,12 +1,14 @@
 // The queue: every docket as a foldable group with its items under it. Clicking a docket's header
 // opens its page: its sources and workspaces, its Claude session, and a shell in its folder.
 // Active items (triage, todo, in progress) show by default, and the status filter applies to
-// every group. An item whose worker or one of its tasks waits on a dialog gets a "needs you" line
-// per blocked session, with Claude's reason.
+// every group. Each row shows the item's attention status (`lib/attention.ts`), from its progress
+// and its sessions, next to the status you set. An item whose session or one of its tasks waits on
+// a dialog also gets a "needs you" line per blocked session, with Claude's reason.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Status, type Tags } from "./lib/api";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags } from "./lib/api";
 import { blockedSessions, reasonText } from "./lib/panel";
+import { attention, ATTENTION_LABEL } from "./lib/attention";
 import { docketDot } from "./lib/dots";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
@@ -62,6 +64,7 @@ export function Queue({
   home,
   showFilters = true,
   states = [],
+  progress = {},
 }: {
   items: Item[];
   dockets: Docket[];
@@ -78,6 +81,8 @@ export function Queue({
   showFilters?: boolean;
   /** What each Claude session is doing, for the "needs you" lines. */
   states?: AgentState[];
+  /** Each item's progress by slug, for its attention status. */
+  progress?: Record<string, Progress>;
 }) {
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
@@ -118,74 +123,78 @@ export function Queue({
   ];
   const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);
 
-  const row = (i: Item) => (
-    <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
-      <div className="row1">
-        <span className="title">{i.title}</span>
-        <span className="when">{ago(i.updatedAt)}</span>
-      </div>
-      <div className="row2">
-        <span className="src">{i.source}</span>
-        <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
-        {i.sourceState === "closed" && (
-          <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
-            closed at source
-          </span>
-        )}
-        {i.session && <span className="badge live">session</span>}
-      </div>
-      {blockedSessions(states, i).map((s) => (
-        <div key={s.agent} className="needs-you" title={`${s.task ? `The ${s.task} session` : "The item's session"} is waiting on you: ${reasonText(s)}`}>
-          <span className="dot err" />
-          <span className="needs-you-label">needs you</span>
-          <span className="needs-you-why">
-            {s.task && <b>{s.task}: </b>}
-            {reasonText(s)}
-          </span>
+  const row = (i: Item) => {
+    const att = attention(i, progress[i.slug], states);
+    return (
+      <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
+        <div className="row1">
+          <span className="title">{i.title}</span>
+          <span className="when">{ago(i.updatedAt)}</span>
         </div>
-      ))}
-      {i.slug === selected && (
-        <div className="tags" onClick={(e) => e.stopPropagation()}>
-          {editing === i.slug ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                api.setUserTags(i.slug, parseTags(draft));
-                setEditing(null);
-              }}
-            >
-              <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="key=value, key=value" />
-              <button type="submit">Save</button>
-            </form>
-          ) : (
-            <>
-              {Object.entries(effectiveTags(i)).map(([k, v]) => (
-                <span key={k} className={`tag ${k in i.userTags ? "mine" : ""}`} title={`${k}=${v}`}>
-                  {k}={v.length > 24 ? v.slice(0, 24) + "…" : v}
-                </span>
-              ))}
-              <button
-                className="link"
-                onClick={() => {
-                  setDraft(fmtTags(i.userTags));
-                  setEditing(i.slug);
+        <div className="row2">
+          <span className="src">{i.source}</span>
+          <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
+          {att && att !== "done" && <span className={`badge attention ${att}`}>{ATTENTION_LABEL[att].toLowerCase()}</span>}
+          {i.sourceState === "closed" && (
+            <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
+              closed at source
+            </span>
+          )}
+          {i.session && <span className="badge live">session</span>}
+        </div>
+        {blockedSessions(states, i).map((s) => (
+          <div key={s.agent} className="needs-you" title={`${s.task ? `The ${s.task} session` : "The item's session"} is waiting on you: ${reasonText(s)}`}>
+            <span className="dot err" />
+            <span className="needs-you-label">needs you</span>
+            <span className="needs-you-why">
+              {s.task && <b>{s.task}: </b>}
+              {reasonText(s)}
+            </span>
+          </div>
+        ))}
+        {i.slug === selected && (
+          <div className="tags" onClick={(e) => e.stopPropagation()}>
+            {editing === i.slug ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  api.setUserTags(i.slug, parseTags(draft));
+                  setEditing(null);
                 }}
               >
-                edit tags
-              </button>
-              <select className="status-pick" value={i.status} aria-label="Status" onChange={(e) => api.setStatus(i.slug, e.target.value as Status)}>
-                {STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {STATUS_LABEL[s]}
-                  </option>
+                <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="key=value, key=value" />
+                <button type="submit">Save</button>
+              </form>
+            ) : (
+              <>
+                {Object.entries(effectiveTags(i)).map(([k, v]) => (
+                  <span key={k} className={`tag ${k in i.userTags ? "mine" : ""}`} title={`${k}=${v}`}>
+                    {k}={v.length > 24 ? v.slice(0, 24) + "…" : v}
+                  </span>
                 ))}
-              </select>
-            </>
-          )}
-        </div>
-      )}
-    </li>
-  );
+                <button
+                  className="link"
+                  onClick={() => {
+                    setDraft(fmtTags(i.userTags));
+                    setEditing(i.slug);
+                  }}
+                >
+                  edit tags
+                </button>
+                <select className="status-pick" value={i.status} aria-label="Status" onChange={(e) => api.setStatus(i.slug, e.target.value as Status)}>
+                  {STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_LABEL[s]}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
 
   return (
     <aside className="queue">

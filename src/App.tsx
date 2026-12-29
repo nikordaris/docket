@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type AgentState, type Docket, type Flow, type Item, type Page } from "./lib/api";
+import { api, isActive, type AgentState, type Docket, type Flow, type Item, type Page, type Progress } from "./lib/api";
 import { type View } from "./lib/flow";
 import { crumbs, ORCHESTRATOR, SETTINGS_SESSION, shownTarget, type PanelTarget } from "./lib/panel";
 import { closeTab as closeTabIn, docketTab, itemTab, pageTab, SETTINGS, tabLabel, tabPage, withTab } from "./lib/tabs";
@@ -98,6 +98,8 @@ export default function App() {
   const [flow, setFlow] = useState<Flow | null>(null);
   /** What each Claude session is doing (items' and the orchestrator's). */
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
+  /** Each item's progress, for the queue's attention statuses. */
+  const [progress, setProgress] = useState<Record<string, Progress>>({});
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
   /** The item's session, which the Claude panel shows while the item is selected. */
@@ -238,6 +240,7 @@ export default function App() {
 
   const loadItems = useCallback(() => {
     api.listItems().then(setItems);
+    api.itemProgress().then(setProgress);
   }, []);
   const loadItem = useCallback(() => {
     if (!slug) return;
@@ -622,7 +625,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} states={agentStates} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
+        <Queue items={items} dockets={dockets} docket={docket} states={agentStates} progress={progress} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active

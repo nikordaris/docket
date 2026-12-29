@@ -143,6 +143,21 @@ describe("Queue status", () => {
   });
 });
 
+describe("Queue attention", () => {
+  const p = { started: true, briefSubmitted: true, plan: true, doc: false, approved: false, accepted: false };
+  it("badges each started item with what it needs from you, from its progress and sessions", () => {
+    show({
+      progress: { a: p, b: { ...p, approved: true, doc: true }, c: { ...p, approved: true, doc: true, accepted: true } },
+      states: [{ agent: "dk-b", slug: "b", status: "idle" }],
+    });
+    const badge = (slug: string) => screen.getByText(`Item ${slug}`).closest("li")!.querySelector(".badge.attention")?.textContent;
+    expect(badge("a")).toBe("needs you");
+    expect(badge("b")).toBe("ready to verify");
+    expect(badge("c")).toBe("blocked externally");
+    expect(badge("d")).toBeUndefined();
+  });
+});
+
 describe("Queue needs you", () => {
   it("shows a line per blocked session of an item, with Claude's reason", () => {
     show({

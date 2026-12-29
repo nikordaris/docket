@@ -36,6 +36,7 @@ describe("mock backend", () => {
       closeItem: () => api.closeItem(slug),
       sessionAlive: () => api.sessionAlive(slug),
       readFlow: () => api.readFlow(slug),
+      itemProgress: () => api.itemProgress(),
       startItem: () => api.startItem(slug),
       saveBrief: () => api.saveBrief(fresh, "# Brief\n"),
       submitBrief: () => api.submitBrief(fresh, "# Brief\n"),

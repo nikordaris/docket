@@ -124,6 +124,7 @@ pub fn run() {
             app::clear_selection,
             app::open_item,
             app::read_flow,
+            app::item_progress,
             app::agent_statuses,
             app::start_item,
             app::save_brief,

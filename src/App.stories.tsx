@@ -173,7 +173,7 @@ export const ItemSessionDialog: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
-    await c.findByText("Claude is waiting on you");
+    await c.findByText("Needs you");
     await c.findByText("No, keep building sends them once Claude stops");
     expect(c.queryByRole("button", { name: /^Submit/ })).toBeNull();
     // The panel already shows the waiting session, so there's nothing for Answer to bring up.

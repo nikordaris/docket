@@ -526,6 +526,19 @@ pub fn list_items(state: State<AppState>) -> Result<Vec<ItemRecord>, String> {
     state.0.store.list_items().map_err(err)
 }
 
+/// Every item's [`flow::Progress`], by slug: the side panel derives each row's attention status
+/// from it and the session states.
+#[tauri::command]
+pub async fn item_progress(state: State<'_, AppState>) -> Result<std::collections::HashMap<String, flow::Progress>, String> {
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let items = s.store.list_items().map_err(err)?;
+        Ok(items.into_iter().map(|i| (i.slug.clone(), flow::progress(&s.store, &i.slug))).collect())
+    })
+    .await
+    .map_err(err)?
+}
+
 #[derive(Serialize)]
 pub struct DocTab {
     pub name: String,

@@ -15,6 +15,7 @@ import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Docket, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
+import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
 
@@ -157,6 +158,7 @@ export const handlers = {
     f.brief ??= (s.docs[slug] ?? []).find((d) => d.name === "item.md")?.content || `# ${item(s, slug).title}\n`;
     return structuredClone(f);
   },
+  itemProgress: (_a, s) => Object.fromEntries(s.items.map((i) => [i.slug, progressOf(flowOf(s, i.slug))])),
   submitPlan: ({ slug, approval }, s) => {
     const f = flowOf(s, slug);
     if (f.plan === null) throw new Error("there's no plan to approve yet");
