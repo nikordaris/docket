@@ -10,7 +10,8 @@
 //! named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
 //! Settings. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
 //! the item is in (`flow.rs`); approving the plan restarts it in the mode you chose
-//! ([`restart_item`]).
+//! ([`restart_item`]). The mode goes in `--permission-mode` as well as the settings, because
+//! `--continue` restores the conversation's last mode (plan), which beats the settings' defaultMode.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -263,6 +264,9 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, restart: Op
         // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
         let mut args = vec!["--mcp-config".into(), mcp.display().to_string(), "--settings".into(), settings.display().to_string()];
         args.extend(agent.cli_args());
+        // The mode is in the settings too, but `--continue` brings back the conversation's last mode
+        // (plan, before you approve), and that wins over the settings' defaultMode. The flag wins over both.
+        args.extend(["--permission-mode".into(), crate::flow::read(store, slug).mode.unwrap_or_else(|| "plan".into())]);
         if let Some(r) = restart {
             if r.keep_context {
                 args.push("--continue".into());
@@ -499,7 +503,7 @@ pub(crate) mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("create manual-0123456789ab "), "{calls:?}");
         assert!(calls[2].contains("--settings"));
-        assert!(calls[2].ends_with(" --agent build"), "runs the build agent: {}", calls[2]);
+        assert!(calls[2].ends_with(" --agent build --permission-mode plan"), "runs the build agent, planning: {}", calls[2]);
         assert!(!calls[2].contains("--remote-control"), "item sessions are local only: {}", calls[2]);
         assert!(store.item_dir("manual-0123456789ab").join("settings.json").exists());
         let mcp = store.item_dir("manual-0123456789ab").join("mcp.json");
@@ -668,7 +672,7 @@ pub(crate) mod tests {
         let v = settings(&store, slug);
         assert_eq!(v["permissions"]["defaultMode"], "plan");
         let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls.iter().any(|c| c.starts_with(&format!("start {}", agent_name(slug))) && c.contains("--agent build")), "the build agent: {calls:?}");
+        assert!(calls.iter().any(|c| c.starts_with(&format!("start {}", agent_name(slug))) && c.contains("--agent build --permission-mode plan")), "the build agent, planning: {calls:?}");
         assert!(!v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "a terminal of its own");
 
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
@@ -676,12 +680,12 @@ pub(crate) mod tests {
         assert_eq!(settings(&store, slug)["permissions"]["defaultMode"], "acceptEdits");
         let calls = herdr.calls.lock().unwrap().clone();
         let last = calls.iter().rev().find(|c| c.starts_with("start ")).unwrap();
-        assert!(last.ends_with("--agent build --continue Build it."), "{last}");
+        assert!(last.ends_with("--agent build --permission-mode acceptEdits --continue Build it."), "{last}");
         assert_eq!(calls.iter().filter(|c| c.starts_with("start ")).count(), 2);
 
         restart_item(&store, &Tools::current(), &herdr, slug, Restart { keep_context: false, prompt: "Fresh.".into() }).unwrap();
         let calls = herdr.calls.lock().unwrap().clone();
-        assert!(calls.iter().rev().find(|c| c.starts_with("start ")).unwrap().ends_with("--agent build Fresh."), "no --continue");
+        assert!(calls.iter().rev().find(|c| c.starts_with("start ")).unwrap().ends_with("--agent build --permission-mode acceptEdits Fresh."), "no --continue");
     }
 
     #[test]
