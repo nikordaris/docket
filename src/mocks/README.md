@@ -7,7 +7,7 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   status, sources (healthy, paused, failing), workspaces (ready, creating, failed), plugins and a
   small file tree. Item docs (`flows`, with each doc's `versions`): Checkout is being built (its plan
   approved and running, what was built so far, a question from Claude), "Rate-limit the public search
-  endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. It also has mutators
+  endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. `update` is the app's own update (none by default). It also has mutators
   (`setStatus`, `addTags`, `slugOf`) for stories and transcripts.
 - `backend.ts`: `installBackend(state, { transcripts })` answers every command in `src/lib/api.ts`
   from the state, along with the fs, dialog and opener plugin commands the UI uses.

@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, Version } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // The agents every docket starts with (the app's own defaults).
@@ -30,6 +30,8 @@ export interface State {
   /** What Settings → Tools shows (the app runs each tool to find this). */
   tools: ToolCheck[];
   toolSettings: ToolSettings;
+  /** Whether there's an update to this app. */
+  update: UpdateStatus;
   /** Tools whose check never finishes, to show a row still checking. */
   toolsPending?: string[];
   /** Each item's doc and threads; items not listed have no doc yet. */
@@ -287,6 +289,7 @@ export function defaultState(): State {
     ask: true,
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
+    update: { state: "current" },
     flows,
     versions,
     agents,

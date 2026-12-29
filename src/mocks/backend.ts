@@ -417,6 +417,13 @@ export const handlers = {
     for (const t of s.tools) if (!s.toolsPending?.includes(t.name)) onResult.onmessage(structuredClone(t));
     return s.toolsPending?.length ? new Promise<void>(() => {}) : undefined;
   },
+  updateStatus: (_a, s) => structuredClone(s.update),
+  // The build never finishes: the real one ends by restarting the app.
+  installUpdate: (_a, s) => {
+    if (s.update.state !== "available" && s.update.state !== "failed") return;
+    s.update = { state: "updating", commit: s.update.commit, step: "Building the app" };
+    void emit("update-status", structuredClone(s.update));
+  },
   getToolSettings: (_a, s) => structuredClone(s.toolSettings),
   saveToolSettings: ({ settings }, s) => {
     s.toolSettings = structuredClone(settings);
