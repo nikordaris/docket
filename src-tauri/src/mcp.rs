@@ -819,8 +819,12 @@ pub(crate) fn mark_running(socket: &Path, caller: &Caller) -> io::Result<Running
 /// Whether `caller`'s shim is running: Claude has started that session's Docket tools. Removes
 /// stale marks on the way.
 pub fn connected(store: &Store, caller: &Caller) -> bool {
+    connected_at(&socket_path(store), caller)
+}
+
+fn connected_at(socket: &Path, caller: &Caller) -> bool {
     let prefix = format!("{}.", caller.id());
-    let Ok(entries) = std::fs::read_dir(shims_dir(&socket_path(store))) else { return false };
+    let Ok(entries) = std::fs::read_dir(shims_dir(socket)) else { return false };
     let mut found = false;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -838,6 +842,61 @@ pub fn connected(store: &Store, caller: &Caller) -> bool {
         }
     }
     found
+}
+
+// ---- Refusing prompts without the tools -----------------------------------
+
+/// How long a prompt waits for the tools: Claude takes prompts while its MCP servers still start.
+const REQUIRE_WAIT: Duration = Duration::from_secs(10);
+
+/// Where `caller`'s session notes that it refused a prompt.
+fn refused_path(socket: &Path, caller: &Caller) -> PathBuf {
+    shims_dir(socket).join(format!("{}.refused", caller.id()))
+}
+
+pub(crate) fn mark_refused(socket: &Path, caller: &Caller) -> io::Result<()> {
+    std::fs::create_dir_all(shims_dir(socket))?;
+    std::fs::write(refused_path(socket, caller), "")
+}
+
+/// Whether `caller`'s session has refused a prompt since this was last asked.
+pub fn take_refused(store: &Store, caller: &Caller) -> bool {
+    std::fs::remove_file(refused_path(&socket_path(store), caller)).is_ok()
+}
+
+/// A `UserPromptSubmit` hook command that lets a prompt through only while `caller`'s tools are
+/// connected. Claude refuses the prompt on exit code 2 only, so any failure to run the check
+/// becomes one.
+pub fn require_hook(exe: &Path, socket: &Path, caller: &Caller) -> String {
+    use crate::hooks::sh_quote;
+    let [exe, socket] = [exe, socket].map(|p| sh_quote(&p.display().to_string()));
+    format!("{exe} require-tools --socket {socket} --as {} || exit 2", sh_quote(&caller.id()))
+}
+
+/// `docket require-tools --socket <path> --as <caller>`: [`require_hook`]'s check. Returns the exit
+/// code; what it prints is shown to the user.
+pub fn require_main(args: &[String]) -> i32 {
+    let Some((socket, caller)) = parse_args(args) else {
+        eprintln!("usage: docket require-tools --socket <path> --as orchestrator|item:<slug>");
+        return 2;
+    };
+    require(&socket, &caller, REQUIRE_WAIT)
+}
+
+fn require(socket: &Path, caller: &Caller, wait: Duration) -> i32 {
+    let start = std::time::Instant::now();
+    while !connected_at(socket, caller) {
+        if start.elapsed() >= wait {
+            let _ = mark_refused(socket, caller);
+            eprintln!(
+                "Docket's tools aren't connected, so Claude didn't get this message. Type /exit, then choose Start \
+                 again in Docket."
+            );
+            return 2;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    0
 }
 
 // ---- The shim (in the Claude session) -------------------------------------
@@ -907,19 +966,24 @@ pub fn handle(caller: &Caller, msg: &Value, forward: &dyn Fn(&str, &Value) -> Re
     })
 }
 
-/// `docket mcp --socket <path> --as <caller>`: MCP over stdin and stdout. Returns the exit code.
-pub fn shim_main(args: &[String]) -> i32 {
+/// `--socket <path> --as <caller>`.
+fn parse_args(args: &[String]) -> Option<(PathBuf, Caller)> {
     let mut socket = None;
     let mut caller = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--socket" => socket = it.next().map(PathBuf::from),
-            "--as" => caller = it.next().map(|c| Caller::parse(c)),
+            "--as" => caller = it.next().and_then(|c| Caller::parse(c).ok()),
             _ => {}
         }
     }
-    let (Some(socket), Some(Ok(caller))) = (socket, caller) else {
+    Some((socket?, caller?))
+}
+
+/// `docket mcp --socket <path> --as <caller>`: MCP over stdin and stdout. Returns the exit code.
+pub fn shim_main(args: &[String]) -> i32 {
+    let Some((socket, caller)) = parse_args(args) else {
         eprintln!("usage: docket mcp --socket <path> --as orchestrator|item:<slug>");
         return 2;
     };
@@ -1311,6 +1375,33 @@ mod tests {
         assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
         let r = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
         assert_eq!(r.user_tags.get("reviewed").map(String::as_str), Some("yes"), "claude said: {text}");
+    }
+
+    #[test]
+    fn a_prompt_waits_for_the_tools_and_is_refused_without_them() {
+        let (_t, inner) = setup();
+        let (store, me) = (&inner.store, Caller::Orchestrator);
+        let socket = socket_path(store);
+        assert_eq!(require(&socket, &me, Duration::ZERO), 2);
+        assert!(take_refused(store, &me));
+        assert!(!take_refused(store, &me), "asked once");
+
+        // Sent while the shim is still starting.
+        let (s2, me2) = (socket.clone(), me.clone());
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            mark_running(&s2, &me2).unwrap()
+        });
+        assert_eq!(require(&socket, &me, Duration::from_secs(5)), 0);
+        assert!(!take_refused(store, &me));
+        drop(late.join().unwrap());
+    }
+
+    #[test]
+    fn a_check_that_cannot_run_refuses_the_prompt() {
+        let cmd = require_hook(Path::new("/no such/docket"), Path::new("/r/mcp.sock"), &Caller::Orchestrator);
+        let out = std::process::Command::new("sh").args(["-c", &cmd]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{cmd}");
     }
 
     #[test]
