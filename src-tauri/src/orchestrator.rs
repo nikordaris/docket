@@ -166,10 +166,24 @@ fn close_docket_sessions(store: &Store, herdr: &dyn Herdr) -> Result<(), String>
     std::fs::remove_dir_all(&old).map_err(|e| e.to_string())
 }
 
-/// Its Herdr status; `unknown` until Claude reports one (while it starts, and on the trust dialog).
-fn status(herdr: &dyn Herdr) -> String {
+/// How far a session without its Docket tools has got.
+#[derive(PartialEq)]
+enum Stage {
+    /// No status yet: starting, or on the trust dialog if core didn't recognize it.
+    Starting,
+    /// On Claude's trust dialog, which comes before MCP servers start. Core reports it as blocked
+    /// with this message.
+    Trust,
+    Running,
+}
+
+fn stage(herdr: &dyn Herdr) -> Stage {
     let all = herdr.agent_statuses().unwrap_or_default();
-    all.into_iter().find(|(a, _)| a == AGENT).map_or_else(|| "unknown".into(), |(_, s)| s.state)
+    match all.into_iter().find(|(a, _)| a == AGENT) {
+        Some((_, s)) if s.state == "blocked" && s.msg.as_deref() == Some("trust this folder") => Stage::Trust,
+        Some((_, s)) if s.state != "unknown" => Stage::Running,
+        _ => Stage::Starting,
+    }
 }
 
 #[cfg(not(test))]
@@ -189,9 +203,9 @@ mod wait {
     pub const POLL: Duration = Duration::from_millis(20);
 }
 
-/// Wait for the session to connect its Docket tools. One still without a status after
-/// [`wait::STARTING`] is on Claude's trust dialog, which comes before MCP servers start: it's
-/// returned, and connects once the user answers. One that runs without them is closed.
+/// Wait for the session to connect its Docket tools. One on Claude's trust dialog, or still without
+/// a status after [`wait::STARTING`], is returned for the user to answer, and connects after that.
+/// One that runs without them is closed.
 fn wait_connected(store: &Store, herdr: &dyn Herdr) -> Result<(), String> {
     let start = std::time::Instant::now();
     let mut up: Option<std::time::Instant> = None;
@@ -199,7 +213,10 @@ fn wait_connected(store: &Store, herdr: &dyn Herdr) -> Result<(), String> {
         if mcp::connected(store, &mcp::Caller::Orchestrator) {
             return Ok(());
         }
-        if status(herdr) == "unknown" {
+        let stage = stage(herdr);
+        if stage == Stage::Trust {
+            return Ok(());
+        } else if stage == Stage::Starting {
             if up.is_none() && start.elapsed() > wait::STARTING {
                 return Ok(());
             }
@@ -224,8 +241,8 @@ pub fn open(store: &Store, herdr: &dyn Herdr) -> Result<String, String> {
     std::fs::create_dir_all(work_dir(store)).map_err(|e| e.to_string())?;
     let (prompt, v) = files(store);
     mcp::write_config(store, &file(store, "mcp.json"), &mcp::Caller::Orchestrator).map_err(|e| e.to_string())?;
-    // One that reports no status yet is still starting or on the trust dialog: keep it.
-    if herdr.agent_alive(AGENT) && !mcp::connected(store, &mcp::Caller::Orchestrator) && status(herdr) != "unknown" {
+    // One that is still starting or on the trust dialog has no tools yet: keep it.
+    if herdr.agent_alive(AGENT) && !mcp::connected(store, &mcp::Caller::Orchestrator) && stage(herdr) == Stage::Running {
         herdr.close_agent(AGENT)?;
     }
     let agent = open_fixed(herdr, &fixed(store, prompt), &v)?;
@@ -330,6 +347,23 @@ mod tests {
         let e = open(&store, &h).unwrap_err();
         assert!(e.contains("without Docket's tools"), "{e}");
         assert!(!h.agent_alive(AGENT), "never left running without them");
+    }
+
+    #[test]
+    fn a_session_reported_as_blocked_on_the_trust_dialog_is_kept() {
+        let (_t, store, h) = setup();
+        let on = |msg: &str| {
+            h.statuses.lock().unwrap().insert(AGENT.into(), "blocked".into());
+            h.reasons.lock().unwrap().insert(AGENT.into(), ("permission".into(), msg.into()));
+        };
+        on("trust this folder");
+        assert_eq!(open(&store, &h).unwrap(), AGENT);
+        open(&store, &h).unwrap();
+        assert_eq!(starts(&h), 1, "reattached, not restarted");
+        // Any other dialog comes after MCP servers start, so its tools are missing for real.
+        on("run a command");
+        assert!(open(&store, &h).is_err());
+        assert!(!h.agent_alive(AGENT));
     }
 
     #[test]
