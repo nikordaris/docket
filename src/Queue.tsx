@@ -3,7 +3,8 @@
 // workspace's page, and its sync state shows on its source chip and on the workspace's header.
 // Clicking a workspace's header opens its page; the + on it adds a docket.
 // Each workspace has its own search, status pick and source chips (`lib/queueFilter.ts`, kept
-// across restarts). Active items (triage, todo, in progress) show by default. Each row shows the
+// across restarts), shown by the funnel on its header, which stays lit while any of them narrows
+// the list. Active items (triage, todo, in progress) show by default. Each row shows the
 // item's attention status (`lib/attention.ts`), from its progress and its sessions, next to the
 // status you set. An item whose session or one of its tasks waits on a dialog also gets a "needs
 // you" line per blocked session, with Claude's reason. Old items whose docket is gone are a group
@@ -16,6 +17,7 @@ import { titleOf } from "./lib/names";
 import { sourceLabel } from "./lib/tabs";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
+import { FilterIcon } from "./Icons";
 import { ACTIVE, DEFAULT_FILTER, EVERY, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./lib/queueFilter";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
@@ -45,21 +47,41 @@ function ago(iso: string): string {
   return `${Math.round(m / 1440)}d`;
 }
 
-/** The dockets collapsed in the queue (and workspaces, as `workspace:<name>`), remembered across restarts. */
-const COLLAPSED_KEY = "docket.collapsed";
-function loadCollapsed(): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]"));
-  } catch {
-    return new Set();
-  }
+/** A set of names kept in localStorage under `key`, with a setter that adds (`on`) or removes one. */
+function useStoredSet(key: string): [Set<string>, (name: string, on: boolean) => void] {
+  const [set, setSet] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const put = (name: string, on: boolean) =>
+    setSet((c) => {
+      if (c.has(name) === on) return c;
+      const next = new Set(c);
+      if (on) next.add(name);
+      else next.delete(name);
+      try {
+        localStorage.setItem(key, JSON.stringify([...next]));
+      } catch {
+        // Not kept, but it still applies.
+      }
+      return next;
+    });
+  return [set, put];
 }
+
+/** The workspaces folded in the queue (as `workspace:<name>`, and the no-docket group), remembered across restarts. */
+const COLLAPSED_KEY = "docket.collapsed";
+/** The workspaces whose filter row is open, remembered across restarts. */
+const FILTERS_OPEN_KEY = "docket.filtersOpen";
 
 const workspaceKey = (name: string) => `workspace:${name}`;
 
-/** The queue: each workspace with its dockets, and each docket with its items. A header opens its
- * workspace's or docket's page; its chevron folds it. Old items in no docket are a group of their own
- * at the end. The filters apply to every group. */
+/** The queue: each workspace as one list of its dockets' items, with its own filters behind the
+ * funnel on its header. A header opens its workspace's page; its chevron folds it. Old items in no
+ * docket are a group of their own at the end. */
 export function Queue({
   items,
   workspaces,
@@ -72,7 +94,6 @@ export function Queue({
   selected,
   onSelect,
   home,
-  showFilters = true,
   states = [],
   progress = {},
 }: {
@@ -93,8 +114,6 @@ export function Queue({
   home: boolean;
   /** Called on every click, also for the selected item (that's how you get back to it from a page). */
   onSelect: (slug: string) => void;
-  /** Whether the filters show. Hidden, not unmounted, so they keep applying while folded away. */
-  showFilters?: boolean;
   /** What each Claude session is doing, for the "needs you" lines. */
   states?: AgentState[];
   /** Each item's progress by slug, for its attention status. */
@@ -110,16 +129,8 @@ export function Queue({
   };
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [collapsed, setCollapsed] = useState(loadCollapsed);
-  const setFolded = (d: string, folded: boolean) =>
-    setCollapsed((c) => {
-      if (c.has(d) === folded) return c;
-      const next = new Set(c);
-      if (folded) next.add(d);
-      else next.delete(d);
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-      return next;
-    });
+  const [collapsed, setFolded] = useStoredSet(COLLAPSED_KEY);
+  const [filtersOpen, setFiltersOpen] = useStoredSet(FILTERS_OPEN_KEY);
   // The workspace of what's open stays unfolded (or the no-docket group, for an old item).
   const selectedDocket = items.find((i) => i.slug === selected)?.docket?.name ?? (selected ? NO_DOCKET : null);
   const openDocket = selectedDocket ?? (docket === ALL_DOCKETS ? null : docket);
@@ -262,6 +273,9 @@ export function Queue({
     const f = filterOf(w.name);
     const shown = sortItems(all.filter((i) => matches(i, f, names)));
     const triage = all.filter((i) => i.status === "triage").length;
+    const open = filtersOpen.has(w.name);
+    // Whether anything narrows the list, so a closed funnel still says so.
+    const filtering = !!f.q.trim() || f.status !== ACTIVE || f.sources.some((s) => names.includes(s));
     // The header's dot: the workspace's own problem, else its dockets'.
     const problems = [
       ...(w.problem ? [w.problem] : []),
@@ -289,6 +303,21 @@ export function Queue({
           </span>
           {dot && <span className={`dot ${dot}`} title={problems.join("\n")} />}
           {mine.length > 0 && <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>}
+          {mine.length > 0 && (
+            <button
+              className={`filter-toggle ${open ? "on" : ""} ${filtering ? "applied" : ""}`}
+              aria-label={`Filters for ${name}`}
+              aria-pressed={open}
+              title={filtering ? `Filters for ${name} (some applied)` : `Filters for ${name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFiltersOpen(w.name, !open);
+                if (!open) setFolded(key, false);
+              }}
+            >
+              <FilterIcon size={13} />
+            </button>
+          )}
           <button
             className="link new-docket"
             aria-label={`New docket in ${name}`}
@@ -301,8 +330,8 @@ export function Queue({
             +
           </button>
         </div>
-        {!folded && mine.length > 0 && (
-          <div className="queue-filters" hidden={!showFilters}>
+        {!folded && open && mine.length > 0 && (
+          <div className="queue-filters">
             <input placeholder="Search title or tags…" aria-label={`Search ${name}`} value={f.q} onChange={(e) => setFilter(w.name, { q: e.target.value })} />
             {statusSelect(f, all, `Filter ${name} by status`, (status) => setFilter(w.name, { status }))}
             {mine.length > 1 && (

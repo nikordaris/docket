@@ -20,6 +20,7 @@ const s = defaultState();
 const review = s.items[1];
 const items = [...s.items, { ...review, slug: "design-review-41", id: "acme/design-system#41", title: "Tokens: new spacing scale", updatedAt: new Date(Date.now() - 50 * 60000).toISOString(), docket: { name: "design-reviews", cwd: "", dirs: [] }, tags: { ...review.tags, url: "https://github.com/acme/design-system/pull/41" } }];
 const FILTER_KEY = "docket.filters.web-app";
+const OPEN_KEY = "docket.filtersOpen";
 
 export const Docket: Story = { args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" } };
 
@@ -61,12 +62,16 @@ export const Attention: Story = {
   },
 };
 
-/** A workspace narrowed to one source and searched: the other workspaces keep their own filters. */
+/** A workspace narrowed to one source and searched, its filters open: the other workspaces keep their own, closed. */
 export const Filtered: Story = {
   args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" },
   beforeEach: () => {
     localStorage.setItem(FILTER_KEY, JSON.stringify({ q: "tokens", status: "", sources: ["design-reviews"] }));
-    return () => localStorage.removeItem(FILTER_KEY);
+    localStorage.setItem(OPEN_KEY, JSON.stringify(["web-app"]));
+    return () => {
+      localStorage.removeItem(FILTER_KEY);
+      localStorage.removeItem(OPEN_KEY);
+    };
   },
 };
 

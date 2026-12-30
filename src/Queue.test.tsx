@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Docket, Item, Workspace } from "./lib/api";
 
@@ -27,6 +27,9 @@ const item = (slug: string, source: string, ws: string | null, extra: Partial<It
 const ui = { tags: { area: "ui" } };
 const items = [item("a", "prs", "web", ui), item("b", "issues", "web"), item("c", "prs", "ops", ui), item("d", "old", null)];
 const titles = () => screen.queryAllByText(/^Item /).map((e) => e.textContent);
+
+// Most tests use the filters, so both test workspaces start with them open.
+beforeEach(() => localStorage.setItem("docket.filtersOpen", JSON.stringify(["app", "api"])));
 
 afterEach(() => {
   cleanup();
@@ -166,13 +169,30 @@ describe("Queue filters", () => {
     expect((screen.getByLabelText("Search api") as HTMLInputElement).value).toBe("");
   });
 
-  it("hides the filters but keeps them applying", () => {
-    const props = { items, workspaces, dockets, docket: "web", onDocket: vi.fn(), onWorkspace: vi.fn(), onNewDocket: vi.fn(), selected: null, home: false, onSelect: vi.fn() };
-    const { container, rerender } = render(<Queue {...props} />);
+  it("opens each workspace's filters from the funnel on its header, and remembers it", () => {
+    localStorage.clear();
+    const { onWorkspace } = showTwo();
+    const funnel = (name: string) => screen.getByRole("button", { name: `Filters for ${name}` });
+    expect(screen.queryByLabelText("Search My app"), "closed at first").toBeNull();
+    expect(funnel("My app").getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(funnel("My app"));
+    expect(funnel("My app").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByLabelText("Search api"), "only that workspace's").toBeNull();
+    expect(onWorkspace, "it doesn't open the workspace").not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Search My app"), { target: { value: "area=ui" } });
-    rerender(<Queue {...props} showFilters={false} />);
-    expect((container.querySelector(".queue-filters") as HTMLElement).hidden).toBe(true);
+    cleanup();
+    showTwo();
+    expect((screen.getByLabelText("Search My app") as HTMLInputElement).value).toBe("area=ui");
+    expect(screen.queryByLabelText("Search api")).toBeNull();
+  });
+
+  it("closed filters still apply, and light the funnel", () => {
+    localStorage.setItem("docket.filtersOpen", "[]");
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "area=ui", status: "", sources: [] }));
+    showTwo();
     expect(groupTitles("Workspace My app").sort()).toEqual(["Item a", "Item c"]);
+    expect(screen.getByRole("button", { name: "Filters for My app" }).className).toContain("applied");
+    expect(screen.getByRole("button", { name: "Filters for api" }).className).not.toContain("applied");
   });
 });
 
