@@ -12,7 +12,7 @@ import { ItemTab } from "./ItemTab";
 import { SessionsMenu } from "./SessionTree";
 import { Term } from "./Term";
 import { NewWorkspacePage, WorkspacePage } from "./Workspaces";
-import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
+import { ChatIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { AgentChat, SettingsPage, pickSection, useAgentSession } from "./Settings";
 import { SetupBanner } from "./Setup";
@@ -179,7 +179,6 @@ export default function App() {
   const onSettings = nav.ctx === SETTINGS;
   const update = useUpdate();
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
-  const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
   const [chatOpen, toggleChat] = useStoredFlag("docket.chat", true);
   const [shellOpen, toggleShell] = useStoredFlag("docket.shell", true);
   /** Shells started so far, most recently shown first; hidden ones keep running. */
@@ -649,12 +648,11 @@ export default function App() {
   return (
     <div className="app" style={{ gridTemplateColumns: queueOpen ? `${sizes.queue}px minmax(0, 1fr)` : "0 minmax(0, 1fr)" }}>
       {/* Left: the docket panel, with its own top and bottom bars around the queue. Hidden, not
-          unmounted, when folded away, so its filters and folded groups stay as they were. */}
+          unmounted, when folded away, so its folded groups and open filters stay as they were. */}
       <div className="docket-panel" hidden={!queueOpen}>
         <div className="bar top">
           <strong>Docket</strong>
           <div className="bar-actions">
-            <IconToggle name="Filters" on={filtersOpen} onClick={toggleFilters} icon={<FilterIcon />} />
             <button className="link new-docket" aria-label="New workspace" title="New workspace" onClick={() => setPage({ kind: "new-workspace" })}>
               +
             </button>
@@ -667,7 +665,6 @@ export default function App() {
           docket={docket}
           states={agentStates}
           progress={progress}
-          showFilters={filtersOpen}
           onDocket={openDocket}
           workspace={page.kind === "workspace" ? page.name : null}
           onWorkspace={(name) => setPage({ kind: "workspace", name })}

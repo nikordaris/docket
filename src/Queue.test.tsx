@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Docket, Item, Workspace } from "./lib/api";
 
@@ -28,6 +28,9 @@ const ui = { tags: { area: "ui" } };
 const items = [item("a", "prs", "web", ui), item("b", "issues", "web"), item("c", "prs", "ops", ui), item("d", "old", null)];
 const titles = () => screen.queryAllByText(/^Item /).map((e) => e.textContent);
 
+// Most tests use the filters, so both test workspaces start with them open.
+beforeEach(() => localStorage.setItem("docket.filtersOpen", JSON.stringify(["app", "api"])));
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -46,7 +49,7 @@ const docket = (name: string, workspace: string, o: Partial<Docket> = {}): Docke
   ...o,
 });
 const workspace = (name: string, o: Partial<Workspace> = {}) => ({ name, folder: `/work/${name}`, problem: null, ...o }) as Workspace;
-const dockets = [docket("web", "app"), docket("ops", "app", { status: { lastSync: null, lastError: "HTTP 502", lastReport: null } })];
+const dockets = [docket("web", "app"), docket("ops", "app", { title: "Ops desk", status: { lastSync: null, lastError: "HTTP 502", lastReport: null } })];
 const workspaces = [workspace("app", { title: "My app" })];
 const show = (props: Partial<Parameters<typeof Queue>[0]> = {}) => {
   const onDocket = vi.fn();
@@ -58,94 +61,138 @@ const show = (props: Partial<Parameters<typeof Queue>[0]> = {}) => {
 };
 const group = (name: string) => screen.getByRole("region", { name });
 const groupTitles = (name: string) => within(group(name)).queryAllByText(/^Item /).map((e) => e.textContent);
+const app = () => group("Workspace My app");
 
-describe("Queue dockets", () => {
-  it("groups items under their docket, by name, with old items in no docket last", () => {
-    show();
-    const heads = screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"));
-    expect(heads).toEqual(["Workspace My app", "ops", "web", "No docket"]);
-    expect(groupTitles("web").sort()).toEqual(["Item a", "Item b"]);
-    expect(groupTitles("ops")).toEqual(["Item c"]);
+describe("Queue workspaces", () => {
+  it("lists a workspace's items from all its dockets as one list, newest first, each badged with its docket", () => {
+    const dated = [item("a", "prs", "web", { updatedAt: "2026-12-01" }), item("b", "issues", "web", { updatedAt: "2026-12-03" }), item("c", "prs", "ops", { updatedAt: "2026-12-02" }), item("d", "old", null)];
+    show({ items: dated });
+    expect(screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["Workspace My app", "No docket"]);
+    expect(groupTitles("Workspace My app")).toEqual(["Item b", "Item c", "Item a"]);
+    const badge = (slug: string) => screen.getByText(`Item ${slug}`).closest("li")!.querySelector(".badge.docket")?.textContent;
+    expect(badge("a")).toBe("web");
+    expect(badge("c")).toBe("Ops desk");
     expect(groupTitles("No docket")).toEqual(["Item d"]);
-    expect(within(group("web")).getByText("2 to triage")).toBeTruthy();
-    // A docket that failed to sync shows it on its header.
-    expect(group("ops").querySelector(".dot.err")).toBeTruthy();
+    expect(within(app()).getByText("3 to triage")).toBeTruthy();
   });
 
-  it("puts each docket under its workspace, whose header opens it and adds a docket to it", () => {
+  it("shows a docket's sync problem on the workspace header and on its source chip", () => {
+    show();
+    const dot = app().querySelector(".workspace-head .dot.err") as HTMLElement;
+    expect(dot.title).toBe("Ops desk: HTTP 502");
+    expect(within(app()).getByRole("button", { name: "Ops desk" }).querySelector(".dot.err")).toBeTruthy();
+  });
+
+  it("puts each workspace's header on top: it opens the workspace and adds a docket to it", () => {
     const { onWorkspace, onNewDocket, onDocket } = show({ workspaces: [...workspaces, workspace("api", { problem: "there is no folder /work/api" })], workspace: "app" });
-    expect(screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["Workspace api", "Workspace My app", "ops", "web", "No docket"]);
-    const app = group("Workspace My app");
-    expect(within(app).getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["ops", "web"]);
-    expect(app.querySelector(".workspace-head")?.getAttribute("aria-current")).toBe("page");
+    expect(screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["Workspace api", "Workspace My app", "No docket"]);
+    expect(app().querySelector(".workspace-head")?.getAttribute("aria-current")).toBe("page");
     const api = group("Workspace api");
     expect(within(api).getByText(/No dockets yet/)).toBeTruthy();
     expect(within(api).getByTitle("there is no folder /work/api")).toBeTruthy();
+    expect(within(api).queryByRole("textbox"), "no filters without dockets").toBeNull();
 
-    fireEvent.click(within(app).getByText("My app"));
+    fireEvent.click(within(app()).getByText("My app"));
     expect(onWorkspace).toHaveBeenCalledWith("app");
     fireEvent.click(screen.getByLabelText("New docket in My app"));
     expect(onNewDocket).toHaveBeenCalledWith("app");
     expect(onWorkspace).toHaveBeenCalledTimes(1);
     expect(onDocket).not.toHaveBeenCalled();
+  });
 
+  it("folds a workspace, remembers it, and unfolds the workspace of what's open", () => {
+    show();
     fireEvent.click(screen.getByLabelText("Collapse workspace My app"));
-    expect(screen.queryByRole("region", { name: "web" })).toBeNull();
+    expect(groupTitles("Workspace My app")).toEqual([]);
+    expect(within(app()).queryByRole("textbox"), "its filters fold with it").toBeNull();
     cleanup();
     show({ docket: ALL_DOCKETS });
-    expect(screen.queryByRole("region", { name: "web" }), "remembered").toBeNull();
+    expect(groupTitles("Workspace My app"), "remembered").toEqual([]);
     cleanup();
     show({ selected: "a" });
-    expect(groupTitles("web"), "what's open shows").toContain("Item a");
+    expect(groupTitles("Workspace My app"), "what's open shows").toContain("Item a");
   });
 
-  it("a header opens its docket; the chevron folds it, and that's remembered", () => {
-    const { onDocket } = show();
-    fireEvent.click(within(group("ops")).getByText("ops"));
-    expect(onDocket).toHaveBeenCalledWith("ops");
-    fireEvent.click(screen.getByLabelText("Collapse web"));
-    expect(groupTitles("web")).toEqual([]);
-    expect(onDocket).toHaveBeenCalledTimes(1);
-    cleanup();
-    show({ docket: "ops" });
-    expect(groupTitles("web")).toEqual([]);
-    fireEvent.click(screen.getByLabelText("Expand web"));
-    expect(groupTitles("web").sort()).toEqual(["Item a", "Item b"]);
-  });
-
-  it("unfolds the docket of what's open", () => {
-    localStorage.setItem("docket.collapsed", JSON.stringify(["web", "ops"]));
-    show({ selected: "c" });
-    expect(groupTitles("ops")).toEqual(["Item c"]);
-    expect(groupTitles("web")).toEqual([]);
-  });
-
-  it("marks the current docket's header when its context is shown", () => {
-    show({ home: true });
-    expect(group("web").querySelector(".group-head")?.getAttribute("aria-current")).toBe("page");
-    expect(group("ops").querySelector(".group-head")?.getAttribute("aria-current")).toBeNull();
-  });
-
-  it("hides the filters but keeps them applying", () => {
-    const props = { items, workspaces, dockets, docket: "web", onDocket: vi.fn(), onWorkspace: vi.fn(), onNewDocket: vi.fn(), selected: null, home: false, onSelect: vi.fn() };
-    const { container, rerender } = render(<Queue {...props} />);
-    fireEvent.change(screen.getByPlaceholderText(/Filter tags/), { target: { value: "area=ui" } });
-    rerender(<Queue {...props} showFilters={false} />);
-    expect((container.querySelector(".queue-filters") as HTMLElement).hidden).toBe(true);
-    expect(groupTitles("web")).toEqual(["Item a"]);
-  });
-
-  it("filters apply in every group", () => {
-    show();
-    fireEvent.change(screen.getByPlaceholderText(/Filter tags/), { target: { value: "area=ui" } });
-    expect(groupTitles("web")).toEqual(["Item a"]);
-    expect(groupTitles("ops")).toEqual(["Item c"]);
-    expect(within(group("No docket")).getByText("Nothing matches the filters.")).toBeTruthy();
+  it("the no-docket group's header opens its page and marks it when shown", () => {
+    const { onDocket } = show({ docket: "\u0000none", home: true });
+    const head = group("No docket").querySelector(".group-head") as HTMLElement;
+    expect(head.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(within(group("No docket")).getByText("No docket"));
+    expect(onDocket).toHaveBeenCalledWith("\u0000none");
   });
 
   it("says how to start with no workspaces", () => {
     show({ items: [], workspaces: [], dockets: [], docket: ALL_DOCKETS });
     expect(screen.getByText(/No workspaces yet/)).toBeTruthy();
+  });
+});
+
+describe("Queue filters", () => {
+  const two = [workspace("app", { title: "My app" }), workspace("api")];
+  const twoDockets = [...dockets, docket("srv", "api")];
+  const twoItems = [...items, item("s", "prs", "srv", ui)];
+  const showTwo = () => show({ items: twoItems, workspaces: two, dockets: twoDockets });
+
+  it("searches titles and tags, in the one workspace", () => {
+    showTwo();
+    fireEvent.change(screen.getByLabelText("Search My app"), { target: { value: "area=ui" } });
+    expect(groupTitles("Workspace My app").sort()).toEqual(["Item a", "Item c"]);
+    expect(groupTitles("Workspace api"), "the other workspace keeps its own").toEqual(["Item s"]);
+    fireEvent.change(screen.getByLabelText("Search My app"), { target: { value: "item b" } });
+    expect(groupTitles("Workspace My app")).toEqual(["Item b"]);
+    fireEvent.change(screen.getByLabelText("Search api"), { target: { value: "nothing" } });
+    expect(within(group("Workspace api")).getByText("Nothing matches the filters.")).toBeTruthy();
+    expect(groupTitles("Workspace My app")).toEqual(["Item b"]);
+  });
+
+  it("narrows to the pressed sources, and has none with one docket", () => {
+    showTwo();
+    const chip = within(app()).getByRole("button", { name: "Ops desk" });
+    fireEvent.click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(groupTitles("Workspace My app")).toEqual(["Item c"]);
+    fireEvent.click(within(app()).getByRole("button", { name: "web" }));
+    expect(groupTitles("Workspace My app").sort()).toEqual(["Item a", "Item b", "Item c"]);
+    fireEvent.click(chip);
+    expect(groupTitles("Workspace My app").sort()).toEqual(["Item a", "Item b"]);
+    expect(within(group("Workspace api")).queryByRole("group"), "nothing to narrow").toBeNull();
+  });
+
+  it("remembers each workspace's filters across restarts", () => {
+    showTwo();
+    fireEvent.change(screen.getByLabelText("Search My app"), { target: { value: "area=ui" } });
+    fireEvent.click(within(app()).getByRole("button", { name: "Ops desk" }));
+    cleanup();
+    showTwo();
+    expect((screen.getByLabelText("Search My app") as HTMLInputElement).value).toBe("area=ui");
+    expect(groupTitles("Workspace My app")).toEqual(["Item c"]);
+    expect((screen.getByLabelText("Search api") as HTMLInputElement).value).toBe("");
+  });
+
+  it("opens each workspace's filters from the funnel on its header, and remembers it", () => {
+    localStorage.clear();
+    const { onWorkspace } = showTwo();
+    const funnel = (name: string) => screen.getByRole("button", { name: `Filters for ${name}` });
+    expect(screen.queryByLabelText("Search My app"), "closed at first").toBeNull();
+    expect(funnel("My app").getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(funnel("My app"));
+    expect(funnel("My app").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByLabelText("Search api"), "only that workspace's").toBeNull();
+    expect(onWorkspace, "it doesn't open the workspace").not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Search My app"), { target: { value: "area=ui" } });
+    cleanup();
+    showTwo();
+    expect((screen.getByLabelText("Search My app") as HTMLInputElement).value).toBe("area=ui");
+    expect(screen.queryByLabelText("Search api")).toBeNull();
+  });
+
+  it("closed filters still apply, and light the funnel", () => {
+    localStorage.setItem("docket.filtersOpen", "[]");
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "area=ui", status: "", sources: [] }));
+    showTwo();
+    expect(groupTitles("Workspace My app").sort()).toEqual(["Item a", "Item c"]);
+    expect(screen.getByRole("button", { name: "Filters for My app" }).className).toContain("applied");
+    expect(screen.getByRole("button", { name: "Filters for api" }).className).not.toContain("applied");
   });
 });
 
@@ -163,9 +210,9 @@ describe("Queue status", () => {
   it("shows active items by default; done and declined (the archive) on request", () => {
     showMixed();
     expect(titles().sort()).toEqual(["Item o", "Item p", "Item t"]);
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "declined" } });
+    fireEvent.change(screen.getByLabelText("Filter My app by status"), { target: { value: "declined" } });
     expect(titles()).toEqual(["Item z"]);
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
+    fireEvent.change(screen.getByLabelText("Filter My app by status"), { target: { value: "all" } });
     expect(titles()).toHaveLength(5);
   });
 
@@ -212,7 +259,7 @@ describe("Queue needs you", () => {
         { agent: "dk-b", slug: "b", status: "working" },
       ],
     });
-    const lines = [...group("web").querySelectorAll(".needs-you")].map((l) => l.textContent);
+    const lines = [...app().querySelectorAll(".needs-you")].map((l) => l.textContent);
     expect(lines).toEqual(["needs youtrust this folder", "needs youplan: Has a question"]);
     const row = screen.getByText("Item a").closest("li")!;
     expect(row.querySelectorAll(".needs-you").length).toBe(2);

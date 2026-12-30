@@ -4,7 +4,8 @@ import { Queue, ALL_DOCKETS } from "./Queue";
 import { defaultState, slugOf } from "./mocks/fixtures";
 import type { Progress } from "./lib/api";
 
-/** The docket panel's queue: each workspace's dockets, as foldable groups of their items. */
+/** The docket panel's queue: each workspace as one list of the items its dockets bring in, with its
+ * own search, status pick and source chips. */
 const meta: Meta<typeof Queue> = {
   title: "Components/Queue",
   component: Queue,
@@ -15,8 +16,13 @@ export default meta;
 type Story = StoryObj<typeof Queue>;
 
 const s = defaultState();
+// The web-app workspace's second docket (paused) brought in a review too, so its list merges two sources.
+const review = s.items[1];
+const items = [...s.items, { ...review, slug: "design-review-41", id: "acme/design-system#41", title: "Tokens: new spacing scale", updatedAt: new Date(Date.now() - 50 * 60000).toISOString(), docket: { name: "design-reviews", cwd: "", dirs: [] }, tags: { ...review.tags, url: "https://github.com/acme/design-system/pull/41" } }];
+const FILTER_KEY = "docket.filters.web-app";
+const OPEN_KEY = "docket.filtersOpen";
 
-export const Docket: Story = { args: { items: s.items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" } };
+export const Docket: Story = { args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" } };
 
 /** An item picked: its tags, `edit tags` and its status. */
 export const ItemSelected: Story = {
@@ -53,6 +59,19 @@ export const Attention: Story = {
       [slugOf(s, "README")]: progress({ approved: true, doc: true, accepted: true }),
     },
     states: [{ agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "working" }],
+  },
+};
+
+/** A workspace narrowed to one source and searched, its filters open: the other workspaces keep their own, closed. */
+export const Filtered: Story = {
+  args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" },
+  beforeEach: () => {
+    localStorage.setItem(FILTER_KEY, JSON.stringify({ q: "tokens", status: "", sources: ["design-reviews"] }));
+    localStorage.setItem(OPEN_KEY, JSON.stringify(["web-app"]));
+    return () => {
+      localStorage.removeItem(FILTER_KEY);
+      localStorage.removeItem(OPEN_KEY);
+    };
   },
 };
 
