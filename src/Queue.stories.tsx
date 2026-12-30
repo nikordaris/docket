@@ -75,4 +75,27 @@ export const Filtered: Story = {
   },
 };
 
+/** Everything picked, grouped by status: in progress, triage and todo open; done and declined
+ * folded, so the archive doesn't crowd out active items. */
+export const ByStatus: Story = {
+  args: {
+    items: [
+      ...items,
+      { ...review, slug: "design-review-38", id: "acme/design-system#38", title: "Retire the old button", status: "done", docket: { name: "design-reviews", cwd: "", dirs: [] } },
+      { ...review, slug: "design-review-35", id: "acme/design-system#35", title: "Dark mode for charts", status: "declined", docket: { name: "design-reviews", cwd: "", dirs: [] } },
+    ],
+    workspaces: s.workspaces,
+    dockets: s.dockets,
+    docket: "web-app",
+  },
+  beforeEach: () => {
+    localStorage.setItem(FILTER_KEY, JSON.stringify({ q: "", status: "all", sources: [], sort: "status" }));
+    localStorage.setItem(OPEN_KEY, JSON.stringify(["web-app"]));
+    return () => {
+      localStorage.removeItem(FILTER_KEY);
+      localStorage.removeItem(OPEN_KEY);
+    };
+  },
+};
+
 export const Empty: Story = { args: { items: [], workspaces: [], dockets: [], docket: ALL_DOCKETS } };

@@ -4,21 +4,26 @@
 // Clicking a workspace's header opens its page; the + on it adds a docket.
 // Each workspace has its own search, status pick and source chips (`lib/queueFilter.ts`, kept
 // across restarts), shown by the funnel on its header, which stays lit while any of them narrows
-// the list. Active items (triage, todo, in progress) show by default. Each row shows the
+// the list. Active items (triage, todo, in progress) show by default. The list is grouped by status
+// (in progress, triage, todo, done, declined) under foldable sub-headers, or, with the Updated sort,
+// one flat list; the sort is kept with the filters. When done or declined groups show next to active
+// ones they start folded, so the archive doesn't crowd out what needs attention; a group's fold is
+// remembered per workspace (`status:<workspace>:<status>` in `docket.collapsed`, and in
+// `docket.statusOpen` for an archive group unfolded by hand). Each row shows the
 // item's attention status (`lib/attention.ts`), from its progress and its sessions, next to the
 // status you set. An item whose session or one of its tasks waits on a dialog also gets a "needs
 // you" line per blocked session, with Claude's reason. Old items whose docket is gone are a group
 // of their own at the end.
 
 import { useEffect, useState } from "react";
-import { api, effectiveTags, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
 import { docketDot, workspaceDot } from "./lib/dots";
 import { titleOf } from "./lib/names";
 import { sourceLabel } from "./lib/tabs";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 import { FilterIcon } from "./Icons";
-import { ACTIVE, DEFAULT_FILTER, EVERY, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./lib/queueFilter";
+import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, sortItems, type QueueFilter, type Sort } from "./lib/queueFilter";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
 export const ALL_DOCKETS = "";
@@ -76,8 +81,11 @@ function useStoredSet(key: string): [Set<string>, (name: string, on: boolean) =>
 const COLLAPSED_KEY = "docket.collapsed";
 /** The workspaces whose filter row is open, remembered across restarts. */
 const FILTERS_OPEN_KEY = "docket.filtersOpen";
+/** Done and declined groups unfolded by hand (they start folded next to active ones), as `status:<workspace>:<status>`. */
+const STATUS_OPEN_KEY = "docket.statusOpen";
 
 const workspaceKey = (name: string) => `workspace:${name}`;
+const statusKey = (workspace: string, s: Status) => `status:${workspace}:${s}`;
 
 /** The queue: each workspace as one list of its dockets' items, with its own filters behind the
  * funnel on its header. A header opens its workspace's page; its chevron folds it. Old items in no
@@ -131,6 +139,7 @@ export function Queue({
   const [draft, setDraft] = useState("");
   const [collapsed, setFolded] = useStoredSet(COLLAPSED_KEY);
   const [filtersOpen, setFiltersOpen] = useStoredSet(FILTERS_OPEN_KEY);
+  const [statusOpen, setStatusOpen] = useStoredSet(STATUS_OPEN_KEY);
   // The workspace of what's open stays unfolded (or the no-docket group, for an old item).
   const selectedDocket = items.find((i) => i.slug === selected)?.docket?.name ?? (selected ? NO_DOCKET : null);
   const openDocket = selectedDocket ?? (docket === ALL_DOCKETS ? null : docket);
@@ -261,6 +270,49 @@ export function Queue({
     </select>
   );
 
+  /** The items of one workspace's list, grouped by status under foldable sub-headers. Done and
+   * declined start folded when active items show too. */
+  const statusGroups = (ws: string, shown: Item[]) => {
+    const groups = groupByStatus(shown);
+    const crowded = groups.some(([s]) => isActive(s));
+    return groups.map(([s, list]) => {
+      const key = statusKey(ws, s);
+      const folded = collapsed.has(key) || (!isActive(s) && crowded && !statusOpen.has(key));
+      const label = STATUS_LABEL[s];
+      const toggle = () => {
+        setFolded(key, !folded);
+        setStatusOpen(key, folded);
+      };
+      return (
+        <li key={key} className="status-group" aria-label={`${label} items`}>
+          <div className="status-group-head" onClick={toggle}>
+            <button
+              className="fold"
+              aria-label={folded ? `Expand ${label}` : `Collapse ${label}`}
+              aria-expanded={!folded}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle();
+              }}
+            >
+              {folded ? "▸" : "▾"}
+            </button>
+            <span className="title">{label}</span>
+            <span className="when">{list.length}</span>
+          </div>
+          {!folded && <ul>{list.map(row)}</ul>}
+        </li>
+      );
+    });
+  };
+
+  const sortSelect = (f: QueueFilter, label: string, set: (sort: Sort) => void) => (
+    <select value={f.sort} onChange={(e) => set(e.target.value as Sort)} aria-label={label}>
+      <option value="status">Group by status</option>
+      <option value="updated">Newest updated first</option>
+    </select>
+  );
+
   /** A workspace: its header, its filters, and one list of the items all its dockets bring in. */
   const workspaceSection = (w: Workspace) => {
     const key = workspaceKey(w.name);
@@ -334,6 +386,7 @@ export function Queue({
           <div className="queue-filters">
             <input placeholder="Search title or tags…" aria-label={`Search ${name}`} value={f.q} onChange={(e) => setFilter(w.name, { q: e.target.value })} />
             {statusSelect(f, all, `Filter ${name} by status`, (status) => setFilter(w.name, { status }))}
+            {sortSelect(f, `Sort ${name}`, (sort) => setFilter(w.name, { sort }))}
             {mine.length > 1 && (
               <div className="sources" role="group" aria-label={`Sources in ${name}`}>
                 {mine.map((d) => {
@@ -357,7 +410,7 @@ export function Queue({
         )}
         {!folded && mine.length > 0 && (
           <ul>
-            {shown.map(row)}
+            {f.sort === "status" ? statusGroups(w.name, shown) : shown.map(row)}
             {shown.length === 0 && (
               <li className="empty">{all.length ? "Nothing matches the filters." : mine.some((d) => d.status.lastSync) ? "Nothing here." : "Nothing here yet."}</li>
             )}
