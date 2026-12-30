@@ -19,7 +19,7 @@ pub fn sync(store: &Store, ws: &str, source: &str) -> Result<SyncReport, SourceE
 }
 
 /// Sync docket `ws`'s source `source` into that docket. New items are bound to the
-/// workspace right away (and get their data folder there); no workspace plugin runs.
+/// workspace right away (and get their data folder there); their source's workspace prepares nothing yet.
 pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Result<SyncReport, SourceError> {
     let (prog, _) = source::program(store, ws, source)?;
     let run = |cmd: &str, stdin: Option<&[u8]>| source::run_program(&prog, cmd, stdin, limits);
@@ -104,6 +104,7 @@ fn merge(store: &Store, existing: Option<&ItemRecord>, ws: &str, source: &str, s
         name: ws.into(),
         cwd: store.docket_item_dir(ws, slug),
         dirs: vec![],
+        workspace: None,
     });
     ItemRecord {
         slug: slug.into(),
@@ -167,6 +168,7 @@ pub mod tests {
             plugin: "fake".into(),
             config: [("repo".to_string(), "o/n".to_string())].into(),
             paused: false,
+            workspace: None,
         });
         store.write_sources(ws, &f).unwrap();
         let script = r##"#!/bin/sh
@@ -344,7 +346,7 @@ esac
         a.user_tags.insert("jira".into(), "ABC-1".into());
         let data = s.docket_item_dir(WS, &slug);
         // As if it had been opened: plugins prepared a folder for it.
-        let binding = crate::store::DocketBinding { name: WS.into(), cwd: data.clone(), dirs: vec!["/prepared".into()] };
+        let binding = crate::store::DocketBinding { name: WS.into(), cwd: data.clone(), dirs: vec!["/prepared".into()], workspace: None };
         a.docket = Some(binding.clone());
         s.write_item(&a).unwrap();
         std::fs::write(data.join("notes/mine.md"), "mine").unwrap();
@@ -367,7 +369,7 @@ esac
     fn new_items_join_the_docket_without_preparing() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path());
-        // A docket with a real (fake) workspace plugin instance whose `prepare` would make a worktree.
+        // A docket with a real (fake) workspace whose `prepare` would make a worktree.
         crate::docket::tests::ready_docket(&s, WS);
         fake_source(&s, "fake");
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
@@ -381,8 +383,8 @@ esac
         let data = s.docket_item_dir(WS, &slug);
         assert!(data.join("item.json").is_file() && data.join("item.md").is_file());
         // ...but no plugin prepared anything, and no session was started.
-        assert!(!s.docket_dir(WS).join("code/prepare.in").exists());
-        assert!(!s.docket_dir(WS).join("code/wt").exists());
+        assert!(!crate::workspace::checkout_dir(&s, "code").join("prepare.in").exists());
+        assert!(!crate::workspace::checkout_dir(&s, "code").join("wt").exists());
         assert_eq!(a.session, None);
     }
 
@@ -418,7 +420,7 @@ esac
         rec.id = "a".into();
         rec.updated_at = "2025-01-01".into();
         rec.session = Some("dk-0123456789ab".into());
-        rec.docket = Some(crate::store::DocketBinding { name: WS.into(), cwd: s.docket_item_dir(WS, old), dirs: vec![] });
+        rec.docket = Some(crate::store::DocketBinding { name: WS.into(), cwd: s.docket_item_dir(WS, old), dirs: vec![], workspace: None });
         s.write_item(&rec).unwrap();
         let r = sync_with(&s, WS, "fake", quick()).unwrap();
         assert_eq!((r.added, r.updated), (1, 1), "only b is new");
@@ -490,7 +492,7 @@ esac
         let mut r = crate::docket::tests::sample_item(slug);
         r.source = source.into();
         r.id = id.into();
-        r.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: s.docket_item_dir(w, slug), dirs: vec![] });
+        r.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: s.docket_item_dir(w, slug), dirs: vec![], workspace: None });
         s.write_item(&r).unwrap();
     }
 

@@ -152,15 +152,15 @@ describe("revealStep", () => {
 describe("docketVisible", () => {
   it("in a docket, shows its own files only", () => {
     const v = (rel: string) => docketVisible("/dk/dockets/web", `/dk/dockets/web/${rel}`, "docket");
-    for (const p of ["docket.json", "sources.json", "items.json", "worker.md", "agents", "agents/plan", "agents/plan/AGENTS.md", "agents/build/settings.json", "agents/deploy/AGENTS.md"]) expect(v(p), p).toBe(true);
-    for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md", "agents/x/y/z.md", "prompts", "prompts/plan.md"]) expect(v(p), p).toBe(false);
+    for (const p of ["docket.json", "sources.json", "items.json"]) expect(v(p), p).toBe(true);
+    for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md", ".claude"]) expect(v(p), p).toBe(false);
   });
-  it("for every docket, shows plugins and each docket's files", () => {
+  it("for every docket, shows plugins, agents, workspaces' rules and each docket's files", () => {
     const v = (rel: string) => docketVisible("/dk", `/dk/${rel}`, "all");
-    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "dockets/web/agents/plan/AGENTS.md", "dockets/web/worker.md"]) {
+    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "agents", "agents/plan/AGENTS.md", "agents/plan/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
       expect(v(p), p).toBe(true);
     }
-    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code"]) {
+    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/checkout", "workspaces/code/checkout/repo/a.ts"]) {
       expect(v(p), p).toBe(false);
     }
     expect(docketVisible("/dk", "/other/sources", "all")).toBe(false);

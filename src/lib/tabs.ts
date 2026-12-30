@@ -4,8 +4,8 @@
  * - `item:<slug>`: an item (its Brief → Plan → Review). Several can be open.
  * - `docket:<name>`: a docket's overview; `docket:` is every docket at a glance.
  * - `settings`, `new-docket`.
- * - `source:<docket>:<name>` and `workspace:<docket>:<name>`: a docket's source or workspace page
- *   (`source:<docket>:` is a new source).
+ * - `source:<docket>:<name>`: a docket's source page (`source:<docket>:` is a new source).
+ * - `workspace:<name>`: a workspace's page.
  * File tabs are paths, opened in one of these as their context (`Viewer.tsx`). The active tab
  * decides the Claude panel's session (`panel.ts`) and the terminal (`shells.ts`). */
 import type { Item, Page } from "./api";
@@ -21,12 +21,12 @@ export function tabPage(id: string): { page: Page; slug: string | null; docket: 
   const tail = rest.join(":");
   if (kind === "item") return { page: { kind: "item" }, slug: tail, docket: null };
   if (kind === "docket") return { page: { kind: "home" }, slug: null, docket: tail || null };
-  if (kind === "source" || kind === "workspace") {
+  if (kind === "source") {
     const [docket, ...name] = rest;
-    const n = name.join(":");
-    const page: Page = kind === "source" ? { kind: "source", docket, name: n || null } : { kind: "workspace", docket, name: n };
-    return { page, slug: null, docket };
+    return { page: { kind: "source", docket, name: name.join(":") || null }, slug: null, docket };
   }
+  // Tabs saved before workspaces left their dockets are `workspace:<docket>:<name>`.
+  if (kind === "workspace") return { page: { kind: "workspace", name: rest[rest.length - 1] }, slug: null, docket: null };
   if (id === SETTINGS) return { page: { kind: "settings" }, slug: null, docket: null };
   if (id === NEW_DOCKET) return { page: { kind: "new-docket" }, slug: null, docket: null };
   return { page: { kind: "home" }, slug: null, docket: null };
@@ -37,7 +37,7 @@ export function pageTab(p: Page, docket: string | null = null): string {
   if (p.kind === "settings") return SETTINGS;
   if (p.kind === "new-docket") return NEW_DOCKET;
   if (p.kind === "source") return `source:${p.docket}:${p.name ?? ""}`;
-  if (p.kind === "workspace") return `workspace:${p.docket}:${p.name}`;
+  if (p.kind === "workspace") return `workspace:${p.name}`;
   return docketTab(docket ?? "");
 }
 

@@ -3,7 +3,9 @@
 //! `mcp.json`, which gives it Docket's tools for its own item (see `mcp.rs`).
 //!
 //! What a session may do comes from its agent (`agent.rs`): its tools, and its Claude settings
-//! (`agents/<name>/settings.json`). Docket merges a baseline over those that the agent can't turn off.
+//! (`agents/<name>/settings.json`), with its workspace's layered on (`workspace.rs` defines how the
+//! layers combine). Docket merges a baseline over those that neither can turn off. "The agent" below
+//! means the agent with that layer.
 //!
 //! The permission mode is the item's, not the agent's: Claude's `plan` until you approve the plan,
 //! then the mode you approved it with (`acceptEdits` or `default`, see `flow.rs`). An agent's own
@@ -18,7 +20,7 @@
 //! - **Secrets:** `GITHUB_TOKEN` and `GH_TOKEN` are hidden unless the agent's
 //!   `sandbox.credentials.envVars` lists them (`gh`'s own login still works), and `~/.ssh` and
 //!   `~/.aws` are always blocked.
-//! - **Reads:** only the item's folders: its data folder and its workspace plugins' directories
+//! - **Reads:** only the item's folders: its data folder and its workspace's directories
 //!   (e.g. the repo's worktree). Claude's file tools refuse a path elsewhere
 //!   (`blockFileToolReadsOutsideWorkingDirectories`). For shell commands the sandbox denies the
 //!   home folder (`denyRead`) and lists what's open in it (`allowRead`). Not
@@ -32,8 +34,8 @@
 //!   `sandbox.filesystem.allowRead`.
 //! - **Writes:** the item's folder. If the agent has `Edit` or `Write`, also its worktrees, the clone's shared
 //!   `.git` (not its hooks or config) so commits work, and the package managers' download caches.
-//! - **Locked:** the item's Docket files, its Claude settings, and every docket's `agents/`, so a
-//!   session can't widen its own agent. The item doc (`doc.md`), the plan
+//! - **Locked:** the item's Docket files, its Claude settings and the guidance Docket put in its
+//!   `.claude/`, every agent and every workspace's own files, so a session can't widen what it may do. The item doc (`doc.md`), the plan
 //!   (`plan.md`), the brief (`brief.md`) and their history too, for its tools as well as its shell
 //!   commands: Claude changes the docs only through the MCP tools, which record each change as a
 //!   version, and the brief is the user's alone (see `itemdoc.rs`).
@@ -265,7 +267,7 @@ pub struct SessionSettings<'a> {
     pub item: &'a Path,
     /// The item's data folder, Claude's working directory, where the item doc lives.
     pub data: &'a Path,
-    /// The workspace plugins' directories (e.g. a git worktree).
+    /// The directories its workspace prepared (e.g. a git worktree).
     pub dirs: &'a [PathBuf],
     /// Files the session may read but not edit or write.
     pub locked: &'a [PathBuf],
@@ -277,7 +279,7 @@ pub struct SessionSettings<'a> {
 /// them ([`merge`]). `dirs` become `permissions.additionalDirectories`: file access only; unlike
 /// `--add-dir`, no skills or agents load from them. `locked` are its `item.json` (and the copy in
 /// its docket), which change through the MCP tools, Docket's flow state, its own Claude config, and
-/// the dockets' agents.
+/// every agent and workspace.
 ///
 /// Deny wins over ask and allow in Claude Code, so no agent can unlock what Docket locks. Docket's
 /// scalars win too (the sandbox stays on, and the permission mode is `default`, never bypassed), and the agent
@@ -314,6 +316,9 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     let plan = s.data.join(crate::itemdoc::PLAN);
     let presented = s.data.join(crate::itemdoc::PRESENTED);
     deny.extend(edit_rules(&doc));
+    // The guidance Docket installs (`workspace::install_guidance`).
+    let claude = s.data.join(".claude");
+    deny.extend(edit_rules(&claude.join("**")));
     deny.extend(edit_rules(&presented));
     deny.extend(edit_rules(&brief));
     deny.extend(edit_rules(&plan));
@@ -327,6 +332,7 @@ pub fn settings_json(tools: &Tools, s: &SessionSettings) -> Value {
     }
     if let Some(d) = sandbox["filesystem"]["denyWrite"].as_array_mut() {
         d.push(json!(doc));
+        d.push(json!(claude));
         d.push(json!(brief));
         d.push(json!(plan));
         d.push(json!(presented));
@@ -398,8 +404,13 @@ pub fn write_settings(store: &Store, tools: &Tools, slug: &str, agent: &Agent, d
         item.join(crate::flow::OUTBOX).join("**"),
         item.join(crate::flow::DELIVERED).join("**"),
         item.join(crate::itemdoc::HISTORY).join("**"),
-        // What sessions may do: no session widens its own agent.
-        store.dockets_dir().join("*").join(crate::agent::AGENTS).join("**"),
+        // What sessions may do: no session widens its own agent or its workspace's rules.
+        crate::agent::dir(store).join("**"),
+        store.workspaces_dir().join("*").join("workspace.json"),
+        store.workspaces_dir().join("*").join(crate::workspace::SETTINGS),
+        store.workspaces_dir().join("*").join(crate::workspace::GUIDANCE),
+        store.workspaces_dir().join("*").join(crate::workspace::RULES).join("**"),
+        store.workspaces_dir().join("*").join(crate::workspace::SKILLS).join("**"),
     ];
     let s = SessionSettings { agent, bin: &bin, item: &item, data, dirs, locked: &locked, mode: &mode };
     let v = settings_json(tools, &s);
@@ -423,7 +434,7 @@ pub fn write_mcp_config(store: &Store, slug: &str) -> io::Result<PathBuf> {
 }
 
 /// Write `items/<slug>/context.json`, which the SessionStart hook reads: where the item's data
-/// folder is and what each workspace plugin prepared for it.
+/// folder is and what its workspace prepared for it.
 pub fn write_context(store: &Store, slug: &str, binding: Option<&DocketBinding>, prepared: &[Prepared]) -> io::Result<()> {
     let v = json!({
         "docket": binding.map(|b| &b.name),
@@ -632,7 +643,7 @@ mod tests {
         }
         // Its shell commands can't write the worktree either; it's still readable.
         assert_eq!(v["sandbox"]["filesystem"]["allowWrite"], json!([]));
-        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/brief.md", "/d/plan.md", "/d/.presented-plan.md", "/i/history.git"]));
+        assert_eq!(v["sandbox"]["filesystem"]["denyWrite"], json!(["/w/code/wt", "/d/doc.md", "/d/.claude", "/d/brief.md", "/d/plan.md", "/d/.presented-plan.md", "/i/history.git"]));
         assert_eq!(v["permissions"]["additionalDirectories"][0], "/w/code/wt");
         assert_eq!(v["sandbox"]["failIfUnavailable"], true);
     }
@@ -836,7 +847,7 @@ mod tests {
         assert!(!deny.iter().any(|r| r.starts_with("Write(")), "Edit rules cover Write; Write rules never match: {deny:?}");
         assert!(!store.bin_dir().join("doc_guard.py").exists());
         // No session can widen its own agent, in any docket.
-        let p = store.dockets_dir().join("*").join("agents/**");
+        let p = crate::agent::dir(&store).join("**");
         assert!(deny.contains(&format!("Edit({})", rule_path(&p))), "{p:?}: {deny:?}");
     }
 
@@ -888,7 +899,7 @@ mod tests {
 
         // In a docket: the data folder and each plugin's directories and context.
         let data = t.path().join("ws/items/s-abc");
-        let b = DocketBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()] };
+        let b = DocketBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()], workspace: None };
         let p = Prepared { plugin: "code".into(), dirs: b.dirs.clone(), context: Some("Read its CLAUDE.md.".into()) };
         write_context(&store, "s-abc", Some(&b), &[p]).unwrap();
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
@@ -907,7 +918,7 @@ mod tests {
         let mut i = crate::docket::tests::sample_item(slug);
         let data = store.docket_item_dir("web", slug);
         std::fs::create_dir_all(&data).unwrap();
-        i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![] });
+        i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![], workspace: None });
         store.write_item(&i).unwrap();
         write_context(&store, slug, i.docket.as_ref(), &[]).unwrap();
         std::fs::write(data.join(crate::itemdoc::DOC), "## Approach\n\nUse middleware.\n").unwrap();

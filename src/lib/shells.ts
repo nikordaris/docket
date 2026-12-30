@@ -7,12 +7,12 @@ export type Shell = { key: string; spec: TermSpec };
 export const MAX_SHELLS = 8;
 
 /** The shell for what's selected: the item's worktree (or its folder until it has one), the current
- * docket's folder (its page and its sources), the Docket folder for Settings, else home (also the
+ * docket's folder (its page and its sources), the Docket folder for Settings and workspaces, else home (also the
  * Docket folder). */
 export function shellFor(page: Page, item: Item | null, docket: string | null = null): Shell {
-  if (page.kind === "settings") return { key: "settings", spec: { kind: "settings-shell" } };
+  if (page.kind === "settings" || page.kind === "workspace") return { key: "settings", spec: { kind: "settings-shell" } };
   const docketShell = (name: string): Shell => ({ key: `docket:${name}`, spec: { kind: "docket-shell", name } });
-  if (page.kind === "source" || page.kind === "workspace") return docketShell(page.docket);
+  if (page.kind === "source") return docketShell(page.docket);
   if (page.kind === "home" && docket) return docketShell(docket);
   if (page.kind === "item" && item) {
     // A different folder is a new shell.

@@ -1,26 +1,19 @@
 # Docket workspace plugins (API version 1)
 
-A **workspace plugin** sets up the work area a docket's items are pulled into to be worked on. A git repo is one
-kind: the bundled `git/` plugin clones a repo and gives each item a worktree.
+A **workspace plugin** sets up a place where items are worked on. A git repo is one kind: the bundled `git/` plugin
+clones a repo and gives each item a worktree.
 
-A **docket** is a queue of work items, filled by its sources, and the folder they're worked in,
-`~/.docket/dockets/<docket>/`. You add workspace plugins to a docket. Each one you add is a named **instance** with
-its own settings and its own folder. For example, a `shop` docket might have two `git` instances, `web` and `api`,
-one per repo. When a source syncs, a new item is in its docket at once and gets its data folder, but no plugin
-runs. `prepare` runs only when the item is opened.
-
-The plugin API calls the docket "the workspace" (`"workspace"` on stdin, `DOCKET_WORKSPACE`), because to a plugin
-it is the work area. Its value is the docket's name, or its folder.
+You make a **workspace** from a plugin in Docket's Settings, with a name and the plugin's settings: for example, a
+`web` and an `api` workspace, both from `git`, one per repo. Sources, in any docket, say which workspace their items
+are worked in, so two dockets can share one clone. The plugin sets the workspace up once (`add`). A new item runs
+nothing: `prepare` runs only when the item is opened.
 
 ```
-dockets/<docket>/
-  docket.json           Docket's: {"name", "plugins": [{"name", "plugin", "config", "status", "error"}]}
-  sources.json          Docket's: {"sources": [{"name", "plugin", "config", "paused"}]}
-  items.json            Docket's index of the docket's items: slug, title, status, folder, ... (read-only)
-  <instance>/           owned by that workspace plugin instance (git: repo/, worktrees/<item slug>/)
-  items/<item slug>/    the item's data folder, made on sync; Claude's session starts here
-    item.json, item.md  a copy of the item, kept up to date by Docket on every sync
-    notes/              write-ups by Claude and you; Docket never overwrites them
+workspaces/<workspace>/
+  workspace.json        Docket's: {"name", "plugin", "config", "status", "error", "agents"}
+  checkout/             the plugin's own folder (git: repo/, worktrees/<item slug>/)
+  AGENTS.md, settings.json, rules/, skills/
+                        the user's: how Claude works here (see docs/lifecycle.md)
 ```
 
 ## How the Claude session is set up
@@ -29,11 +22,12 @@ dockets/<docket>/
 - Each directory a plugin prepares (`dirs` below) goes in `permissions.additionalDirectories` in the settings file
   Docket passes with `--settings`. That gives file access only: no CLAUDE.md, skills or agents load from them.
   Docket does not use `--add-dir`, which would load skills and agents too.
-- Item context comes from a SessionStart hook: the item, its document, where notes go, and each plugin's
-  directories and `context` text. Docket writes no CLAUDE.md, so nothing in a parent folder changes how Claude reads
-  a repo.
+- Item context comes from a SessionStart hook: the item, its document, where notes go, and the plugin's
+  directories and `context` text. The workspace's guidance is copied into the item's data folder, never into the repo
+  or a worktree.
 - Because the repo is not Claude's working directory, its CLAUDE.md, AGENTS.md and `.claude/` settings do not load
-  automatically. The hook tells Claude to read them; a plugin's `context` can say more.
+  automatically. The hook tells Claude to read them; a plugin's `context` and the workspace's own `AGENTS.md` can say
+  more.
 
 ## A plugin: `workspace-plugins/<id>/`
 
@@ -50,30 +44,32 @@ A folder with a manifest and one program, in any language. `git/` is bundled, wi
 }
 ```
 
-- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. Workspace and instance names follow the same
-  rule, and `items` is reserved.
+- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. Workspace names follow the same
+  rule.
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
-- `config` lists the settings Docket asks for when you add the plugin to a docket. Each field has `key` and
+- `config` lists the settings Docket asks for when you make a workspace. Each field has `key` and
   `label`, and optionally `type` (`text` or `choices` with `options`), `multiple`, `default`, `placeholder` and
   `required` (default true).
 - `env` names environment variables the program may read.
 
 ## Commands
 
-Every command runs in the instance folder, `dockets/<docket>/<instance>/`, with `PATH`, `HOME`,
-`DOCKET_DIR` (that folder), `DOCKET_WORKSPACE` (the docket's folder) and only the variables listed in `env`.
-Plugins write only inside their own folder.
+Every command runs in the workspace's `checkout/`, with `PATH`, `HOME`, `DOCKET_DIR` (that folder),
+`DOCKET_WORKSPACE` (the workspace's folder) and only the variables listed in `env`. Plugins write only inside
+`checkout/`.
 
 | Command | Stdin | Stdout | Limit |
 | --- | --- | --- | --- |
 | `<exec> add` | `{"workspace", "name", "config"}` | anything | 15 minutes |
-| `<exec> prepare` | `{"workspace", "name", "config", "itemDir", "item": Item}` | `{"dirs": [...], "context": "..."}` | 5 minutes |
+| `<exec> prepare` | `{"workspace", "name", "docket", "config", "itemDir", "item": Item}` | `{"dirs": [...], "context": "..."}` | 5 minutes |
 | `<exec> release` | same as `prepare` | anything | 5 minutes |
 
-- `add` runs once, when the plugin is added to the docket (and again on Retry): clone, download, set up.
-- `prepare` runs each time a session is opened for an item in this docket. Make it idempotent: reuse what it made
+- `workspace` and `name` are both the workspace's name. `docket` is the item's docket.
+- `add` runs once, when the workspace is made (and again on Retry, or in an empty folder when its settings change):
+  clone, download, set up.
+- `prepare` runs each time a session is opened for an item in this workspace. Make it idempotent: reuse what it made
   last time.
-  - `dirs` (optional) are absolute directories for this item, inside the instance folder. Claude gets access to them.
+  - `dirs` (optional) are absolute directories for this item, inside `checkout/`. Claude gets access to them.
   - `context` (optional) is a sentence or two for Claude about them, e.g. which branch is checked out.
   - Printing nothing is fine for a plugin with nothing per item.
 - `release` runs when the user ends the item's session (after Claude has stopped). Remove what `prepare` made

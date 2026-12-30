@@ -5,7 +5,7 @@ user works with it.
 Usage: session_start.py <Docket's item folder> [ignored]
 
 Reads item.json there, and context.json (written by Docket when it opens the session: the item's
-data folder and what each workspace plugin prepared for it). A new or restarted session picks up
+data folder and what its workspace prepared for it). A new or restarted session picks up
 from the plan and the item doc. Sessions from before one session per item pass a second argument
 (plan or build); it's ignored.
 """
@@ -109,7 +109,7 @@ def main():
     plugins = [p for p in ctx.get("plugins") or [] if p.get("dirs") or p.get("context")]
     if plugins:
         lines.append(
-            "The docket's workspace plugins prepared these directories for this item. They are outside your working directory, so "
+            "The item's workspace prepared these directories for this item. They are outside your working directory, so "
             "their CLAUDE.md, AGENTS.md and .claude settings are not loaded automatically: read those files yourself "
             "before working in a directory."
         )

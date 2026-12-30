@@ -11,7 +11,7 @@ open (`check`).
 
 `github/` is a complete example, with tests that use a fake `gh` on `PATH`.
 
-Where an item is worked on is decided by the docket that owns the source, not by the plugin: every item a
+Where an item is worked on is decided by the workspace the source names, not by the plugin. Every item a
 source lists goes in its docket. The plugin API is the same either way; a plugin never needs to know
 which workspace it serves (see `../workspace-plugins/README.md`).
 
@@ -66,7 +66,7 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 - `id` is stable and unique within the source. Docket's item slug is `<source name>-<hash>`, hashed over the
   docket, the source name and `id`, so two dockets listing the same item each get their own.
 - `updatedAt` is any string that changes when the item changes; Docket re-renders when it differs.
-- `tags` values are strings. They are context for Claude and for the item's docket and its workspace plugins: for example, the git
+- `tags` values are strings. They are context for Claude and for the item's workspace plugin: for example, the git
   workspace plugin checks out `pr` when the item's `repo` (`owner/name`) matches its repo.
 - `payload` is any JSON. Docket stores it and hands it back on `render` and `check`.
 

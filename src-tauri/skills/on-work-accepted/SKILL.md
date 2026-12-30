@@ -5,7 +5,7 @@ description: Docket sends this when the user accepts the work on an item's revie
 
 The user accepted the work as the item doc (`data.doc`) describes it: publish it for review. The user asked for this, so pushing and opening a pull request are expected here.
 
-Edit this skill to publish the way this docket's workspaces want (branch names, draft or not, reviewers, labels, a stack, a different host).
+A workspace's own `on-work-accepted` skill replaces this one, to publish the way its repo wants (branch names, draft or not, reviewers, labels, a stack, a different host).
 
 For each git worktree you changed (`item.dirs`):
 

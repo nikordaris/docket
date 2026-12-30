@@ -4,8 +4,8 @@ Storybook (`npm run storybook`, published at <https://nikordaris.github.io/docke
 with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Herdr or Claude.
 
 - `fixtures.ts`: the fake Docket that `defaultState()` returns. It has two dockets, items in every
-  status, sources (healthy, paused, failing), workspaces (ready, creating, failed), plugins and a
-  small file tree. Item docs (`flows`, with each doc's `versions`): Checkout is being built (its plan
+  status, sources (healthy, paused, failing), workspaces (ready, creating, failed), plugins and a small file
+  tree with the default agents and a workspace's rules. Item docs (`flows`, with each doc's `versions`): Checkout is being built (its plan
   approved and running, what was built so far, a question from Claude), "Rate-limit the public search
   endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. `update` is the app's own update (none by default). It also has mutators
   (`setStatus`, `addTags`, `slugOf`) for stories and transcripts.

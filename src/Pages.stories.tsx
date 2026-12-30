@@ -25,17 +25,17 @@ export const Source: Story = {
 };
 export const SourceSyncError: Story = { render: () => <SourcePage docket="api" name="api" onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
 export const NewSource: Story = { render: () => <SourcePage docket="web-app" name={null} onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
-export const Workspace: Story = { render: () => <WorkspacePage docket="web-app" name="web-app" onDocket={fn()} onGone={fn()} /> };
+export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onGone={fn()} /> };
 export const WorkspaceFailed: Story = {
-  render: () => <WorkspacePage docket="web-app" name="design-system" onDocket={fn()} onGone={fn()} />,
+  render: () => <WorkspacePage name="design-system" onGone={fn()} />,
 };
-export const WorkspaceCreating: Story = { render: () => <WorkspacePage docket="api" name="api" onDocket={fn()} onGone={fn()} /> };
-export const Settings: Story = { render: () => <SettingsPage /> };
+export const WorkspaceCreating: Story = { render: () => <WorkspacePage name="api" onGone={fn()} /> };
+export const Settings: Story = { render: () => <SettingsPage onOpen={fn()} /> };
 
 /** Settings → Tools on a Mac that isn't set up: hc missing, gh not logged in, git and an extra
  * PATH folder set by hand. */
 export const SettingsToolProblems: Story = {
-  render: () => <SettingsPage />,
+  render: () => <SettingsPage onOpen={fn()} />,
   parameters: {
     demo: {
       state: (s: State) => {
@@ -52,6 +52,6 @@ export const SettingsToolProblems: Story = {
 /** Settings → Tools mid-check: every row is listed, and gh's GitHub login check (a network call) is
  * still running. */
 export const SettingsToolsChecking: Story = {
-  render: () => <SettingsPage />,
+  render: () => <SettingsPage onOpen={fn()} />,
   parameters: { demo: { state: (s: State) => void (s.toolsPending = ["gh"]) } },
 };

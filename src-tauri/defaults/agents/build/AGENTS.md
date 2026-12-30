@@ -6,7 +6,7 @@
 name: build
 description: Works on the item in its workspace with you. Researches, plans in plan mode, builds, and keeps the item doc.
 ---
-<!-- This docket's build agent: its instructions, sent as its system prompt. Edit it to change them
+<!-- Docket's build agent: its instructions, sent as its system prompt. Edit it to change them
 for every item here. The session already knows the item, where the source's copy of it is, and how to
 change the item doc: refer to those in plain words. Empty the text below the frontmatter to go back to
 Docket's default. Comments like this one aren't sent. -->

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { removeSource } from "./lib/removeSource";
 import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
+import { WorkspacePicker } from "./Workspaces";
 
 /** One of a docket's sources (`name`), or the form to add one to it (`name: null`). Shown in the queue
  * screen's main area. */
@@ -24,6 +25,8 @@ export function SourcePage({
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  /** The workspace picked in the form that's open. */
+  const [workspace, setWorkspace] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api.listSources().then(setSources);
@@ -39,6 +42,7 @@ export function SourcePage({
   useEffect(() => {
     setError(null);
     setEditing(false);
+    setWorkspace(null);
   }, [docket, name]);
 
   const fail = (e: unknown) => setError(String(e));
@@ -50,8 +54,8 @@ export function SourcePage({
         <h2>New source in {docket}</h2>
         <p className="muted">
           A source fills docket {docket} with work items: for example, the GitHub plugin pointed at one repo, turning pull requests waiting for
-          your review and issues assigned to you into items. They are in this docket from the start, so opening one needs no choice. Nothing is
-          prepared (no worktree, no session) until you open an item.
+          your review and issues assigned to you into items. They are worked on in the workspace you pick, such as that repo. Nothing is prepared
+          (no worktree, no session) until you open an item.
         </p>
         {error && <p className="error">{error}</p>}
         {hasEnabled ? (
@@ -61,12 +65,14 @@ export function SourcePage({
             namePlaceholder="e.g. docket-github"
             onCreate={(n, plugin, config) =>
               api
-                .createSource(docket, n, plugin, config)
+                .createSource(docket, n, plugin, config, workspace)
                 .then(() => onOpen({ kind: "source", docket, name: n }))
                 .catch(fail)
             }
             onCancel={onGone}
-          />
+          >
+            <WorkspacePicker value={workspace} onChange={setWorkspace} />
+          </NewFromPlugin>
         ) : (
           <p className="warn">No source plugin is enabled. Review and enable one in Settings first.</p>
         )}
@@ -92,7 +98,13 @@ export function SourcePage({
         <h2>{s.name}</h2>
         <div className="actions">
           {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(docket, s.name).then(load).catch(fail)}>Sync now</button>}
-          <button disabled={editing || !plugin} onClick={() => setEditing(true)}>
+          <button
+            disabled={editing || !plugin}
+            onClick={() => {
+              setWorkspace(s.workspace);
+              setEditing(true);
+            }}
+          >
             Edit
           </button>
           <button onClick={() => api.setSourcePaused(docket, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
@@ -113,10 +125,10 @@ export function SourcePage({
           title={`Edit ${s.name}`}
           fields={plugin.config}
           config={s.config}
-          note={s.paused ? "It stays paused." : "It syncs again with the new settings."}
+          note={`${s.paused ? "It stays paused." : "It syncs again with the new settings."} Items you've already opened stay in the workspace they were opened in.`}
           onSave={(config) =>
-            api
-              .updateSourceConfig(docket, s.name, config)
+            (workspace === s.workspace ? Promise.resolve() : api.setSourceWorkspace(docket, s.name, workspace))
+              .then(() => api.updateSourceConfig(docket, s.name, config))
               .then(() => {
                 setEditing(false);
                 load();
@@ -124,7 +136,9 @@ export function SourcePage({
               .catch(fail)
           }
           onCancel={() => setEditing(false)}
-        />
+        >
+          <WorkspacePicker value={workspace} onChange={setWorkspace} />
+        </EditConfig>
       )}
       <dl className="facts">
         <dt>Docket</dt>
@@ -137,6 +151,16 @@ export function SourcePage({
         <dd>
           {plugin?.name ?? s.plugin}
           {s.intervalSeconds ? ` · every ${Math.round(s.intervalSeconds / 60)} min` : ""}
+        </dd>
+        <dt>Workspace</dt>
+        <dd>
+          {s.workspace ? (
+            <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
+              {s.workspace}
+            </button>
+          ) : (
+            "None"
+          )}
         </dd>
         <dt>Settings</dt>
         <dd>

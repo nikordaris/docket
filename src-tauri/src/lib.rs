@@ -8,7 +8,8 @@
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
 //! - [`orchestrator`]: the app-wide chat, the one app-level session.
-//! - [`agent`]: a docket's agents; the item session runs its `build` agent.
+//! - [`agent`]: the agents item sessions run.
+//! - [`workspace`]: a repo and how items are worked in it; [`migrate`] moves older dockets to it.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`update`]: updating an installed app from `main`.
@@ -34,7 +35,10 @@ pub mod toolconfig;
 pub mod tools;
 pub mod update;
 pub mod docket;
+pub mod configfile;
 pub mod events;
+pub mod migrate;
+pub mod workspace;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -167,9 +171,12 @@ pub fn run() {
             app::list_dockets,
             app::create_docket,
             app::delete_docket,
-            app::add_workspace_plugin,
-            app::retry_workspace_plugin,
-            app::remove_workspace_plugin,
+            app::list_workspaces,
+            app::create_workspace,
+            app::retry_workspace,
+            app::set_workspace_agents,
+            app::remove_workspace,
+            app::set_source_workspace,
             app::open_orchestrator,
             app::set_focus,
             app::docket_roots,

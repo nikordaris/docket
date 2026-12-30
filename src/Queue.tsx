@@ -9,7 +9,6 @@ import { useEffect, useMemo, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags } from "./lib/api";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
-import { docketDot } from "./lib/dots";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
 export const ALL_DOCKETS = "";
@@ -57,6 +56,7 @@ function loadCollapsed(): Set<string> {
 export function Queue({
   items,
   dockets,
+  dots = {},
   docket,
   onDocket,
   selected,
@@ -68,6 +68,8 @@ export function Queue({
 }: {
   items: Item[];
   dockets: Docket[];
+  /** Each docket's status dot (`docketDot`); `ok` until known. */
+  dots?: Record<string, string>;
   /** The current docket: a name, [`NO_DOCKET`], or [`ALL_DOCKETS`] when there's none. */
   docket: string;
   /** Open a docket's context (a name or [`NO_DOCKET`]). */
@@ -118,7 +120,7 @@ export function Queue({
   const count = (s: Status) => items.filter((i) => i.status === s).length;
 
   const groups: { key: string; name: string; dot: string | null }[] = [
-    ...[...dockets].sort((a, b) => a.name.localeCompare(b.name)).map((d) => ({ key: d.name, name: d.name, dot: docketDot(d) })),
+    ...[...dockets].sort((a, b) => a.name.localeCompare(b.name)).map((d) => ({ key: d.name, name: d.name, dot: dots[d.name] ?? "ok" })),
     ...(items.some((i) => !i.docket) ? [{ key: NO_DOCKET, name: "No docket", dot: null }] : []),
   ];
   const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);

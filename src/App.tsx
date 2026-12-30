@@ -22,6 +22,7 @@ import { Splitter } from "./Splitter";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import { docketVisible } from "./lib/files";
+import { docketDot } from "./lib/dots";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
@@ -124,6 +125,8 @@ export default function App() {
   const [watching, setWatching] = useState(true);
   /** Every docket; null until the first load. */
   const [docketList, setDockets] = useState<Docket[] | null>(null);
+  /** Each docket's status dot, from its sources' workspaces. */
+  const [dots, setDots] = useState<Record<string, string>>({});
   const dockets = docketList ?? [];
   /** The current docket (kept across restarts): a name, or old items in none. */
   const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
@@ -169,7 +172,7 @@ export default function App() {
   const slug = nav.ctx ? shownTab.slug : null;
   const inItem = slug !== null;
   const page: Page = nav.ctx ? shownTab.page : { kind: "home" };
-  /** The docket the active tab is about (its overview, a source or workspace page), if any. */
+  /** The docket the active tab is about (its overview or a source page), if any. */
   const tabDocket = shownTab.docket === NO_DOCKET ? null : shownTab.docket;
   const onSettings = nav.ctx === SETTINGS;
   const update = useUpdate();
@@ -189,7 +192,7 @@ export default function App() {
     setOpenTabs((open) => withTab(open, n.ctx));
     const { page: p, docket: d } = tabPage(n.ctx);
     if (n.ctx.startsWith("docket:")) pickDocket(n.ctx.slice(7));
-    else if ((p.kind === "source" || p.kind === "workspace") && d) pickDocket(d);
+    else if (p.kind === "source" && d) pickDocket(d);
   };
   /** Go somewhere new (a history step), or stand in for where you are (`replace`). */
   const go = (n: Nav, replace = false) => {
@@ -280,6 +283,14 @@ export default function App() {
   const loadDockets = useCallback(() => {
     api.listDockets().then(setDockets);
   }, []);
+  const loadDots = useCallback(() => {
+    Promise.all([api.listDockets(), api.listSources(), api.listWorkspaces()])
+      .then(([ds, sources, workspaces]) => setDots(Object.fromEntries(ds.map((d) => [d.name, docketDot(d.name, sources, workspaces)]))))
+      .catch(() => {});
+  }, []);
+  useEffect(loadDots, [loadDots]);
+  useEvent("dockets-changed", loadDots);
+  useEvent("sources-changed", loadDots);
   // Once the dockets are known: tabs of dockets that are gone close, and the first time with
   // nothing open (or when what showed is gone), the current docket's overview opens. By updater,
   // so an item opened while the dockets loaded stays.
@@ -348,7 +359,7 @@ export default function App() {
       .catch((e) => setChat({ state: "error", msg: String(e) }));
   };
 
-  // End the session and release what the docket's workspaces prepared; the item stays in its docket.
+  // End the session and release what its workspace prepared; the item stays in its docket.
   const endSession = async () => {
     if (!item) return;
     const b = item.docket;
@@ -443,7 +454,7 @@ export default function App() {
         {it.docket ? (
           <p className="hint">
             Runs in docket <strong>{it.docket.name}</strong> · <code>{it.docket.cwd}</code>
-            {it.docket.dirs.length === 0 && " · its workspaces prepare what it needs (e.g. a worktree) when the session starts"}
+            {it.docket.dirs.length === 0 && " · its workspace prepares what it needs (e.g. a worktree) when the session starts"}
             {it.docket.dirs.length > 0 && (
               <>
                 {" "}
@@ -600,7 +611,7 @@ export default function App() {
     return (
       <div className="page-area">
         {p.kind === "settings" ? (
-          <SettingsPage />
+          <SettingsPage onOpen={setPage} />
         ) : p.kind === "new-docket" ? (
           <NewDocketPage
             onCreated={async (n) => {
@@ -614,7 +625,7 @@ export default function App() {
         ) : p.kind === "source" ? (
           <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeTab(id)} />
         ) : p.kind === "workspace" ? (
-          <WorkspacePage docket={p.docket} name={p.name} onDocket={openDocket} onGone={() => closeTab(id)} />
+          <WorkspacePage name={p.name} onGone={() => closeTab(id)} />
         ) : name ? (
           <DocketPage key={name} name={name} items={items} onOpen={setPage} onGone={() => closeTab(id)} />
         ) : (
@@ -641,7 +652,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} docket={docket} states={agentStates} progress={progress} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
+        <Queue items={items} dockets={dockets} dots={dots} docket={docket} states={agentStates} progress={progress} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active

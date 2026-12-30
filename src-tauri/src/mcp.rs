@@ -28,9 +28,12 @@
 //!
 //! # Tools by caller
 //!
-//! - `orchestrator` (see `orchestrator.rs`): every docket's items, sources and workspace plugins,
-//!   each tool naming its `docket`; `list_dockets` and `create_docket`; `list_plugins`,
-//!   `enable_plugin` and `disable_plugin` (it writes plugins as files); the app's settings;
+//! [`docs/lifecycle.md`](../../docs/lifecycle.md) lists them for users: keep its table in step.
+//!
+//! - `orchestrator` (see `orchestrator.rs`): every docket's items and sources, each tool naming its
+//!   `docket`; `list_dockets` and `create_docket`; workspaces and agents (`list_`, `create_` and
+//!   `remove_`, `update_workspace`, and `write_config_file` for their files, see `configfile.rs`);
+//!   `list_plugins`, `enable_plugin` and `disable_plugin` (it writes plugins as files); the app's settings;
 //!   `get_focus` (the docket shown and the item selected, which the app reports with `set_focus`);
 //!   and `message_item`, which types a message into the item's session. It has no item doc or
 //!   comment tools: item work isn't its job.
@@ -43,8 +46,8 @@
 //!   tool, and neither an allow rule nor a hook overrides that. They change only Docket's records,
 //!   never the workspace.
 //!
-//! `enable_plugin`, `delete_source` and `set_app_settings` ask first ([`ask_rules`]). If the app isn't running, calls fail with a message saying so, and
-//! the session keeps going.
+//! The ones in [`ask_rules`] ask first: they delete, run new code, or change what sessions may do. If
+//! the app isn't running, calls fail with a message saying so, and the session keeps going.
 //!
 //! # Testing
 //!
@@ -115,8 +118,8 @@ impl Caller {
     fn instructions(&self) -> &'static str {
         match self {
             Caller::Orchestrator => {
-                "Change dockets, their items, sources and workspace plugins, and the app's settings, and turn plugins \
-                 on and off, with these tools, not by editing their JSON files: the tools check each change, take the same locks as the app and sync, \
+                "Change dockets, their items and sources, workspaces, agents and the app's settings, and turn plugins \
+                 on and off, with these tools, not by editing their files: the tools check each change, take the same locks as the app and sync, \
                  and the app shows the result right away. Tools on a docket take its name. Read the files freely. \
                  get_focus says what the user is looking at."
             }
@@ -264,9 +267,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                      selected (null when none), with its summary.",
                     obj(json!({}), &[]),
                 ),
-                tool("list_dockets", "Every docket, with its workspace plugin instances.", obj(json!({}), &[])),
+                tool("list_dockets", "Every docket.", obj(json!({}), &[])),
                 tool("create_docket", "Make an empty docket.", obj(json!({ "name": name.clone() }), &["name"])),
-                tool("get_docket", "A docket and its workspace plugin instances, with status and errors.", on_docket(json!({}), &[])),
                 tool(
                     "list_items",
                     "A docket's items, newest first, without their payloads.",
@@ -305,7 +307,7 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "list_sources",
-                    "The sources that fill a docket, with whether their plugin is ready and their last sync error.",
+                    "The sources that fill a docket: the workspace each one's items are worked in, whether its plugin is ready, and its last sync error.",
                     on_docket(json!({}), &[]),
                 ),
                 tool(
@@ -342,14 +344,25 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     "Add a source to a docket from an enabled source plugin; it syncs right away. Names are unique \
                      within the docket. Config keys come from list_plugins.",
                     on_docket(
-                        json!({ "name": name.clone(), "plugin": { "type": "string" }, "config": string_map("Settings, key to value.") }),
+                        json!({
+                            "name": name.clone(), "plugin": { "type": "string" }, "config": string_map("Settings, key to value."),
+                            "workspace": { "type": "string", "description": "The workspace its items are worked in, from list_workspaces. None: they only get a folder for notes." },
+                        }),
                         &["name", "plugin"],
                     ),
                 ),
                 tool(
                     "update_source",
-                    "Change some of a source's settings. Keys not named keep their values; the result is checked against the plugin.",
-                    on_docket(json!({ "name": { "type": "string" }, "config": string_map("Settings to change.") }), &["name", "config"]),
+                    "Change some of a source's settings, or its workspace. Keys not named keep their values; the result is checked against the plugin. \
+                     An item that's open stays in its workspace until its session ends.",
+                    on_docket(
+                        json!({
+                            "name": { "type": "string" },
+                            "config": string_map("Settings to change."),
+                            "workspace": { "type": "string", "description": "The workspace its items are worked in; \"\" for none." },
+                        }),
+                        &["name"],
+                    ),
                 ),
                 tool(
                     "set_source_paused",
@@ -362,16 +375,72 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     on_docket(json!({ "name": { "type": "string" } }), &["name"]),
                 ),
                 tool(
-                    "add_workspace_plugin",
-                    "Add an enabled workspace plugin to a docket (a git clone, for example). Returns once it is \
-                     recorded; the plugin's setup runs in the background, so check get_docket for `ready` or `error`.",
-                    on_docket(
+                    "list_workspaces",
+                    "Every workspace (a repo and how items are worked in it): its plugin, settings and status, the agent for each \
+                     stage, its folder, and what uses it.",
+                    obj(json!({}), &[]),
+                ),
+                tool(
+                    "create_workspace",
+                    "Make a workspace from an enabled workspace plugin (a git clone, for example). Returns once it is \
+                     recorded; the setup runs in the background, so check list_workspaces for `ready` or `error`. Then point \
+                     sources at it.",
+                    obj(
                         json!({
-                            "name": name,
+                            "name": name.clone(),
                             "plugin": { "type": "string" },
                             "config": string_map("Settings, key to value. Keys come from list_plugins."),
                         }),
                         &["name", "plugin"],
+                    ),
+                ),
+                tool(
+                    "update_workspace",
+                    "Change which agent handles each stage (`plan`, `build`), or its plugin settings. New plugin settings delete \
+                     its checkout, worktrees included, and set it up again; refused while an item is open in it. What isn't \
+                     named stays.",
+                    obj(
+                        json!({
+                            "name": { "type": "string" },
+                            "agents": string_map("Stage to agent, from list_agents."),
+                            "config": string_map("Plugin settings to change."),
+                        }),
+                        &["name"],
+                    ),
+                ),
+                tool(
+                    "remove_workspace",
+                    "Delete a workspace and its folder, clone and worktrees included. Refused while a source or an open item uses it.",
+                    obj(json!({ "name": { "type": "string" } }), &["name"]),
+                ),
+                tool(
+                    "list_agents",
+                    "Every agent (what an item's session is for and may do), with its folder and the workspaces that run it.",
+                    obj(json!({}), &[]),
+                ),
+                tool(
+                    "create_agent",
+                    "Make an agent as a copy of another (`build` unless `from` says). Then change its files with write_config_file.",
+                    obj(json!({ "name": name, "from": { "type": "string" } }), &["name"]),
+                ),
+                tool(
+                    "remove_agent",
+                    "Delete an agent. Refused for Docket's own `plan` and `build`, and while a workspace runs it.",
+                    obj(json!({ "name": { "type": "string" } }), &["name"]),
+                ),
+                tool(
+                    "write_config_file",
+                    "Write one of an agent's or a workspace's files: AGENTS.md, settings.json (Claude Code settings: permission \
+                     rules and so on), or a file in rules/ or skills/. A workspace's skills/on-<event>/SKILL.md handles that \
+                     event. Read the file first; this replaces it. Without `text`, deletes a rule or skill file. The user is asked.",
+                    obj(
+                        json!({
+                            "owner": { "type": "string", "enum": ["agent", "workspace"] },
+                            "name": { "type": "string" },
+                            "path": { "type": "string", "description": "Within its folder, e.g. skills/on-work-accepted/SKILL.md." },
+                            "text": { "type": "string" },
+                        }),
+                        &["owner", "name", "path"],
                     ),
                 ),
                 tool(
@@ -642,9 +711,16 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             Ok(json!({ "disabled": id }))
         }
         "create_source" => {
-            to_value(inner.create_source(&docket()?, &str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?)
+            let workspace = opt_str(args, "workspace").filter(|w| !w.is_empty());
+            to_value(inner.create_source(&docket()?, &str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?, workspace.as_deref())?)
         }
-        "update_source" => to_value(inner.update_source_config(&docket()?, &str_arg(args, "name")?, &map_arg(args, "config")?)?),
+        "update_source" => {
+            let (d, n) = (docket()?, str_arg(args, "name")?);
+            if let Some(w) = opt_str(args, "workspace") {
+                inner.set_source_workspace(&d, &n, Some(w.as_str()).filter(|w| !w.is_empty()))?;
+            }
+            to_value(inner.update_source_config(&d, &n, &map_arg(args, "config")?)?)
+        }
         "set_source_paused" => {
             let paused = args.get("paused").and_then(Value::as_bool).ok_or("`paused` is required")?;
             to_value(inner.set_source_paused(&docket()?, &str_arg(args, "name")?, paused)?)
@@ -653,10 +729,6 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let n = str_arg(args, "name")?;
             let r = inner.delete_source(&docket()?, &n)?;
             Ok(json!({ "deleted": n, "itemsRemoved": r.removed, "itemsKept": r.kept }))
-        }
-        "get_docket" => {
-            let d = docket()?;
-            to_value(inner.store.read_docket(&d).map_err(|e| e.to_string())?.ok_or_else(|| format!("no docket `{d}`"))?)
         }
         "read_doc" => {
             let (slug, doc) = (slug()?, doc_arg(args)?);
@@ -701,10 +773,40 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             c.doc = doc_arg(args)?.into();
             to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
-        "add_workspace_plugin" => {
+        "list_workspaces" => to_value(inner.workspace_infos()?),
+        "create_workspace" => to_value(inner.create_workspace(&str_arg(args, "name")?, &str_arg(args, "plugin")?, map_arg(args, "config")?)?),
+        "update_workspace" => {
             let n = str_arg(args, "name")?;
-            inner.add_workspace_plugin(&docket()?, &n, &str_arg(args, "plugin")?, map_arg(args, "config")?)?;
-            Ok(json!({ "name": n, "status": "creating" }))
+            let rec = crate::workspace::set_agents(&inner.store, &n, map_arg(args, "agents")?).map_err(|e| e.to_string())?;
+            let config = map_arg(args, "config")?;
+            if config.is_empty() {
+                return to_value(rec);
+            }
+            inner.update_workspace_config(&n, &config)?;
+            to_value(crate::workspace::read(&inner.store, &n).map_err(|e| e.to_string())?)
+        }
+        "remove_workspace" => {
+            let n = str_arg(args, "name")?;
+            crate::workspace::remove(&inner.store, &n).map_err(|e| e.to_string())?;
+            Ok(json!({ "removed": n }))
+        }
+        "list_agents" => to_value(inner.agent_infos()?),
+        "create_agent" => {
+            let n = str_arg(args, "name")?;
+            crate::agent::copy(&inner.store, &opt_str(args, "from").unwrap_or_else(|| crate::agent::BUILD.into()), &n)?;
+            Ok(json!({ "created": n, "dir": crate::agent::dir(&inner.store).join(&n) }))
+        }
+        "remove_agent" => {
+            let n = str_arg(args, "name")?;
+            crate::agent::remove(&inner.store, &n)?;
+            Ok(json!({ "removed": n }))
+        }
+        "write_config_file" => {
+            let owner = serde_json::from_value(json!(str_arg(args, "owner")?)).map_err(|_| "owner must be `agent` or `workspace`")?;
+            let (n, path) = (str_arg(args, "name")?, str_arg(args, "path")?);
+            let text = opt_str(args, "text");
+            crate::configfile::write(&inner.store, owner, &n, &path, text.as_deref())?;
+            Ok(json!({ "written": path }))
         }
         _ => Err(format!("no tool `{name}`")),
     }
@@ -806,13 +908,14 @@ pub fn write_config(store: &Store, path: &Path, caller: &Caller) -> io::Result<(
 }
 
 /// Permission rules a session's settings need: every Docket tool runs without asking, except
-/// enabling a plugin, deleting a source and changing the app's settings. Claude Code asks for those
+/// the ones that run new code (enabling a plugin), delete something, or change the app's settings or
+/// what item sessions may do (an agent, a workspace). Claude Code asks for those
 /// every time: an ask rule beats an allow rule, a saved "don't ask again" included.
 pub fn allow_rules() -> Vec<String> {
     vec![format!("mcp__{SERVER}")]
 }
 pub fn ask_rules() -> Vec<String> {
-    ["enable_plugin", "delete_source", "set_app_settings"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
+    ["enable_plugin", "delete_source", "set_app_settings", "update_workspace", "remove_workspace", "remove_agent", "write_config_file"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
 }
 
 // ---- Whether a session's tools are connected ------------------------------
@@ -1084,6 +1187,23 @@ mod tests {
     use crate::tools::Tools;
     use crate::docket::tests::sample_item;
 
+    #[test]
+    fn the_lifecycle_doc_lists_every_tool_and_event() {
+        let doc = include_str!("../../docs/lifecycle.md");
+        let asks = ask_rules();
+        for caller in [Caller::Orchestrator, Caller::Item("manual-aaaaaaaaaaaa".into())] {
+            for t in tools(&caller) {
+                let name = t["name"].as_str().unwrap();
+                assert!(doc.contains(&format!("`{name}`")), "{name}");
+                let bold = doc.contains(&format!("**`{name}`**"));
+                assert_eq!(bold, asks.contains(&format!("mcp__{SERVER}__{name}")), "{name}: bold means it asks");
+            }
+        }
+        for (event, _) in crate::events::DEFAULT_SKILLS {
+            assert!(doc.contains(&format!("| `{event}` | `on-{}` |", event.replace(['.', '_'], "-"))), "{event}");
+        }
+    }
+
     fn setup() -> (tempfile::TempDir, Arc<Inner>) {
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
@@ -1102,7 +1222,7 @@ mod tests {
         crate::docket::create(&store, "ops").unwrap();
         for (slug, ws) in [("manual-aaaaaaaaaaaa", Some("web")), ("manual-bbbbbbbbbbbb", Some("web")), ("manual-cccccccccccc", Some("ops"))] {
             let mut i = sample_item(slug);
-            i.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: store.docket_item_dir(w, slug), dirs: vec![] });
+            i.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: store.docket_item_dir(w, slug), dirs: vec![], workspace: None });
             store.write_item(&i).unwrap();
         }
         (t, Arc::new(Inner::new(store, Tools::current())))
@@ -1145,13 +1265,14 @@ mod tests {
     fn the_orchestrator_names_the_docket_and_does_no_item_work() {
         let all = tools(&Caller::Orchestrator);
         let names: Vec<&str> = all.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for want in ["get_focus", "list_dockets", "create_docket", "create_source", "add_workspace_plugin", "message_item", "enable_plugin", "disable_plugin", "set_app_settings"] {
+        for want in ["get_focus", "list_dockets", "create_docket", "create_source", "create_workspace", "update_workspace", "write_config_file", "message_item", "enable_plugin", "disable_plugin", "set_app_settings"] {
             assert!(names.contains(&want), "missing {want}: {names:?}");
         }
         for not in ["read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"] {
             assert!(!names.contains(&not), "item work isn't the orchestrator's: {not}");
         }
-        let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "enable_plugin", "disable_plugin", "get_app_settings", "set_app_settings"];
+        let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "enable_plugin", "disable_plugin", "get_app_settings", "set_app_settings",
+            "list_workspaces", "create_workspace", "update_workspace", "remove_workspace", "list_agents", "create_agent", "remove_agent", "write_config_file"];
         for t in &all {
             let n = t["name"].as_str().unwrap();
             let takes = t["inputSchema"]["required"].as_array().unwrap().contains(&json!("docket"));
@@ -1226,6 +1347,54 @@ mod tests {
     }
 
     #[test]
+    fn the_orchestrator_sets_up_workspaces_agents_and_sources_with_the_apps_checks() {
+        let (_t, inner) = setup();
+        let me = Caller::Orchestrator;
+        let run = |tool: &str, args: Value| call(&inner, &me, tool, &args);
+        crate::docket::tests::fake_plugin(&inner.store);
+        crate::agent::ensure_defaults(&inner.store).unwrap();
+        inner.store.enable(PluginKind::Source, "fake").unwrap();
+
+        assert!(run("create_workspace", json!({ "name": "site", "plugin": "fake" })).unwrap_err().contains("Repository"), "settings are checked");
+        run("create_workspace", json!({ "name": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
+        assert!(run("create_workspace", json!({ "name": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap_err().contains("already exists"));
+        let start = std::time::Instant::now();
+        while run("list_workspaces", json!({})).unwrap()[0]["status"] != "ready" {
+            assert!(start.elapsed() < Duration::from_secs(20), "set up in the background");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        run("create_agent", json!({ "name": "reviewer", "from": "plan" })).unwrap();
+        assert!(run("update_workspace", json!({ "name": "site", "agents": { "plan": "nobody" } })).unwrap_err().contains("no agent"));
+        run("update_workspace", json!({ "name": "site", "agents": { "plan": "reviewer" } })).unwrap();
+        let file = |owner: &str, name: &str, path: &str, text: &str| run("write_config_file", json!({ "owner": owner, "name": name, "path": path, "text": text }));
+        file("workspace", "site", "settings.json", "{\"permissions\":{\"allow\":[\"Bash(make:*)\"]}}").unwrap();
+        assert!(file("workspace", "site", "workspace.json", "{}").is_err(), "Docket's record isn't one of the files");
+        assert!(file("agent", "reviewer", "settings.json", "[]").is_err());
+
+        let src = json!({ "docket": "web", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" }, "workspace": "nope" });
+        assert!(run("create_source", src.clone()).unwrap_err().contains("no workspace `nope`"));
+        for d in ["web", "ops"] {
+            let mut s = src.clone();
+            (s["docket"], s["workspace"]) = (json!(d), json!("site"));
+            assert_eq!(run("create_source", s).unwrap()["workspace"], "site");
+        }
+        let w = run("list_workspaces", json!({})).unwrap();
+        assert_eq!((&w[0]["usedBy"], &w[0]["agents"]["plan"]), (&json!(["source ops/prs", "source web/prs"]), &json!("reviewer")));
+        assert!(run("remove_workspace", json!({ "name": "site" })).unwrap_err().contains("in use by source ops/prs, source web/prs"));
+        assert!(run("remove_agent", json!({ "name": "reviewer" })).unwrap_err().contains("in use by workspace site"));
+        for d in ["web", "ops"] {
+            assert!(run("update_source", json!({ "docket": d, "name": "prs", "workspace": "" })).unwrap().get("workspace").is_none());
+        }
+        run("remove_workspace", json!({ "name": "site" })).unwrap();
+        run("remove_agent", json!({ "name": "reviewer" })).unwrap();
+        assert!(run("remove_agent", json!({ "name": "build" })).is_err(), "Docket's own stay");
+        for t in ["update_workspace", "remove_workspace", "remove_agent", "write_config_file"] {
+            assert!(ask_rules().contains(&format!("mcp__docket__{t}")), "{t} asks");
+        }
+    }
+
+    #[test]
     fn concurrent_tagging_keeps_every_tag() {
         let (_t, inner) = setup();
         let threads: Vec<_> = (0..4)
@@ -1271,15 +1440,14 @@ mod tests {
         let (_t, inner) = setup();
         let o = Caller::Orchestrator;
         assert!(call(&inner, &o, "list_items", &json!({})).unwrap_err().contains("`docket` is required"));
-        assert!(call(&inner, &o, "get_docket", &json!({ "docket": "nope" })).unwrap_err().contains("no docket `nope`"));
-        assert!(call(&inner, &o, "get_docket", &json!({ "docket": "../x" })).is_err());
+        assert!(call(&inner, &o, "list_sources", &json!({ "docket": "nope" })).unwrap_err().contains("no docket `nope`"));
+        assert!(call(&inner, &o, "list_sources", &json!({ "docket": "../x" })).is_err());
         let other = json!({ "docket": "web", "slug": "manual-cccccccccccc", "set": { "x": "y" } });
         assert!(call(&inner, &o, "tag_item", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
         assert!(call(&inner, &o, "get_item", &json!({ "docket": "web", "slug": "manual-cccccccccccc" })).is_err());
         assert!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags.get("x").is_none());
         call(&inner, &o, "tag_item", &json!({ "docket": "ops", "slug": "manual-cccccccccccc", "set": { "x": "y" } })).unwrap();
         assert_eq!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags["x"], "y");
-        assert_eq!(call(&inner, &o, "get_docket", &json!({ "docket": "web" })).unwrap()["name"], "web");
 
         inner.store.enable(PluginKind::Source, "fake").unwrap();
         call(&inner, &o, "create_source", &json!({ "docket": "ops", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();

@@ -3,7 +3,8 @@
 Docket is a macOS desktop app (Tauri: Rust in `src-tauri/`, React in `src/`). It's a personal list
 of work items where AI does the work behind each item and the human spends attention on decisions
 and verification. Agents run in [Herdr](https://herdr.dev). [`docs/design.md`](docs/design.md) is
-where the product is heading; the code is partway there. [`README.md`](README.md) has the dev
+where the product is heading; the code is partway there.
+[`docs/lifecycle.md`](docs/lifecycle.md) is what users can customize. [`README.md`](README.md) has the dev
 setup and the code layout.
 
 ## Commands

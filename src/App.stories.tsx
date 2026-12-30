@@ -119,7 +119,7 @@ export const ItemSession: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`chat:${slug}`]: [
-          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
           you("Review this PR. Anything missing before it merges?"),
           toolCall("Read", "src/cart.ts"),
           result("Read 4 lines"),
@@ -161,7 +161,7 @@ export const ItemSessionDialog: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`chat:${slug}`]: [
-          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
           toolCall("Edit", "src/cart.ts"),
           result("Updated src/cart.ts with 6 additions"),
           say("Run the cart tests"),
@@ -214,7 +214,7 @@ export const ItemOldSession: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`agent:dk-${slug}-build`]: [
-          welcome(`~/.docket/dockets/web-app/web-app/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
           toolCall("Read", "src/cart.ts"),
           result(Array.from({ length: 90 }, (_, i) => `${String(i + 1).padStart(3)}  // cart.ts line ${i + 1}`).join("\n")),
           say("Look for existing PRs on the issue"),
@@ -481,9 +481,9 @@ export const ItemFlowThreads: Story = {
   },
 };
 
-/** A docket's agents, open from its file tree to edit: Claude Code subagent files, with Claude settings beside them. */
-export const DocketAgents: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.files": "1" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+/** An agent, open from the file tree to edit: a Claude Code subagent file, with Claude settings beside it. */
+export const AgentFiles: Story = {
+  parameters: demo({ storage: { ...WEB, "docket.files": "1", "docket.openTabs": JSON.stringify(["settings"]), "docket.activeTab": "settings" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("agents"));
@@ -550,8 +550,8 @@ export const WorkspaceError: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.openTabs": JSON.stringify(["docket:web-app", "workspace:web-app:design-system"]),
-      "docket.activeTab": "workspace:web-app:design-system",
+      "docket.openTabs": JSON.stringify(["docket:web-app", "workspace:design-system"]),
+      "docket.activeTab": "workspace:design-system",
     },
   }),
 };
@@ -569,7 +569,7 @@ export const Empty: Story = {
         welcome(HOME),
         you("Make a docket for the web app."),
         toolCall("docket - create_docket", 'name: "web-app"', (st) => {
-          st.dockets.push({ name: "web-app", plugins: [] });
+          st.dockets.push({ name: "web-app" });
           void emit("dockets-changed");
         }),
         result('Made docket "web-app"'),

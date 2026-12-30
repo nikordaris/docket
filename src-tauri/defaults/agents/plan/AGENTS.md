@@ -7,7 +7,7 @@ name: plan
 description: Researches the item for its worker and reports what it found. Changes no code.
 disallowedTools: Edit, Write, NotebookEdit
 ---
-<!-- This docket's planning agent: its instructions, sent as its system prompt. Edit it to change
+<!-- Docket's planning agent: its instructions, sent as its system prompt. Edit it to change
 them for every item here. The session already knows the item, where the source's copy of it is, and
 how to report to the worker: refer to those in plain words. Empty the text below the frontmatter to
 go back to Docket's default. Comments like this one aren't sent. -->

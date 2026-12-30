@@ -59,9 +59,12 @@ fails, the app you have stays. It all happens in a checkout of its own, so your 
 
 ## Concepts
 
-- A **docket** is a queue of work items, and the folder they're worked in (`~/.docket/dockets/<name>/`).
-- **Sources** fill a docket: a source plugin plus settings, such as the GitHub plugin with `repo=owner/name` and
-  "issues assigned to me". **Workspace plugins** give an item a place to work, such as a git worktree.
+- A **docket** is a queue of work items. **Sources** fill it: a source plugin plus settings, such as the GitHub plugin
+  with `repo=owner/name` and "issues assigned to me".
+- A **workspace** is where a source's items are worked on, such as a git repo with a worktree per item, and how
+  Claude works there: instructions, rules, skills, permissions. Sources in several dockets can share one.
+- An **agent** says what a session is for and what it may do, in Claude Code's own formats. A workspace picks the
+  agent for each stage of the work.
 - Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs, or by approving it when
   the orchestrator asks.
 - Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
@@ -85,15 +88,17 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
 | `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
 | `workspace-plugins/` | The bundled git plugin, and the workspace plugin contract | [`workspace-plugins/README.md`](workspace-plugins/README.md) |
-| `src-tauri/defaults/` | Each docket's default agents | [`agent.rs`](src-tauri/src/agent.rs) |
+| `src-tauri/defaults/` | The default agents | [`agent.rs`](src-tauri/src/agent.rs) |
+| `docs/lifecycle.md` | What you can customize: events and their skills, workspaces, agents, MCP tools, plugins | |
 | `docs/design.md` | Where the product is heading | |
 
 Some topics:
 - The `~/.docket` layout and item statuses: [`store.rs`](src-tauri/src/store.rs).
 - The item doc, the plan, the brief and their history: [`itemdoc.rs`](src-tauri/src/itemdoc.rs). The item's session and
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs). What the buttons tell
-  the session, through each docket's skills: [`events.rs`](src-tauri/src/events.rs).
+  the session, through skills: [`events.rs`](src-tauri/src/events.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
+- Workspaces and how their rules layer: [`workspace.rs`](src-tauri/src/workspace.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
@@ -101,15 +106,15 @@ Some topics:
 
 1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
    enable the GitHub plugin and Git repository.
-2. `+` at the top of the queue → a name (e.g. `docket`). On its page, Add workspace: Git repository, named e.g.
-   `code`, repository `owner/docket`. Docket clones it into `~/.docket/dockets/docket/code/repo`. A docket with no
-   workspaces is fine for items that aren't code: each item still gets its own folder of local files.
-3. On the docket's page, Add source: a name, `owner/name`, and what becomes a work
-   item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear in the
-   docket within a minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
+2. Settings → Workspaces → Add workspace: Git repository, named e.g. `code`, repository `owner/docket`. Docket
+   clones it into `~/.docket/workspaces/code/checkout/repo`.
+3. `+` at the top of the queue → a name (e.g. `docket`). On its page, Add source: a name, `owner/name`, what becomes
+   a work item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues), and the workspace.
+   Items appear in the docket within a minute. Without a workspace, each item still gets its own folder of local files,
+   which is fine for work that isn't code. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
    then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; approve it
-   with one of Claude's own choices ("Yes, auto-accept edits" by default), and the session builds it. The session opens in its docket; PR items get a worktree on the PR branch, and
+   with one of Claude's own choices ("Yes, auto-accept edits" by default), and the session builds it. PR items get a worktree on the PR branch, and
    Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
    panel, which shows the item's session.
 

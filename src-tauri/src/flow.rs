@@ -13,7 +13,7 @@
 //!
 //! # The session
 //!
-//! Each item has one Claude session, running the docket's `build` agent. It starts in Claude's plan
+//! Each item has one Claude session, running the agent its workspace assigns. It starts in Claude's plan
 //! mode: it researches and writes the plan, and presents it with `ExitPlanMode`, which Docket's hook
 //! turns into the item's Plan doc (`plan.md`, see `hooks.rs`) instead of Claude's dialog. You comment
 //! on it, and approve it with one of Claude's own choices ([`Approval`]): the session then runs in
@@ -45,8 +45,8 @@
 //! # Buttons send events
 //!
 //! What each button tells the session (Submit brief, approving the plan, "No, keep planning",
-//! Accept, "No, keep building") is an event rendered from the docket's skill for it, so a docket
-//! can change what happens; see `events.rs`. Docket's own state changes (the mode, what you
+//! Accept, "No, keep building") is an event rendered from its workspace's skill for it, or Docket's
+//! default, so a workspace can change what happens; see `events.rs`. Docket's own state changes (the mode, what you
 //! accepted) happen here, in code, whatever the skill says.
 //!
 //! # Comments
@@ -311,15 +311,21 @@ pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
     write_flow(store, slug, &f)
 }
 
+/// The stage of its life the item is in, which decides its session's agent (`workspace::STAGES`):
+/// `plan` until you approve the plan, then `build`.
+pub fn stage(store: &Store, slug: &str) -> &'static str {
+    if read(store, slug).mode.is_some() { crate::workspace::BUILD } else { crate::workspace::PLAN }
+}
+
 /// What the session is told after your approval: the `plan.approved` event (see `events.rs`).
-/// Keeping context, it's the same session, still in plan mode: calling ExitPlanMode again goes
-/// through (`plan_hook.py` answers Claude's approval with your mode). Clearing context, it's a new
+/// When it's the same session (`same_session`), it's still in plan mode: calling ExitPlanMode again goes
+/// through (`plan_hook.py` answers Claude's approval with your mode). Otherwise it's a new
 /// session already in your mode.
-pub fn approved_prompt(store: &Store, slug: &str, a: Approval) -> Result<String, String> {
+pub fn approved_prompt(store: &Store, slug: &str, a: Approval, same_session: bool) -> Result<String, String> {
     let dir = doc_dir(store, slug);
     let edits = if a.mode() == "acceptEdits" { "auto-accepted" } else { "manually approved" };
     let data = serde_json::json!({
-        "plan": dir.join(PLAN), "doc": dir.join(DOC), "mode": a.mode(), "edits": edits, "sameSession": a.keeps_context(),
+        "plan": dir.join(PLAN), "doc": dir.join(DOC), "mode": a.mode(), "edits": edits, "sameSession": same_session,
     });
     crate::events::prompt(store, slug, crate::events::PLAN_APPROVED, data)
 }
@@ -951,7 +957,7 @@ mod tests {
         let mut i = sample_item(SLUG);
         let cwd = store.docket_item_dir("web", SLUG);
         std::fs::create_dir_all(&cwd).unwrap();
-        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd, dirs: vec![] });
+        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd, dirs: vec![], workspace: None });
         store.write_item(&i).unwrap();
         std::fs::write(doc_dir(&store, SLUG).join(DOC), "# Plan\n\n## Approach\n\nUse middleware.\n").unwrap();
         (t, store)
@@ -1204,7 +1210,7 @@ mod tests {
     #[test]
     fn the_opening_prompt_only_starts_the_agent() {
         let (_t, store) = setup();
-        crate::agent::ensure_defaults(&store, "web").unwrap();
+        crate::agent::ensure_defaults(&store).unwrap();
         assert_eq!(opening_prompt(&store, SLUG), OPENING);
     }
 }
