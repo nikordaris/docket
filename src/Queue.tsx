@@ -258,7 +258,7 @@ export function Queue({
                   {g.key === NO_DOCKET ? "∗" : g.name.slice(0, 1).toUpperCase()}
                 </span>
                 <span className="title">{g.name}</span>
-                {g.dot && g.dot !== "ok" && <span className={`dot ${g.dot}`} title={g.dot === "err" ? "A workspace failed to set up" : "Setting up"} />}
+                {g.dot && g.dot !== "ok" && <span className={`dot ${g.dot}`} title="A workspace has a problem" />}
                 <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>
               </div>
               {!folded && (

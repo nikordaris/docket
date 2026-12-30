@@ -143,7 +143,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Store) {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         crate::docket::tests::ready_docket(&store, "web");
         let mut i = sample_item(SLUG);
         i.docket = Some(crate::docket::tests::binding(&store, "web", SLUG));

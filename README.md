@@ -61,12 +61,13 @@ fails, the app you have stays. It all happens in a checkout of its own, so your 
 
 - A **docket** is a queue of work items. **Sources** fill it: a source plugin plus settings, such as the GitHub plugin
   with `repo=owner/name` and "issues assigned to me".
-- A **workspace** is where a source's items are worked on, such as a git repo with a worktree per item, and how
-  Claude works there: instructions, rules, skills, permissions. Sources in several dockets can share one.
-- An **agent** says what a session is for and what it may do, in Claude Code's own formats. A workspace picks the
-  agent for each stage of the work.
-- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs, or by approving it when
-  the orchestrator asks.
+- A **workspace** is a folder of yours where a source's items are worked on, and how Claude works there: instructions,
+  rules, skills, permissions. If it's a git repo, Docket gives each item its own worktree with your local `git`.
+  Sources in several dockets can share one.
+- An **agent** says what a session is for and what it may do, in Claude Code's own formats. A workspace picks one,
+  which takes an item from plan to review.
+- **Plugins** bring items from a service into dockets. You review and enable one in **Settings**, which also checks
+  the tools Docket needs, or by approving it when the orchestrator asks.
 - Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
   Opening an item starts its Claude sessions in Herdr, which run in Claude Code's sandbox.
 - The **orchestrator** is the app-wide chat in the Claude panel. It sees every docket, knows what's shown, changes
@@ -87,7 +88,6 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 | `src/` | The React UI | each component's header comment; the API in [`src/lib/api.ts`](src/lib/api.ts) |
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
 | `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
-| `workspace-plugins/` | The bundled git plugin, and the workspace plugin contract | [`workspace-plugins/README.md`](workspace-plugins/README.md) |
 | `src-tauri/defaults/` | The default agents | [`agent.rs`](src-tauri/src/agent.rs) |
 | `docs/lifecycle.md` | What you can customize: events and their skills, workspaces, agents, MCP tools, plugins | |
 | `docs/design.md` | Where the product is heading | |
@@ -98,16 +98,17 @@ Some topics:
   comments: [`flow.rs`](src-tauri/src/flow.rs) and [`delivery.rs`](src-tauri/src/delivery.rs). What the buttons tell
   the session, through skills: [`events.rs`](src-tauri/src/events.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
-- Workspaces and how their rules layer: [`workspace.rs`](src-tauri/src/workspace.rs).
+- Workspaces and how their rules layer: [`workspace.rs`](src-tauri/src/workspace.rs). Items' worktrees:
+  [`worktree.rs`](src-tauri/src/worktree.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
 
 ## First run
 
 1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
-   enable the GitHub plugin and Git repository under Settings → Plugins.
-2. Settings → Workspaces → Add workspace: Git repository, with any name, e.g. "Docket code", repository
-   `owner/docket`. Docket clones it into `~/.docket/workspaces/docket-code/checkout/repo`.
+   enable the GitHub plugin under Settings → Plugins.
+2. Settings → Workspaces → Add workspace: choose a folder you have, such as your clone of `owner/docket`, and give it
+   any name, e.g. "Docket code".
 3. `+` at the top of the queue → any name (e.g. "Docket"). On its page, Add source: any name, `owner/name`, what becomes
    a work item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues), and the workspace.
    Items appear in the docket within a minute. Without a workspace, each item still gets its own folder of local files,

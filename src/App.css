@@ -215,6 +215,8 @@ button.link.row-name:hover { background: none; color: var(--accent); }
 .facts dd { margin: 0; }
 .form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: start; }
 .form > label { display: contents; }
+.form .folder-field { display: flex; gap: 6px; }
+.form .folder-field input { flex: 1; min-width: 0; }
 .form .choices { display: flex; flex-direction: column; gap: 4px; }
 .form .check { display: flex; gap: 6px; align-items: center; }
 .start-row { display: flex; gap: 8px; align-items: center; }

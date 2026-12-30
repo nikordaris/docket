@@ -13,6 +13,7 @@
     "fs:allow-stat",
     "fs:allow-watch",
     "fs:allow-unwatch",
-    "dialog:allow-ask"
+    "dialog:allow-ask",
+    "dialog:allow-open"
   ]
 }

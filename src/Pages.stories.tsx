@@ -18,7 +18,8 @@ type Story = StoryObj;
 const items = defaultState().items;
 
 export const Docket: Story = { render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} /> };
-export const DocketSettingUp: Story = { render: () => <DocketPage name="api" items={items} onOpen={fn()} onGone={fn()} /> };
+/** Its source failed to sync. */
+export const DocketSyncError: Story = { render: () => <DocketPage name="api" items={items} onOpen={fn()} onGone={fn()} /> };
 /** A docket shown by the name you typed, being renamed. */
 export const DocketRename: Story = {
   render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} />,
@@ -52,10 +53,18 @@ export const SourceEdit: Story = {
   },
 };
 export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onFile={fn()} onGone={fn()} /> };
-export const WorkspaceFailed: Story = {
-  render: () => <WorkspacePage name="design-system" onFile={fn()} onGone={fn()} />,
+/** Its folder isn't a git repo, so items share it. */
+export const WorkspacePlainFolder: Story = { render: () => <WorkspacePage name="notes" onFile={fn()} onGone={fn()} /> };
+/** Its folder is gone. */
+export const WorkspaceProblem: Story = { render: () => <WorkspacePage name="design-system" onFile={fn()} onGone={fn()} /> };
+export const WorkspaceEdit: Story = {
+  ...Workspace,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
+    await c.findByRole("option", { name: "careful-build" });
+  },
 };
-export const WorkspaceCreating: Story = { render: () => <WorkspacePage name="api" onFile={fn()} onGone={fn()} /> };
 
 /** Settings, one section at a time. */
 const settings = (section: string, state?: (s: State) => void): Story => ({
@@ -67,6 +76,17 @@ export const SettingsWorkspaces: Story = settings("workspaces");
 export const SettingsAgents: Story = settings("agents");
 export const SettingsPlugins: Story = settings("plugins");
 export const SettingsTools: Story = settings("tools");
+
+/** Adding a workspace: pick its folder, and it's called what the folder is. */
+export const SettingsNewWorkspace: Story = {
+  ...settings("workspaces"),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByRole("button", { name: "Add workspace" }));
+    await userEvent.click(await c.findByRole("button", { name: "Choose…" }));
+    await c.findByDisplayValue("mobile-app");
+  },
+};
 
 /** Removing a workspace that a source uses is refused, and says which. */
 export const SettingsWorkspaceInUse: Story = {

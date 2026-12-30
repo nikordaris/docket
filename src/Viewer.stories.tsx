@@ -36,7 +36,7 @@ export const PluginToReview: Story = {
       <PluginReview
         title="Review Linear"
         intro={<p>Docket runs this plugin's code on your machine. Read it before you enable it.</p>}
-        files={s.pluginFiles["source:linear"]}
+        files={s.pluginFiles.linear}
         openFile="plugin.json"
         onEnable={fn()}
         onCancel={fn()}

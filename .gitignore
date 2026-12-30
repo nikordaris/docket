@@ -26,8 +26,9 @@ dist-ssr
 .superpowers/
 spike/target/
 
-# Dev-mode Docket data (npm run dev)
+# Dev-mode Docket data (npm run dev), and what Docket put aside from an older layout
 .docket-dev/
+.docket-dev-backup-*/
 
 # Build and tool caches
 __pycache__/

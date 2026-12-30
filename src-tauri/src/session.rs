@@ -1,6 +1,6 @@
-//! Opening an item: its workspace directory, settings, Herdr workspace and Claude agent.
+//! Opening an item: its worktree, settings, Herdr workspace and Claude agent.
 //!
-//! Opening an item has its workspace prepare what it needs (such as a worktree). Claude then starts
+//! Opening an item makes its worktree (`worktree.rs`). Claude then starts
 //! in the item's data folder, with those directories added to its settings and the agent's and
 //! workspace's guidance beside it (`workspace::install_guidance`). Ending the session releases the
 //! directories, and the item stays in its docket.
@@ -9,11 +9,11 @@
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses one per checkout, so dev never touches the installed app's agents or another
 //! checkout's: agent names don't say which store they belong to). Agents are named `dk-<hash>` for items and `dk-orchestrator` for
-//! the orchestrator. An item's session runs the agent its workspace gives the stage the item is in
+//! the orchestrator. An item's session runs its workspace's agent
 //! (`workspace.rs`), in the permission mode the item is in (`flow.rs`), given as `--permission-mode`
 //! as well as in the settings. Approving the plan ([`approve_plan`]) keeps the same session, which
-//! leaves plan mode itself (`plan_hook.py`), unless you clear context or the build stage has another
-//! agent: then [`restart_item`] starts a new one in the mode you chose.
+//! leaves plan mode itself (`plan_hook.py`), unless you clear context: then
+//! [`restart_item`] starts a new one in the mode you chose.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -186,13 +186,10 @@ pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str,
 }
 
 /// Approve the item's plan with `approval`, and have it built. The same session builds it, unless the
-/// approval clears context or the workspace gives the build stage to another agent; then a new
-/// session starts from the plan. Returns whether it did.
+/// approval clears context; then a new session starts from the plan. Returns whether it did.
 pub fn approve_plan(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, approval: crate::flow::Approval) -> Result<bool, String> {
-    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
-    let ws = workspace::of_item(store, &item).map_err(|e| e.to_string())?;
-    let agent = |stage| workspace::stage_agent(ws.as_ref(), stage);
-    let same = approval.keeps_context() && agent(workspace::PLAN) == agent(workspace::BUILD);
+    store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let same = approval.keeps_context();
     crate::flow::approve(store, slug, approval)?;
     let prompt = crate::flow::approved_prompt(store, slug, approval, same)?;
     if same {
@@ -247,19 +244,18 @@ pub fn sweep(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
     Ok(closed)
 }
 
-/// End the item's session. Its workspace then releases what it made for the item (the git
-/// plugin removes the worktree; commits stay on their branch). The item stays in its
+/// End the item's session, then remove its worktree (commits stay on their branch). The item stays in its
 /// docket, with its folder and notes, and the next open prepares it again.
-/// The session is always ended. If a plugin fails to release its directories, the item keeps them
+/// The session is always ended. If removing the worktree fails, the item keeps it
 /// on record (so ending again retries the cleanup) unless `force`; the failures are returned either way.
-pub fn close_item(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
+pub fn close_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let lock = item_lock(store, slug);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-    close(store, herdr, slug, force)
+    close(store, tools, herdr, slug, force)
 }
 
 /// [`close_item`], with the item's lock held.
-fn close(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
+fn close(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let item = store.read_item(slug)?.ok_or_else(|| OpenError::NoItem(slug.into()))?;
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     // Closing the item's Herdr workspace ends its agent (and frees the worktree). The agent's own
@@ -272,7 +268,7 @@ fn close(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Ve
     }
     // The item stays where it is (`flow.rs`): the next session picks up from its docs, and gets
     // whatever is still waiting in its outbox.
-    let errors = workspace::release(store, &item);
+    let errors = workspace::release(tools, store, &item);
     let released = errors.is_empty() || force;
     store.update_item(slug, |now| {
         let mut r = now?;
@@ -299,7 +295,7 @@ fn close(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Ve
 pub fn start_over(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Vec<String>, OpenError> {
     let lock = item_lock(store, slug);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let errors = close(store, herdr, slug, force)?;
+    let errors = close(store, tools, herdr, slug, force)?;
     // Worker tasks from before (`tasks.json` and their session files).
     let _ = std::fs::remove_file(store.item_dir(slug).join("tasks.json"));
     let _ = std::fs::remove_dir_all(store.item_dir(slug).join("tasks"));
@@ -324,7 +320,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
     let ws_name = item.docket.as_ref().map(|b| b.name.clone());
     let (cwd, ws, prepared) = match &ws_name {
         Some(w) => {
-            let a = docket::attach(store, w, &item)?;
+            let a = docket::attach(store, tools, w, &item)?;
             (a.cwd, a.workspace, a.prepared)
         }
         None => (item_dir.clone(), None, vec![]),
@@ -347,8 +343,8 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        // Its workspace's agent for the stage it's in, in the item's permission mode.
-        let agent = workspace::session_agent(store, ws.as_ref(), crate::flow::stage(store, slug)).map_err(OpenError::Agent)?;
+        // Its workspace's agent, in the item's permission mode.
+        let agent = workspace::session_agent(store, ws.as_ref()).map_err(OpenError::Agent)?;
         workspace::install_guidance(store, &cwd, ws.as_ref(), &agent.name)?;
         let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
@@ -358,7 +354,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
         let mut env = vec![("DOCKET_ITEM".to_string(), item_dir.display().to_string())];
         env.extend(hooks::git_env(tools));
         let pane = herdr.create_workspace(&cwd, &label, &env).map_err(OpenError::Herdr)?;
-        // Plugin directories come in through the settings' additionalDirectories (file access
+        // Its worktree comes in through the settings' additionalDirectories (file access
         // only), not --add-dir, which would also load skills and agents found there.
         // --mcp-config takes several values, so a flag must follow it. No --remote-control: only
         // the orchestrator is reachable from elsewhere (see `orchestrator.rs`).
@@ -563,7 +559,7 @@ pub(crate) mod tests {
         item(&store, slug, Some(&name));
         let herdr = FakeHerdr::default();
         herdr.dead.lock().unwrap().push(name.clone());
-        close_item(&store, &herdr, slug, false).unwrap();
+        close_item(&store, &Tools::current(), &herdr, slug, false).unwrap();
         assert!(herdr.calls.lock().unwrap().contains(&format!("close-agent {name}")));
         assert!(herdr.dead.lock().unwrap().is_empty());
     }
@@ -640,7 +636,7 @@ pub(crate) mod tests {
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         assert_eq!(s.agent, agent_name(slug));
         herdr.dead.lock().unwrap().extend([format!("{}-plan", s.agent), format!("{}-build", s.agent)]);
-        close_item(&store, &herdr, slug, false).unwrap();
+        close_item(&store, &Tools::current(), &herdr, slug, false).unwrap();
         assert!(herdr.agents.lock().unwrap().is_empty() && herdr.dead.lock().unwrap().is_empty());
         let calls = herdr.calls.lock().unwrap().clone();
         assert!(calls.iter().any(|c| c == &format!("close {slug}-build")), "{calls:?}");
@@ -693,19 +689,19 @@ pub(crate) mod tests {
     #[test]
     fn opening_prepares_the_item_in_its_own_docket() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         docket::tests::ready_docket(&store, "docket");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
-        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists(), "nothing prepared before opening");
+        assert!(!docket::tests::worktree(&store, slug).exists(), "nothing prepared before opening");
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        // Claude starts in the item's data folder in the docket; the plugin's worktree is an
+        // Claude starts in the item's data folder in the docket; the worktree is an
         // additional directory in the settings, not --add-dir.
         let want = store.docket_item_dir("docket", slug).canonicalize().unwrap();
         assert_eq!(s.cwd, want);
-        let wt = workspace::checkout_dir(&store, "code").join("wt/one").canonicalize().unwrap();
+        let wt = docket::tests::worktree(&store, slug);
         let b = store.read_item(slug).unwrap().unwrap().docket.unwrap();
         assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
         let calls = herdr.calls.lock().unwrap().clone();
@@ -715,13 +711,13 @@ pub(crate) mod tests {
             serde_json::from_slice(&std::fs::read(store.item_dir(slug).join("settings.json")).unwrap()).unwrap();
         assert_eq!(settings["permissions"]["additionalDirectories"][0], wt.display().to_string());
         let ctx = std::fs::read_to_string(store.item_dir(slug).join("context.json")).unwrap();
-        assert!(ctx.contains("repo at wt/one"), "{ctx}");
+        assert!(ctx.contains("Git worktree of "), "{ctx}");
     }
 
     #[test]
     fn ending_the_session_releases_dirs_and_keeps_the_item_in_its_docket() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         docket::tests::ready_docket(&store, "docket");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
@@ -733,7 +729,7 @@ pub(crate) mod tests {
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
 
         assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
-        assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
+        assert!(close_item(&store, &Tools::current(), &herdr, slug, false).unwrap().is_empty());
         let v = crate::flow::view(&store, slug, None, vec![], None);
         assert!(v.started && v.mode.as_deref() == Some("acceptEdits"), "the item stays where it was: no Submit brief again");
         assert!(crate::flow::claim(&store, slug).is_some(), "what's waiting goes to the next session");
@@ -743,73 +739,91 @@ pub(crate) mod tests {
         let b = it.docket.unwrap();
         assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0));
         assert!(herdr.agents.lock().unwrap().is_empty());
-        // The plugin's directory for the item is gone; notes stay. Opening again prepares it again.
-        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists());
+        // The item's worktree is gone; notes stay. Opening again prepares it again.
+        assert!(!docket::tests::worktree(&store, slug).exists());
         assert!(store.docket_item_dir("docket", slug).join("notes/a.md").exists());
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists());
+        assert!(docket::tests::worktree(&store, slug).exists());
     }
 
     #[test]
     fn opening_while_the_session_is_ending_waits_for_the_end() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         docket::tests::ready_docket(&store, "docket");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
         let herdr = FakeHerdr::default();
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        // The plugin is slow to delete the worktree, and the user opens the item again meanwhile.
-        let ctl = store.root.join("ctl");
-        std::fs::write(ctl.join("release.hold"), "").unwrap();
+        // git is slow to remove the worktree, and the user opens the item again meanwhile.
+        let ctl = t.path().join("bin");
+        std::fs::create_dir_all(&ctl).unwrap();
+        let real = Tools::current().which("git").unwrap();
+        let slow = format!(
+            "#!/bin/sh\nif [ \"$2\" = remove ]; then touch {c}/started; while [ -f {c}/hold ]; do sleep 0.02; done; fi\nexec {} \"$@\"\n",
+            real.display(),
+            c = ctl.display()
+        );
+        std::fs::write(ctl.join("git"), slow).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(ctl.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools { path: format!("{}:{}", ctl.display(), Tools::current().path) };
+        std::fs::write(ctl.join("hold"), "").unwrap();
         std::thread::scope(|s| {
-            let end = s.spawn(|| close_item(&store, &herdr, slug, false).unwrap());
-            while !ctl.join("release.started").exists() {
+            let end = s.spawn(|| close_item(&store, &tools, &herdr, slug, false).unwrap());
+            while !ctl.join("started").exists() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let open = s.spawn(|| open_item(&store, &Tools::current(), &herdr, slug).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(500));
-            std::fs::remove_file(ctl.join("release.hold")).unwrap();
+            std::fs::remove_file(ctl.join("hold")).unwrap();
             assert!(end.join().unwrap().is_empty());
             open.join().unwrap();
         });
         let it = store.read_item(slug).unwrap().unwrap();
         assert!(herdr.agent_alive(&agent_name(slug)));
         assert_eq!(it.session, Some(agent_name(slug)), "the running session is on record");
-        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists(), "with its worktree");
+        assert!(docket::tests::worktree(&store, slug).exists(), "with its worktree");
         assert_eq!(it.docket.unwrap().dirs.len(), 1);
     }
 
     #[test]
     fn failed_cleanup_keeps_the_dirs_on_record_unless_forced() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         docket::tests::ready_docket(&store, "docket");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
         let herdr = FakeHerdr::default();
+        // Nothing can be removed from a read-only folder.
+        let lock = |on| {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(if on { 0o555 } else { 0o755 });
+            std::fs::set_permissions(docket::tests::worktree(&store, slug).parent().unwrap(), mode).unwrap();
+        };
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
+        lock(true);
 
-        let errors = close_item(&store, &herdr, slug, false).unwrap();
+        let errors = close_item(&store, &Tools::current(), &herdr, slug, false).unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
         assert_eq!(it.docket.unwrap().dirs.len(), 1, "still on record so ending again retries");
-        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists());
+        assert!(docket::tests::worktree(&store, slug).exists());
 
-        std::fs::remove_file(store.root.join("ctl/release.fail")).unwrap();
-        assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
-        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists());
+        lock(false);
+        assert!(close_item(&store, &Tools::current(), &herdr, slug, false).unwrap().is_empty());
+        assert!(!docket::tests::worktree(&store, slug).exists());
         assert!(store.read_item(slug).unwrap().unwrap().docket.unwrap().dirs.is_empty());
 
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        std::fs::write(store.root.join("ctl/release.fail"), "").unwrap();
-        assert_eq!(close_item(&store, &herdr, slug, true).unwrap().len(), 1);
+        lock(true);
+        assert_eq!(close_item(&store, &Tools::current(), &herdr, slug, true).unwrap().len(), 1);
         let b = store.read_item(slug).unwrap().unwrap().docket.unwrap();
         assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0), "forced");
+        lock(false);
     }
 
     #[test]
@@ -890,32 +904,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_stage_runs_the_agent_its_workspace_assigns() {
+    fn one_agent_plans_and_builds_in_one_session() {
         use crate::flow::Approval;
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         docket::tests::ready_docket(&store, "docket");
         crate::agent::ensure_defaults(&store).unwrap();
+        crate::agent::copy(&store, "build", "careful").unwrap();
+        workspace::set_agent(&store, "code", "careful").unwrap();
         let herdr = FakeHerdr::default();
-        let last = || herdr.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("start ")).unwrap().clone();
-        let open = |slug: &str| {
-            item(&store, slug, None);
-            in_docket(&store, slug, "docket");
-            open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        };
-        // One agent for both stages: the session that planned builds.
-        open("manual-0123456789ab");
-        assert!(last().contains("--agent build --permission-mode plan"), "{}", last());
-        assert!(!approve_plan(&store, &Tools::current(), &herdr, "manual-0123456789ab", Approval::AcceptEdits).unwrap());
-
-        workspace::set_agents(&store, "code", [("plan".to_string(), "plan".to_string())].into()).unwrap();
-        let slug = "manual-bbbbbbbbbbbb";
-        open(slug);
-        assert!(last().contains("--agent plan --permission-mode plan"), "{}", last());
-        assert!(herdr.agent_labels.lock().unwrap()[&agent_name(slug)].contains(&("docket.task".into(), "plan".into())));
-        // Another agent builds, so approving starts its session, though you kept the context.
-        assert!(approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).unwrap());
-        assert!(last().contains("--agent build --permission-mode default") && last().contains("\"sameSession\": false"), "{}", last());
+        let started = || herdr.calls.lock().unwrap().iter().filter(|c| c.starts_with("start ")).cloned().collect::<Vec<_>>();
+        let slug = "manual-0123456789ab";
+        item(&store, slug, None);
+        in_docket(&store, slug, "docket");
+        open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        assert!(started()[0].contains("--agent careful --permission-mode plan"), "{:?}", started());
+        assert!(herdr.agent_labels.lock().unwrap()[&agent_name(slug)].contains(&("docket.task".into(), "careful".into())));
+        assert!(!approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).unwrap());
+        assert_eq!(started().len(), 1, "the session that planned builds");
         assert!(approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).is_err(), "once");
     }
 

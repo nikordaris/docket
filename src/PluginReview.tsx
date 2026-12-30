@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { DocTab } from "./lib/api";
 
-/** Every file in a plugin folder, with Enable / Cancel. Used for sources and workspace plugins. */
+/** Every file in a plugin folder, with Enable / Cancel. */
 export function PluginReview(props: {
   title: string;
   intro: ReactNode;

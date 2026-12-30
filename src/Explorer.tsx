@@ -43,7 +43,7 @@ export function Explorer({
   roots: Root[];
   /** Why the roots couldn't be fetched. */
   rootsError?: string | null;
-  /** Whether the item is in a docket (and so may have workspace plugin folders such as a repo). */
+  /** Whether the item is in a docket (and so may have a worktree or folder of code). */
   bound: boolean;
   /** The file shown in the viewer: its folders open and it's selected and scrolled to. */
   reveal?: string | null;

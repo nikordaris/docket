@@ -12,7 +12,7 @@
  * hit a deleted `transformCallback` and throw, leaving the preview stuck. */
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { api, type DocTab, type PluginKind, type Root } from "../lib/api";
+import { api, type DocTab, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
 import { docketTitle, titleOf } from "../lib/names";
 import { removalOf } from "../lib/removeSource";
@@ -51,10 +51,8 @@ const workspaceOf = (s: State, name: string) => {
 /** The workspaces that run an agent, as `workspace::using_agent`. */
 const agentUses = (s: State, name: string) => s.workspaces.filter((w) => Object.values(w.agents).includes(name)).map(titleOf);
 /** What's made from a plugin, as `plugin::used_by`. */
-const pluginUses = (s: State, kind: PluginKind, id: string) =>
-  kind === "source"
-    ? s.sources.filter((x) => x.plugin === id).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`)
-    : s.workspaces.filter((w) => w.plugin === id).map((w) => `workspace ${titleOf(w)}`);
+const pluginUses = (s: State, id: string) =>
+  s.sources.filter((x) => x.plugin === id).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`);
 /** A new name's id and title, as `names.rs`: refused when `others` has one called that. */
 const named = (typed: string, others: { name: string; title?: string }[]) => {
   if (others.some((o) => titleOf(o).toLowerCase() === typed.toLowerCase())) throw new Error(`\`${typed}\` already exists`);
@@ -348,30 +346,29 @@ export const handlers = {
   ptyKill: ({ id }, _s, ctx) => {
     ctx.ptys.delete(id);
   },
-  listPlugins: ({ kind }, s) => structuredClone(s.plugins[kind as PluginKind].map((p) => ({ ...p, usedBy: pluginUses(s, kind as PluginKind, p.id) }))),
-  pluginFiles: ({ kind, id }, s) => structuredClone(s.pluginFiles[`${kind}:${id}`] ?? ([] as DocTab[])),
-  enablePlugin: ({ kind, id }, s) => {
-    const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
+  listPlugins: (_a, s) => structuredClone(s.plugins.map((p) => ({ ...p, usedBy: pluginUses(s, p.id) }))),
+  pluginFiles: ({ id }, s) => structuredClone(s.pluginFiles[id as string] ?? ([] as DocTab[])),
+  enablePlugin: ({ id }, s) => {
+    const p = s.plugins.find((x) => x.id === id);
     if (p) Object.assign(p, { enabled: true, changed: false });
     changed("sources-changed");
   },
-  disablePlugin: ({ kind, id }, s) => {
-    const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
+  disablePlugin: ({ id }, s) => {
+    const p = s.plugins.find((x) => x.id === id);
     if (p) p.enabled = false;
     changed("sources-changed");
   },
-  createPlugin: ({ kind, id }, s) => {
-    const list = s.plugins[kind as PluginKind];
-    if (list.some((p) => p.id === id)) throw new Error(`plugin \`${id}\` already exists`);
-    const p = pluginInfo(kind as PluginKind, id, { name: id });
-    list.push(p);
+  createPlugin: ({ id }, s) => {
+    if (s.plugins.some((p) => p.id === id)) throw new Error(`plugin \`${id}\` already exists`);
+    const p = pluginInfo(id, { name: id });
+    s.plugins.push(p);
     Object.assign(s.files, { [`${p.dir}/plugin.json`]: `{ "id": "${id}" }\n`, [`${p.dir}/plugin.py`]: "#!/usr/bin/env python3\n" });
     changed("sources-changed");
   },
-  removePlugin: ({ kind, id }, s) => {
-    const uses = pluginUses(s, kind as PluginKind, id);
+  removePlugin: ({ id }, s) => {
+    const uses = pluginUses(s, id);
     if (uses.length) throw new Error(`plugin \`${id}\` is in use by ${uses.join(", ")}`);
-    s.plugins[kind as PluginKind] = s.plugins[kind as PluginKind].filter((p) => p.id !== id);
+    s.plugins = s.plugins.filter((p) => p.id !== id);
     changed("sources-changed");
   },
   listSources: (_a, s) => structuredClone(s.sources.map((x) => ({ ...x, docketTitle: s.dockets.find((d) => d.name === x.docket)?.title, workspaceTitle: s.workspaces.find((w) => w.name === x.workspace)?.title }))),
@@ -445,9 +442,9 @@ export const handlers = {
     changed("items-changed");
   },
   listWorkspaces: (_a, s) => structuredClone(s.workspaces.map((w) => ({ ...w, usedBy: usesOf(s, w.name) }))),
-  createWorkspace: ({ title, plugin, config }, s) => {
+  createWorkspace: ({ title, folder }, s) => {
     const id = named(title, s.workspaces);
-    s.workspaces.push(workspace(id.name, plugin, config, { ...id, status: "creating" }));
+    s.workspaces.push(workspace(id.name, { ...id, folder }));
     changed("dockets-changed");
     return id.name;
   },
@@ -455,16 +452,12 @@ export const handlers = {
     rename(workspaceOf(s, name), title, s.workspaces);
     changed("dockets-changed");
   },
-  retryWorkspace: ({ name }, s) => {
-    Object.assign(workspaceOf(s, name), { status: "creating", error: null });
+  setWorkspaceFolder: ({ name, folder }, s) => {
+    Object.assign(workspaceOf(s, name), { folder, worktrees: true, problem: null });
     changed("dockets-changed");
   },
-  updateWorkspaceConfig: ({ name, config }, s) => {
-    workspaceOf(s, name).config = config;
-    changed("dockets-changed");
-  },
-  setWorkspaceAgents: ({ name, agents }, s) => {
-    Object.assign(workspaceOf(s, name).agents, agents);
+  setWorkspaceAgent: ({ name, agent }, s) => {
+    workspaceOf(s, name).agents.build = agent;
     changed("dockets-changed");
   },
   listAgents: (_a, s) => structuredClone(s.agentList.map((a) => ({ ...a, usedBy: agentUses(s, a.name) }))),
@@ -573,6 +566,7 @@ const plugin: Record<string, (a: Args, s: State) => unknown> = {
   "plugin:fs|watch": () => 1,
   "plugin:fs|unwatch": () => null,
   "plugin:resources|close": () => null,
+  "plugin:dialog|open": (_a, s) => s.pickedFolder,
   "plugin:dialog|ask": (_a, s) => s.ask,
   "plugin:dialog|confirm": (_a, s) => s.ask,
   // plugin-dialog v2's `ask` and `confirm` are `message` with buttons, answered with the label of

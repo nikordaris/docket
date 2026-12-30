@@ -85,16 +85,15 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
  * more, so this decides what's listed, not what's allowed.
  * - A docket (`root` is its folder): its own files (`docket.json`, `sources.json`, `items.json`).
  *   Its `items/` is hidden: each item has its own tree.
- * - Everything (`root` is the Docket folder): the plugin folders, `agents/`, each workspace's record,
- *   settings, instructions, rules and skills (not its `checkout/`, with clones and worktrees, nor links
- *   left from an older layout), and each docket's files. Hidden: `.internal/`, `items/`, `run/`, `legacy/` and anything else Docket keeps
+ * - Everything (`root` is the Docket folder): the source plugins, `agents/`, each workspace's record,
+ *   settings, instructions, rules and skills (not its `worktrees/`), and each docket's files. Hidden: `.internal/`, `items/`, `run/`, `legacy/` and anything else Docket keeps
  *   there. */
 export function docketVisible(root: string, path: string, scope: "docket" | "all"): boolean {
   if (!path.startsWith(root + "/")) return false;
   const [top, name, ...rest] = path.slice(root.length + 1).split("/");
   const DOCKET_FILES = ["docket.json", "sources.json", "items.json"];
   if (scope === "docket") return name === undefined && DOCKET_FILES.includes(top);
-  if (top === "source-plugins" || top === "workspace-plugins" || top === "agents") return true;
+  if (top === "source-plugins" || top === "agents") return true;
   if (top === "workspaces") return !rest.length || ["workspace.json", "AGENTS.md", "settings.json", "rules", "skills"].includes(rest[0]);
   if (top !== "dockets") return false;
   return !rest.length || (rest.length === 1 && DOCKET_FILES.includes(rest[0]));

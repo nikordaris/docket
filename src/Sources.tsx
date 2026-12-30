@@ -34,7 +34,7 @@ export function SourcePage({
   const load = useCallback(() => {
     api.listSources().then(setSources);
     api.listDockets().then(setDockets);
-    api.listPlugins("source").then(setPlugins);
+    api.listPlugins().then(setPlugins);
   }, []);
   useEffect(() => {
     load();
@@ -291,7 +291,7 @@ export function SourcesSection({ onOpen }: { onOpen: (p: Page) => void }) {
   const load = useCallback(() => {
     api.listSources().then(setSources);
     api.listDockets().then(setDockets);
-    api.listPlugins("source").then(setPlugins);
+    api.listPlugins().then(setPlugins);
   }, []);
   useEffect(() => {
     load();

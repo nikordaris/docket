@@ -51,7 +51,7 @@ export function AgentsSection({ onFile }: { onFile: (path: string) => void }) {
       <p className="muted">
         An agent says what a session is for (<code>AGENTS.md</code>) and what it may do (<code>settings.json</code>), with its own <code>skills/</code>{" "}
         and <code>rules/</code>. They're Claude Code's formats, so you can copy one to or from a project's <code>.claude/</code>. Each workspace
-        picks the agent for each stage.
+        picks one, which takes an item from plan to review.
       </p>
       {error && <p className="error">{error}</p>}
       {adding && (
@@ -120,23 +120,19 @@ export function AgentsSection({ onFile }: { onFile: (path: string) => void }) {
   );
 }
 
-/** Which agent handles each stage of an item in a workspace. */
-export function StageAgents({ stages, onChange }: { stages: Record<string, string>; onChange: (stage: string, agent: string) => void }) {
+/** The field that picks the agent for a workspace. */
+export function AgentPicker({ value, onChange }: { value: string; onChange: (agent: string) => void }) {
   const { agents } = useAgents();
-  // Docket runs plan and build; a workspace's record can name more, such as review.
-  const names = ["plan", "build", ...Object.keys(stages).filter((s) => s !== "plan" && s !== "build")];
   return (
-    <div className="form">
-      {names.map((s) => (
-        <label key={s}>
-          {s[0].toUpperCase() + s.slice(1)}
-          <select value={stages[s] ?? "build"} onChange={(e) => onChange(s, e.target.value)}>
-            {agents.map((a) => (
-              <option key={a.name}>{a.name}</option>
-            ))}
-          </select>
-        </label>
-      ))}
-    </div>
+    <label>
+      Agent
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {/* Shown as picked until the list loads, and if it's gone. */}
+        {!agents.some((a) => a.name === value) && <option>{value}</option>}
+        {agents.map((a) => (
+          <option key={a.name}>{a.name}</option>
+        ))}
+      </select>
+    </label>
   );
 }

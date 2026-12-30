@@ -181,8 +181,8 @@ pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 /// fallback), shell commands auto-allowed inside it, a strict network list (the agent's
 /// `allowedDomains` add to it), and [`HIDDEN_ENV`] kept out unless the agent's
 /// `credentials.envVars` names them. If the agent writes its workspace, `dirs` (the item's
-/// worktrees) and the shared `.git` of each are writable, so commits work, except that `.git`'s
-/// hooks and config, which could run code later. Otherwise `dirs` can't be written.
+/// worktree, or its workspace's folder) and the shared `.git` of each are writable, so commits work,
+/// except a `.git`'s hooks and config, which could run code later. Otherwise `dirs` can't be written.
 pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     // Shell commands read only the working directories and these (reads are kept to the item's folders).
@@ -198,7 +198,9 @@ pub fn sandbox_json(agent: &Agent, dirs: &[PathBuf]) -> Value {
         if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
             allow.extend(package_caches(Path::new(&home)));
         }
-        (allow, git.iter().flat_map(|g| [g.join("hooks"), g.join("config")]).collect())
+        // A workspace's own folder can be a repo itself (one with nothing committed).
+        let own = dirs.iter().map(|d| d.join(".git")).filter(|g| g.is_dir());
+        (allow, git.iter().cloned().chain(own).flat_map(|g| [g.join("hooks"), g.join("config")]).collect())
     } else {
         (vec![], dirs.to_vec())
     };
@@ -454,9 +456,9 @@ mod tests {
         crate::agent::builtin(crate::agent::BUILD).unwrap()
     }
 
-    /// The default planning agent, which changes no code.
+    /// An agent that changes no code.
     fn planner() -> Agent {
-        crate::agent::builtin(crate::agent::PLAN).unwrap()
+        crate::agent::parse("look", "---\ndisallowedTools: Edit, Write, NotebookEdit\n---\nLook.", Some(r#"{"permissions":{"allow":["Bash(gh api:*)"],"deny":["Bash(git push:*)","Bash(gh pr create:*)","Bash(gh pr comment:*)"]}}"#)).unwrap()
     }
 
     /// An agent with these settings and Claude's default tools.
@@ -649,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_agents_merge_and_publish_nothing() {
+    fn agents_merge_and_publish_nothing_unasked() {
         let build = settings();
         let (ask, deny) = (strs(&build["permissions"]["ask"]), strs(&build["permissions"]["deny"]));
         for r in ["Bash(gh pr merge:*)", "Bash(gh stack merge:*)", "Bash(npm publish:*)", "Bash(gh release create:*)"] {

@@ -1,32 +1,30 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type Page, type PluginInfo, type Workspace } from "./lib/api";
+import { api, type Page, type Workspace } from "./lib/api";
+import { pickFolder } from "./lib/ask";
 import { workspaceDot } from "./lib/dots";
-import { titleOf } from "./lib/names";
+import { MAX_TITLE, titleOf } from "./lib/names";
 import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
-import { StageAgents } from "./Agents";
-import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
+import { AgentPicker } from "./Agents";
 
-/** The workspaces and the plugins they're made from, kept up to date. `null` until loaded. */
+/** The workspaces, kept up to date. `null` until loaded. */
 function useWorkspaces() {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const load = useCallback(() => {
     api.listWorkspaces().then(setWorkspaces);
-    api.listPlugins("workspace").then(setPlugins);
   }, []);
   useEffect(() => {
     load();
-    // Sources and items count as uses, and plugins turn on and off.
+    // Sources and items count as uses.
     const uns = (["dockets-changed", "sources-changed", "items-changed"] as const).map((e) => listen(e, load));
     return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
-  return { workspaces, plugins, load };
+  return { workspaces, load };
 }
 
 const removeWorkspace = (w: Workspace) =>
-  removeUnused("workspace", titleOf(w), w.usedBy, "This deletes its folder: its rules and skills, and any clone in it.", () => api.removeWorkspace(w.name));
+  removeUnused("workspace", titleOf(w), w.usedBy, `This deletes its instructions, permissions, rules and skills from Docket. ${w.folder} stays as it is.`, () => api.removeWorkspace(w.name));
 
 /** The events a workspace can handle its own way, by skill (`docs/lifecycle.md`). */
 const EVENT_SKILLS = [
@@ -37,18 +35,67 @@ const EVENT_SKILLS = [
   ["on-work-accepted", "You accept the work"],
 ];
 
-function Status({ w }: { w: Workspace }) {
+/** The agent that works on its items. */
+const agentOf = (w: Workspace) => w.agents.build ?? "build";
+
+/** A workspace's name, folder and agent, to add one or change it (`workspace`). */
+function WorkspaceForm(props: {
+  workspace?: Workspace;
+  onSave: (title: string, folder: string, agent: string) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const w = props.workspace;
+  const [name, setName] = useState(w ? titleOf(w) : "");
+  const [folder, setFolder] = useState(w?.folder ?? "");
+  const [agent, setAgent] = useState(w ? agentOf(w) : "build");
+  const [busy, setBusy] = useState(false);
+  const choose = async () => {
+    const picked = await pickFolder(folder);
+    if (!picked) return;
+    setFolder(picked);
+    // Most are called what their folder is.
+    if (!name.trim()) setName(picked.split("/").pop() ?? "");
+  };
   return (
-    <>
-      {w.status === "ready" ? "Ready" : w.status === "creating" ? "Setting up…" : <span className="error">Failed</span>}
-      {w.error && <pre className="error small">{w.error}</pre>}
-    </>
+    <div className="review">
+      <h3>{w ? `Edit ${titleOf(w)}` : "New workspace"}</h3>
+      <div className="form">
+        <span>Folder</span>
+        <div className="folder-field">
+          <input aria-label="Folder" value={folder} placeholder="e.g. ~/work/web-app" onChange={(e) => setFolder(e.target.value)} />
+          <button onClick={() => void choose()}>Choose…</button>
+        </div>
+        <label>
+          Name
+          <input value={name} maxLength={MAX_TITLE} placeholder="e.g. Web app" onChange={(e) => setName(e.target.value)} />
+        </label>
+        <AgentPicker value={agent} onChange={setAgent} />
+      </div>
+      <p className="muted">
+        {w
+          ? "A new folder counts from the next item you open, and can't be set while one is open. A new agent counts from the next session."
+          : "Claude can change files in this folder. If it's a git repo, each item gets its own worktree, and your checkout stays as it is."}
+      </p>
+      <div className="review-actions">
+        <button
+          className="primary"
+          disabled={busy || !name.trim() || !folder.trim()}
+          onClick={() => {
+            setBusy(true);
+            void props.onSave(name.trim(), folder.trim(), agent).finally(() => setBusy(false));
+          }}
+        >
+          {w ? "Save" : "Add"}
+        </button>
+        <button onClick={props.onCancel}>Cancel</button>
+      </div>
+    </div>
   );
 }
 
 /** Settings → Workspaces: every workspace, and the form to add one. */
 export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
-  const { workspaces, plugins, load } = useWorkspaces();
+  const { workspaces, load } = useWorkspaces();
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const form = useReveal<HTMLDivElement>(adding);
@@ -65,24 +112,24 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
         </div>
       </div>
       <p className="muted">
-        A workspace is where items are worked on, such as a git repo, and the instructions, rules and permissions Claude works under there. Sources in
-        any docket can use it.
+        A workspace is a folder where items are worked on, such as a git repo, with the agent that works on them and the instructions, rules and
+        permissions it works under. Sources in any docket can use it.
       </p>
       {error && <p className="error">{error}</p>}
       {adding && (
         <div ref={form}>
-          {plugins.some((p) => p.enabled) ? (
-            <NewFromPlugin
-              title="New workspace"
-              plugins={plugins}
-              namePlaceholder="e.g. Web app"
-              submitLabel="Add"
-              onCreate={(title, plugin, config) => run(api.createWorkspace(title, plugin, config).then(() => setAdding(false)))}
-              onCancel={() => setAdding(false)}
-            />
-          ) : (
-            <p className="warn">No workspace plugin is enabled. Review and enable one under Plugins first.</p>
-          )}
+          <WorkspaceForm
+            onSave={(title, folder, agent) =>
+              run(
+                api
+                  .createWorkspace(title, folder)
+                  // A new one already has Docket's.
+                  .then((name) => (agent === "build" ? undefined : api.setWorkspaceAgent(name, agent)))
+                  .then(() => setAdding(false)),
+              )
+            }
+            onCancel={() => setAdding(false)}
+          />
         </div>
       )}
       {workspaces?.length ? (
@@ -90,39 +137,30 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
           <thead>
             <tr>
               <th>Workspace</th>
-              <th>Settings</th>
-              <th>Status</th>
+              <th>Agent</th>
               <th>Used by</th>
               <th />
             </tr>
           </thead>
           <tbody>
-            {workspaces.map((w) => {
-              const plugin = plugins.find((p) => p.id === w.plugin);
-              return (
-                <tr key={w.name}>
-                  <td>
-                    <button className="link row-name" onClick={() => onOpen({ kind: "workspace", name: w.name })}>
-                      <span className={`dot ${workspaceDot(w)}`} />
-                      <strong>{titleOf(w)}</strong>
-                    </button>
-                    <div className="muted">{plugin?.name ?? w.plugin ?? "Rules only"}</div>
-                  </td>
-                  <td className="muted">
-                    <ConfigSummary compact config={w.config} fields={plugin?.config} />
-                  </td>
-                  <td>
-                    <Status w={w} />
-                  </td>
-                  <td className="muted">{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "—"}</td>
-                  <td className="actions">
-                    {w.status === "error" && <button onClick={() => run(api.retryWorkspace(w.name))}>Retry</button>}
-                    <button onClick={() => onOpen({ kind: "workspace", name: w.name })}>Edit</button>
-                    {w.status !== "creating" && <button onClick={() => run(removeWorkspace(w))}>Remove</button>}
-                  </td>
-                </tr>
-              );
-            })}
+            {workspaces.map((w) => (
+              <tr key={w.name}>
+                <td>
+                  <button className="link row-name" onClick={() => onOpen({ kind: "workspace", name: w.name })}>
+                    <span className={`dot ${workspaceDot(w)}`} />
+                    <strong>{titleOf(w)}</strong>
+                  </button>
+                  <div className="muted">{w.folder}</div>
+                  {w.problem && <div className="error small">{w.problem}</div>}
+                </td>
+                <td className="muted">{agentOf(w)}</td>
+                <td className="muted">{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "—"}</td>
+                <td className="actions">
+                  <button onClick={() => onOpen({ kind: "workspace", name: w.name })}>Edit</button>
+                  <button onClick={() => run(removeWorkspace(w))}>Remove</button>
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       ) : (
@@ -132,10 +170,10 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
   );
 }
 
-/** One workspace: its plugin, settings, status and what uses it, the agent for each stage, and its files,
- * which open in the editor (`onFile`). */
+/** One workspace: its folder, its agent and what uses it, and the files that say how Claude works there, which
+ * open in the editor (`onFile`). */
 export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: (path: string) => void; onGone: () => void }) {
-  const { workspaces, plugins, load } = useWorkspaces();
+  const { workspaces, load } = useWorkspaces();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -160,44 +198,37 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
       </div>
     );
   }
-  const plugin = plugins.find((p) => p.id === w.plugin);
 
   return (
     <div className="page">
       <div className="sources-head">
         <h2>{titleOf(w)}</h2>
         <div className="actions">
-          {w.status === "error" && <button onClick={() => run(api.retryWorkspace(w.name))}>Retry</button>}
-          <button disabled={editing || (!!w.plugin && !plugin) || w.status === "creating"} onClick={() => setEditing(true)}>
+          <button disabled={editing} onClick={() => setEditing(true)}>
             Edit
           </button>
-          {w.status !== "creating" && (
-            <button
-              onClick={() => {
-                setError(null);
-                removeWorkspace(w)
-                  .then((gone) => gone && onGone())
-                  .catch(fail);
-              }}
-            >
-              Remove
-            </button>
-          )}
+          <button
+            onClick={() => {
+              setError(null);
+              removeWorkspace(w)
+                .then((gone) => gone && onGone())
+                .catch(fail);
+            }}
+          >
+            Remove
+          </button>
         </div>
       </div>
       {error && <p className="error">{error}</p>}
-      {editing && (plugin || !w.plugin) && (
-        <EditConfig
-          title={`Edit ${titleOf(w)}`}
-          name={titleOf(w)}
-          fields={plugin?.config ?? []}
-          config={w.config}
-          note={plugin && "Its checkout was set up from these settings, so changing them (not its name) deletes it (clones and worktrees included) and sets it up again. Its rules and skills stay. Not while an item in it has a Claude session."}
-          onSave={(title, config, changed) =>
+      {editing && (
+        <WorkspaceForm
+          workspace={w}
+          onSave={(title, folder, agent) =>
+            // The folder first: it's the one that can be refused.
             run(
-              (title === titleOf(w) ? Promise.resolve() : api.renameWorkspace(w.name, title))
-                // Not for a new name alone: it can set the checkout up again.
-                .then(() => (changed ? api.updateWorkspaceConfig(w.name, config) : undefined))
+              (folder === w.folder ? Promise.resolve() : api.setWorkspaceFolder(w.name, folder))
+                .then(() => (title === titleOf(w) ? undefined : api.renameWorkspace(w.name, title)))
+                .then(() => (agent === agentOf(w) ? undefined : api.setWorkspaceAgent(w.name, agent)))
                 .then(() => setEditing(false)),
             )
           }
@@ -205,28 +236,31 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
         />
       )}
       <dl className="facts">
-        <dt>Plugin</dt>
-        <dd>{plugin?.name ?? w.plugin ?? "None: it only holds rules and skills"}</dd>
-        <dt>Settings</dt>
+        <dt>Folder</dt>
         <dd>
-          <ConfigSummary config={w.config} fields={plugin?.config} />
+          <code>{w.folder}</code>
+          {w.problem ? (
+            <div className="error">{w.problem}</div>
+          ) : (
+            <div className="muted">
+              {w.worktrees
+                ? "A git repo: each item gets its own worktree, and your checkout stays as it is."
+                : "Not a git repo with commits: items are worked on in this folder itself, so two open at once share its files."}
+            </div>
+          )}
         </dd>
-        <dt>Status</dt>
+        <dt>Agent</dt>
         <dd>
-          <Status w={w} />
+          {agentOf(w)}
+          <div className="muted">Takes an item from plan to review, in one session.</div>
         </dd>
         <dt>Used by</dt>
         <dd>{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "Nothing yet. Pick it in a source."}</dd>
       </dl>
-      <h3>Agents</h3>
-      <p className="muted">
-        Who handles each stage of an item. With one agent for both, the session that plans also builds. A change counts from the next session.
-      </p>
-      <StageAgents stages={w.agents} onChange={(stage, agent) => run(api.setWorkspaceAgents(w.name, { [stage]: agent }))} />
       <h3>How Claude works here</h3>
       <p className="muted">
-        For every session in this workspace, on top of its agent's own. Docket keeps these in <code>{w.dir}</code>, never in the repo. They can point to
-        the repo's own docs.
+        For every session in this workspace, on top of its agent's own. Docket keeps these in <code>{w.dir}</code>, never in your folder. They can
+        point to the project's own docs.
       </p>
       <dl className="facts">
         <dt>

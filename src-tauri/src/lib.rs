@@ -1,7 +1,7 @@
 //! Docket's Rust side: the Tauri app and everything that touches files, plugins, Herdr and Claude
 //! sessions. Each module's own doc says what it owns:
 //!
-//! - [`store`]: all state as files under `~/.docket`, item status, and moving older layouts.
+//! - [`store`]: all state as files under `~/.docket`, item status, and putting an older layout aside.
 //! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, sources, and plugin manifests.
 //! - [`session`], [`pty`]: opening items in Herdr, and terminals for the chat and shell panels.
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
@@ -9,7 +9,8 @@
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
 //! - [`orchestrator`]: the app-wide chat, the one app-level session.
 //! - [`agent`]: the agents item sessions run.
-//! - [`workspace`]: a repo and how items are worked in it; [`migrate`] moves older dockets to it.
+//! - [`workspace`]: a folder of the user's and how items are worked in it; [`worktree`] gives each item
+//!   its own copy of it.
 //! - [`names`]: what people call dockets, workspaces and sources, and the ids made from that.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
@@ -38,9 +39,9 @@ pub mod update;
 pub mod docket;
 pub mod configfile;
 pub mod events;
-pub mod migrate;
 pub mod names;
 pub mod workspace;
+pub mod worktree;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -167,7 +168,6 @@ pub fn run() {
             app::create_source,
             app::rename_source,
             app::update_source_config,
-            app::update_workspace_config,
             app::set_source_paused,
             app::delete_source,
             app::sync_now,
@@ -178,8 +178,8 @@ pub fn run() {
             app::list_workspaces,
             app::create_workspace,
             app::rename_workspace,
-            app::retry_workspace,
-            app::set_workspace_agents,
+            app::set_workspace_folder,
+            app::set_workspace_agent,
             app::remove_workspace,
             app::set_source_workspace,
             app::create_plugin,

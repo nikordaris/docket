@@ -3,7 +3,7 @@
 //! events make an item. A source belongs to a docket (it is kept in its `sources.json`) and fills
 //! that docket.
 use crate::plugin;
-use crate::store::{PluginKind, Store, Tags};
+use crate::store::{Store, Tags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -81,7 +81,7 @@ pub fn program(store: &Store, ws: &str, name: &str) -> Result<(Program, plugin::
     let rec = store.read_source(ws, name)?.ok_or_else(|| SourceError::NoSource(ws.into(), name.into()))?;
     let dir = store.source_plugin_dir(&rec.plugin);
     let m = load_manifest(&dir)?;
-    if !store.is_enabled_of(PluginKind::Source, &rec.plugin)? {
+    if !store.is_enabled(&rec.plugin)? {
         return Err(SourceError::Disabled(rec.plugin));
     }
     if rec.paused {
@@ -142,10 +142,7 @@ pub fn run_program(p: &Program, cmd: &str, stdin: Option<&[u8]>, limits: Limits)
     c.arg(cmd)
         .current_dir(&p.cwd)
         .env_clear()
-        .env("PATH", crate::shellenv::path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("PATH", crate::shellenv::path());
     if let Some(home) = dirs::home_dir() {
         c.env("HOME", home);
     }
@@ -157,6 +154,12 @@ pub fn run_program(p: &Program, cmd: &str, stdin: Option<&[u8]>, limits: Limits)
     for (k, v) in &p.extra_env {
         c.env(k, v);
     }
+    run_command(c, cmd, stdin, limits)
+}
+
+/// Run `c` and return what it prints. Fails as [`run_program`] does; `cmd` is what errors call it.
+pub fn run_command(mut c: Command, cmd: &str, stdin: Option<&[u8]>, limits: Limits) -> Result<String, SourceError> {
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

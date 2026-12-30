@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
+import { api, type ConfigField, type DocTab, type PluginInfo } from "./lib/api";
 import { MAX_TITLE } from "./lib/names";
 import { PluginReview } from "./PluginReview";
 import { message, removeUnused } from "./lib/remove";
@@ -9,13 +9,10 @@ import { useReveal } from "./lib/reveal";
 /** Ids you type yourself: agents and plugins. */
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** The plugins of one kind: status and what uses them, with Review & enable, Disable, Edit (its folder's
+/** The source plugins: status and what uses them, with Review & enable, Disable, Edit (its folder's
  * files, in the editor) and Remove. */
 export function PluginsTable(props: {
-  kind: PluginKind;
   plugins: PluginInfo[];
-  /** What enabling lets the plugin do, shown in the review. */
-  enabling: string;
   onFile: (path: string) => void;
   onChange: () => void;
   onError: (e: string) => void;
@@ -60,13 +57,13 @@ export function PluginsTable(props: {
               <td className="muted">{p.usedBy.length ? p.usedBy.map((u) => <div key={u}>{u}</div>) : "—"}</td>
               <td className="actions">
                 {p.enabled ? (
-                  <button onClick={() => api.disablePlugin(props.kind, p.id).then(props.onChange).catch(fail)}>Disable</button>
+                  <button onClick={() => api.disablePlugin(p.id).then(props.onChange).catch(fail)}>Disable</button>
                 ) : (
                   !p.manifestError &&
                   (review?.id === p.id ? (
                     <span className="muted">Reviewing below</span>
                   ) : (
-                    <button onClick={() => api.pluginFiles(props.kind, p.id).then((files) => setReview({ id: p.id, files })).catch(fail)}>
+                    <button onClick={() => api.pluginFiles(p.id).then((files) => setReview({ id: p.id, files })).catch(fail)}>
                       Review & enable
                     </button>
                   ))
@@ -75,7 +72,7 @@ export function PluginsTable(props: {
                 {!p.bundled && (
                   <button
                     onClick={() =>
-                      removeUnused("plugin", p.id, p.usedBy, "This deletes its folder.", () => api.removePlugin(props.kind, p.id))
+                      removeUnused("plugin", p.id, p.usedBy, "This deletes its folder.", () => api.removePlugin(p.id))
                         .then(props.onChange)
                         .catch(fail)
                     }
@@ -102,7 +99,7 @@ export function PluginsTable(props: {
             intro={
               <>
                 <p>
-                  {props.enabling} It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
+                  Enabling lets every source made from this plugin run its program on a timer. It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
                   can.
                 </p>
                 <p>
@@ -114,7 +111,7 @@ export function PluginsTable(props: {
             openFile="plugin.json"
             onEnable={() =>
               api
-                .enablePlugin(props.kind, review.id)
+                .enablePlugin(review.id)
                 .then(() => {
                   setReview(null);
                   props.onChange();
@@ -129,19 +126,18 @@ export function PluginsTable(props: {
   );
 }
 
-/** Settings → Plugins: both kinds, and the form to start one. */
+/** Settings → Plugins: every plugin, and the form to start one. */
 export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
-  const [plugins, setPlugins] = useState<Record<PluginKind, PluginInfo[]>>({ source: [], workspace: [] });
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [kind, setKind] = useState<PluginKind>("source");
   const [id, setId] = useState("");
   const form = useReveal<HTMLDivElement>(adding);
   const load = useCallback(
     () =>
-      Promise.all([api.listPlugins("source"), api.listPlugins("workspace")]).then(([source, workspace]) => {
-        setPlugins({ source, workspace });
-        return { source, workspace };
+      api.listPlugins().then((all) => {
+        setPlugins(all);
+        return all;
       }),
     [],
   );
@@ -157,11 +153,11 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
   const create = () => {
     setError(null);
     api
-      .createPlugin(kind, id)
+      .createPlugin(id)
       .then(load)
       .then((all) => {
         setAdding(false);
-        const made = all[kind].find((p) => p.id === id);
+        const made = all.find((p) => p.id === id);
         if (made) onFile(`${made.dir}/plugin.py`);
       })
       .catch((e) => setError(message(e)));
@@ -182,7 +178,7 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
         </div>
       </div>
       <p className="muted">
-        A plugin connects Docket to something outside it. It runs only once you've reviewed and enabled it, and changing its files turns it off again.
+        A plugin brings items from a service, such as GitHub, into your dockets. It runs only once you've reviewed and enabled it, and changing its files turns it off again.
       </p>
       {error && <p className="error">{error}</p>}
       {adding && (
@@ -192,13 +188,6 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
             It starts as a program that does nothing, for you to write. Or ask Claude, in the panel, to write the whole plugin.
           </p>
           <div className="form">
-            <label>
-              Kind
-              <select value={kind} onChange={(e) => setKind(e.target.value as PluginKind)}>
-                <option value="source">Source: where items come from</option>
-                <option value="workspace">Workspace: where items are worked on</option>
-              </select>
-            </label>
             <label>
               Name
               <input autoFocus value={id} placeholder="e.g. linear" onChange={(e) => setId(e.target.value.trim())} />
@@ -213,24 +202,7 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
           </div>
         </div>
       )}
-      <h4>Source plugins</h4>
-      <PluginsTable
-        kind="source"
-        plugins={plugins.source}
-        enabling="Enabling lets every source made from this plugin run its program on a timer."
-        onFile={onFile}
-        onChange={reload}
-        onError={setError}
-      />
-      <h4>Workspace plugins</h4>
-      <PluginsTable
-        kind="workspace"
-        plugins={plugins.workspace}
-        enabling="Enabling lets this plugin set up the workspaces you make from it and prepare directories for each item you open."
-        onFile={onFile}
-        onChange={reload}
-        onError={setError}
-      />
+      <PluginsTable plugins={plugins} onFile={onFile} onChange={reload} onError={setError} />
     </>
   );
 }
@@ -239,7 +211,7 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source" / "New workspace": pick an enabled plugin, name it anything, fill in its settings. `children`
+/** "New source": pick an enabled plugin, name it anything, fill in its settings. `children`
  * are more fields. */
 export function NewFromPlugin(props: {
   title: string;
@@ -355,7 +327,7 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   );
 }
 
-/** Change an existing source's or workspace's name (`name`: what it's called now) and settings. `note` says what saving does; `children` are more
+/** Change an existing source's name (`name`: what it's called now) and settings. `note` says what saving does; `children` are more
  * fields. */
 export function EditConfig(props: {
   title: string;

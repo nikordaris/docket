@@ -1,14 +1,11 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
+import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // Docket's own agents, as a new install gets them.
-import PLAN_AGENT from "../../src-tauri/defaults/agents/plan/AGENTS.md?raw";
 import BUILD_AGENT from "../../src-tauri/defaults/agents/build/AGENTS.md?raw";
-import PLAN_SETTINGS from "../../src-tauri/defaults/agents/plan/settings.json?raw";
 import BUILD_SETTINGS from "../../src-tauri/defaults/agents/build/settings.json?raw";
-import gitManifest from "../../workspace-plugins/git/plugin.json";
 
 /** Where the fake store lives; only used to build paths. */
 export const HOME = "/Users/demo/.docket";
@@ -23,12 +20,14 @@ export interface State {
   /** The agents to pick from; `usedBy` is worked out from the workspaces when listed. */
   agentList: AgentInfo[];
   sources: SourceInfo[];
-  plugins: Record<PluginKind, PluginInfo[]>;
+  plugins: PluginInfo[];
   pluginFiles: Record<string, DocTab[]>;
   docs: Record<string, DocTab[]>;
   selections: Record<string, Selection | null>;
   /** A virtual file system: file path → contents. Folders are implied by the paths. */
   files: Record<string, string>;
+  /** What the native folder picker returns; `null` is cancelled. */
+  pickedFolder: string | null;
   /** What `plugin:dialog|ask` answers (the native confirm dialog). */
   ask: boolean;
   /** What Settings → Tools shows (the app runs each tool to find this). */
@@ -84,7 +83,7 @@ const tool = (name: string, purpose: string, path: string, version: string, inst
 export const readyTools = (): ToolCheck[] => [
   tool("hc", "herdr-core: runs the Claude sessions, so they outlive the app", "/Users/demo/.local/bin/herdr-core", "hc 0.1.23", "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"),
   tool("claude", "Claude Code, started in each session", "/Users/demo/.local/share/claude/versions/2.1.332", "2.1.332 (Claude Code)", "Install Claude Code: https://claude.com/claude-code", { configurable: false }),
-  tool("git", "Clones and worktrees for the Git repository plugin", "/usr/bin/git", "git version 2.50.1 (Apple Git-155)", "xcode-select --install"),
+  tool("git", "Makes a worktree for each item", "/usr/bin/git", "git version 2.50.1 (Apple Git-155)", "xcode-select --install"),
   tool("python3", "Runs the bundled plugins and session hooks", "/usr/bin/python3", "Python 3.9.6", "xcode-select --install"),
   tool("gh", "Reads GitHub for the GitHub plugin", "/opt/homebrew/Cellar/gh/2.106.1/bin/gh", "gh version 2.106.1 (2026-12-03)", "brew install gh && gh auth login", { required: false }),
 ];
@@ -107,9 +106,7 @@ const fields = (config: ManifestField[]): ConfigField[] =>
 const docketDir = (name: string) => `${HOME}/dockets/${name}`;
 /** `agents/`, as a new install gets it. */
 const agentFiles = {
-  [`${HOME}/agents/plan/AGENTS.md`]: PLAN_AGENT,
   [`${HOME}/agents/build/AGENTS.md`]: BUILD_AGENT,
-  [`${HOME}/agents/plan/settings.json`]: PLAN_SETTINGS,
   [`${HOME}/agents/build/settings.json`]: BUILD_SETTINGS,
 };
 const agent = (name: string, description: string, o: Partial<AgentInfo> = {}): AgentInfo => ({
@@ -122,7 +119,7 @@ const agent = (name: string, description: string, o: Partial<AgentInfo> = {}): A
   error: null,
   ...o,
 });
-export const pluginInfo = (kind: PluginKind, id: string, o: Partial<PluginInfo> = {}): PluginInfo => ({
+export const pluginInfo = (id: string, o: Partial<PluginInfo> = {}): PluginInfo => ({
   id,
   name: null,
   enabled: false,
@@ -131,19 +128,18 @@ export const pluginInfo = (kind: PluginKind, id: string, o: Partial<PluginInfo> 
   config: [],
   intervalSeconds: null,
   manifestError: null,
-  dir: `${HOME}/${kind}-plugins/${id}`,
+  dir: `${HOME}/source-plugins/${id}`,
   bundled: false,
   usedBy: [],
   ...o,
 });
-export const workspace = (name: string, plugin: string | null, config: Record<string, string>, o: Partial<Workspace> = {}): Workspace => ({
+export const workspace = (name: string, o: Partial<Workspace> = {}): Workspace => ({
   name,
-  plugin,
-  config,
-  status: "ready",
-  error: null,
-  agents: { plan: "build", build: "build" },
+  folder: `/Users/demo/work/${name}`,
+  agents: { build: "build" },
   dir: `${HOME}/workspaces/${name}`,
+  worktrees: true,
+  problem: null,
   usedBy: [],
   ...o,
 });
@@ -201,9 +197,9 @@ export function defaultState(): State {
     pr(api, "acme/api", 86, "Orders: idempotency keys for POST /orders", { minutes: 180, userTags: { review: "me" } }),
     pr(api, "acme/api", 79, "Flaky test: webhook retries", { kind: "issue", status: "declined", minutes: 10080, sourceState: "closed" }),
   ];
-  // The in-progress item has a worktree prepared by the docket's git workspace.
+  // The in-progress item has a worktree of its workspace's repo.
   const live = items[0];
-  live.docket!.dirs = [`${HOME}/workspaces/web-app/checkout/worktrees/${live.slug}`];
+  live.docket!.dirs = [`${HOME}/workspaces/web-app/worktrees/${live.slug}`];
 
   const docs: Record<string, DocTab[]> = {};
   for (const i of items) docs[i.slug] = [{ name: "item.md", content: docFor(i) }];
@@ -213,8 +209,8 @@ export function defaultState(): State {
   });
 
   const files: Record<string, string> = {
-    [`${HOME}/workspaces/web-app/checkout/README.md`]: "# web-app\n\nThe acme storefront.\n",
-    [`${HOME}/workspaces/web-app/checkout/src/cart.ts`]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
+    ["/Users/demo/work/web-app/README.md"]: "# web-app\n\nThe acme storefront.\n",
+    ["/Users/demo/work/web-app/src/cart.ts"]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
     [`${docketDir(web)}/docket.json`]: '{ "name": "web-app" }\n',
     [`${docketDir(web)}/sources.json`]: '{ "sources": [] }\n',
     ...agentFiles,
@@ -295,18 +291,18 @@ export function defaultState(): State {
     items,
     dockets: [{ name: api }, { name: web }],
     workspaces: [
-      workspace("api", "git", { repo: "acme/api" }, { status: "creating" }),
-      workspace("design-system", "git", { repo: "acme/design-system" }, {
+      workspace("api"),
+      workspace("design-system", {
         title: "Design system",
-        status: "error",
-        error: "git clone failed: Repository not found (acme/design-system)",
+        worktrees: false,
+        problem: "there is no folder /Users/demo/work/design-system",
       }),
-      workspace("web-app", "git", { repo: "acme/web-app" }, { agents: { plan: "plan", build: "careful-build" } }),
+      workspace("notes", { title: "Launch notes", folder: "/Users/demo/Documents/Launch", worktrees: false }),
+      workspace("web-app", { agents: { build: "careful-build" } }),
     ],
     agentList: [
       agent("build", "Works on the item from start to finish: plans, builds and tests.", { builtin: true }),
       agent("careful-build", "Builds with tests first, and asks before every push.", { model: "opus" }),
-      agent("plan", "Researches the item for its worker and reports what it found. Changes no code.", { builtin: true }),
       agent("reviewer", "Checks the work against each criterion."),
     ],
     sources: [
@@ -314,15 +310,12 @@ export function defaultState(): State {
       source(web, "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { title: "Design reviews", paused: true, lastSync: NOW - 26 * 3600_000 }),
       source(api, "api", { repo: "acme/api", events: "pr-all" }, { lastSync: NOW - 9 * 60_000, error: "gh: HTTP 502 from api.github.com (retrying in 5m)" }),
     ],
-    plugins: {
-      source: [
-        pluginInfo("source", "github", { name: githubManifest.name, enabled: true, config: fields(githubManifest.config), intervalSeconds: 300, bundled: true }),
-        pluginInfo("source", "linear", { name: "Linear", changed: true, env: ["LINEAR_API_KEY"], intervalSeconds: 600 }),
-      ],
-      workspace: [pluginInfo("workspace", "git", { name: gitManifest.name, enabled: true, config: fields(gitManifest.config), bundled: true })],
-    },
+    plugins: [
+      pluginInfo("github", { name: githubManifest.name, enabled: true, config: fields(githubManifest.config), intervalSeconds: 300, bundled: true }),
+      pluginInfo("linear", { name: "Linear", changed: true, env: ["LINEAR_API_KEY"], intervalSeconds: 600 }),
+    ],
     pluginFiles: {
-      "source:linear": [
+      linear: [
         { name: "plugin.json", content: '{\n  "apiVersion": 1,\n  "id": "linear",\n  "name": "Linear",\n  "exec": "./plugin.py"\n}\n' },
         { name: "plugin.py", content: "#!/usr/bin/env python3\n# Lists Linear issues assigned to you.\n" },
       ],
@@ -331,6 +324,7 @@ export function defaultState(): State {
     selections: {},
     files,
     ask: true,
+    pickedFolder: "/Users/demo/work/mobile-app",
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
     update: { state: "current" },

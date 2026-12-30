@@ -6,9 +6,9 @@ configured, each as a folder of files in `~/.docket`:
 | | What it says | Where | Contract |
 | --- | --- | --- | --- |
 | **Source** | which work comes in, and the workspace it's done in | `dockets/<docket>/sources.json` | [`source-plugins/README.md`](../source-plugins/README.md) |
-| **Workspace** | where items are worked on, the rules there, and which agent handles each stage | `workspaces/<name>/` | [`workspace.rs`](../src-tauri/src/workspace.rs) |
+| **Workspace** | the folder items are worked on in, the rules there, and the agent that works on them | `workspaces/<name>/` | [`workspace.rs`](../src-tauri/src/workspace.rs) |
 | **Agent** | what a session is for and what it may do | `agents/<name>/` | [`agent.rs`](../src-tauri/src/agent.rs) |
-| **Plugin** | how to read a service (source plugin) or set up a place to work (workspace plugin) | `source-plugins/<id>/`, `workspace-plugins/<id>/` | the `README.md` in each folder |
+| **Plugin** | how to read a service | `source-plugins/<id>/` | [`source-plugins/README.md`](../source-plugins/README.md) |
 
 A docket's and a workspace's folder, and a source's `name`, are ids Docket makes from what you call them: "Web app" is
 `web-app`. The record keeps your name as `title`, which you can change; the id stays.
@@ -18,16 +18,22 @@ sandbox, and what a button changes in Docket. What the session does next is your
 
 ## Stages
 
-An item goes Brief → Plan → Review. Its workspace names the agent for each stage of the work:
+An item goes Brief → Plan → Review. One agent in one session does it all: it plans in plan mode, builds
+once you approve the plan, and answers your review. The workspace says which agent, as `agents.build`
+in `workspace.json`; it's Docket's `build` unless you pick another.
 
-| Stage | When | Agent unless you say otherwise |
-| --- | --- | --- |
-| `plan` | from the first submitted brief until you approve the plan | `build` |
-| `build` | after that | `build` |
+## Where an item is worked on
 
-One session does both when they name the same agent; otherwise approving the plan starts a new
-session. A workspace may name an agent for another stage, such as `review`. Docket keeps it, and
-runs nothing for it yet.
+A workspace is a folder you already have. When an item starts, Docket uses your `git`:
+
+| The folder | The item is worked on in |
+| --- | --- |
+| is a git repo | its own worktree in `workspaces/<name>/worktrees/<item>`, from the remote's default branch (your `HEAD` without a remote). For a pull request of the repo, its branch; when you have that branch checked out somewhere, its latest commit |
+| is inside a git repo | the same, of the whole repo; the session is told which folder |
+| has nothing in git | the folder itself, which every item then shares |
+
+Your checkout's files and branch don't change. Ending the session removes the worktree; commits stay in
+your repo. Docket never deletes anything outside its own `worktrees/`.
 
 ## Events
 
@@ -103,19 +109,16 @@ checks as the app. **Bold** ones ask you every time.
 | An item's session, about its own item | `get_item`, `tag_item`, `set_item_status`, `read_doc`, `edit_doc`, `write_doc`, `reply_comment`, `add_comment` |
 | The orchestrator: items | `get_focus`, `list_items`, `get_item`, `tag_item`, `set_item_status`, `message_item` |
 | The orchestrator: dockets and sources | `list_dockets`, `create_docket`, `rename_docket`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, **`delete_source`** |
-| The orchestrator: workspaces | `list_workspaces`, `create_workspace`, **`update_workspace`**, **`remove_workspace`** |
+| The orchestrator: workspaces | `list_workspaces`, **`create_workspace`**, **`update_workspace`**, **`remove_workspace`** |
 | The orchestrator: agents | `list_agents`, `create_agent`, **`remove_agent`** |
 | The orchestrator: files of an agent or workspace | **`write_config_file`** (`AGENTS.md`, `settings.json`, `rules/`, `skills/`) |
 | The orchestrator: plugins | `list_plugins`, **`enable_plugin`**, `disable_plugin`. It writes the plugins themselves as files |
 | The orchestrator: the app | `get_app_settings`, **`set_app_settings`** |
 
-## What a plugin can provide
+## What a plugin provides
 
-- A **source plugin** lists items (`list`), renders one for reading (`render`), and says whether one
-  that's no longer listed is closed (`check`).
-- A **workspace plugin** sets a workspace's checkout up once (`add`), gives an item directories and
-  a note about them for its session (`prepare`), and takes them back when the session ends
-  (`release`).
+A source plugin lists items (`list`), renders one for reading (`render`), and says whether one that's
+no longer listed is closed (`check`).
 
 Plugins don't get events and don't provide agents, rules or skills: those are the workspace's. A new
 or changed plugin runs only after you enable it.

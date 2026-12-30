@@ -311,12 +311,6 @@ pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
     write_flow(store, slug, &f)
 }
 
-/// The stage of its life the item is in, which decides its session's agent (`workspace::STAGES`):
-/// `plan` until you approve the plan, then `build`.
-pub fn stage(store: &Store, slug: &str) -> &'static str {
-    if read(store, slug).mode.is_some() { crate::workspace::BUILD } else { crate::workspace::PLAN }
-}
-
 /// What the session is told after your approval: the `plan.approved` event (see `events.rs`).
 /// When it's the same session (`same_session`), it's still in plan mode: calling ExitPlanMode again goes
 /// through (`plan_hook.py` answers Claude's approval with your mode). Otherwise it's a new
