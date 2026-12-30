@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("./lib/api", () => ({ api }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("./Trust", () => ({ TrustLine: () => <p>trust line</p> }));
 
 import { SetupBanner, ToolsSection, checkedAgo, resetChecks } from "./Setup";
 

@@ -7,7 +7,7 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   status, dockets that are healthy, paused and failing, workspaces (a repo, a plain folder, a missing folder), plugins and a small file
   tree with the default agents and a workspace's rules. Item docs (`flows`, with each doc's `versions`): Checkout is being built (its plan
   approved and running, what was built so far, a question from Claude), "Rate-limit the public search
-  endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. `update` is the app's own update (none by default). It also has mutators
+  endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. `update` is the app's own update (none by default). `trust` is whether Claude trusts the Docket folder (trusted by default; untrusted shows the trust step in the Claude panel). It also has mutators
   (`setStatus`, `addTags`, `slugOf`) for stories and transcripts.
 - `backend.ts`: `installBackend(state, { transcripts })` answers every command in `src/lib/api.ts`
   from the state, along with the fs, dialog and opener plugin commands the UI uses.
@@ -22,10 +22,11 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   (`observe_start`) plays the same transcript at the panel's size, or at the grid `grids` gives
   for its key (a session a bigger terminal drove last).
   - Helpers that look like Claude Code: `welcome`, `you`, `say`, `toolCall`, `result`, `approval`,
-    `prompt`, plus `shell` for a zsh prompt.
+    `prompt`, `trustDialog`, plus `shell` for a zsh prompt.
   - A step's `effect` changes the state as the tool call would, then emits the event.
   - Transcripts are keyed by terminal: `agent:dk-orchestrator`,
-    `chat:<slug>` (the item's session), `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`.
+    `chat:<slug>` (the item's session), `shell:<slug>`, `docket-shell:<docket>`, `home`, `settings-shell`, `trust`
+    (Claude in the Docket folder, for its trust dialog).
 
 ## Writing a story
 

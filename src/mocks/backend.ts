@@ -463,6 +463,7 @@ export const handlers = {
     void emit("update-status", structuredClone(s.update));
   },
   getToolSettings: (_a, s) => structuredClone(s.toolSettings),
+  claudeTrust: (_a, s) => structuredClone(s.trust),
   saveToolSettings: ({ settings }, s) => {
     s.toolSettings = structuredClone(settings);
     for (const t of s.tools) t.configured = settings.tools[t.name] ?? null;

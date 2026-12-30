@@ -1067,6 +1067,9 @@ pub enum TermKind {
     /// A plain login shell in a docket's folder.
     #[serde(rename = "docket-shell")]
     DocketShell { name: String },
+    /// Claude itself in the Docket folder, so the user can answer its trust dialog for that folder
+    /// once (`claude_trust.rs`). Docket holds the process: closing the terminal ends it.
+    Trust,
 }
 
 /// `$SHELL -l` in `cwd`.
@@ -1123,6 +1126,11 @@ pub fn pty_spawn(
         TermKind::Home => login_shell(&st.store.root),
         TermKind::SettingsShell => login_shell(&st.store.root),
         TermKind::DocketShell { name } => login_shell(&st.store.docket_dir(name)),
+        TermKind::Trust => {
+            let mut c = CommandBuilder::new(st.tools().which("claude").unwrap_or_else(|| "claude".into()));
+            c.cwd(&st.store.root);
+            c
+        }
         TermKind::Shell { slug } => {
             let mut c = login_shell(&shell_cwd(&st.store, slug));
             c.env("DOCKET_ITEM", st.store.item_dir(slug));
@@ -1525,6 +1533,12 @@ pub fn update_status(state: State<AppState>) -> crate::update::Status {
 #[tauri::command]
 pub fn install_update(state: State<AppState>) -> Result<(), String> {
     state.0.install_update()
+}
+
+/// Whether Claude trusts the Docket folder, read from Claude's own config (`claude_trust.rs`).
+#[tauri::command]
+pub fn claude_trust(state: State<AppState>) -> crate::claude_trust::Trust {
+    crate::claude_trust::status(&state.0.store.root)
 }
 
 /// The tool paths and extra PATH folders from `settings.json`.

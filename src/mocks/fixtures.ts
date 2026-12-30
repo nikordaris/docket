@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
+import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, Status, Thread, ToolCheck, ToolSettings, ClaudeTrust, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // Docket's own agents, as a new install gets them.
@@ -32,6 +32,8 @@ export interface State {
   /** What Settings → Tools shows (the app runs each tool to find this). */
   tools: ToolCheck[];
   toolSettings: ToolSettings;
+  /** Whether Claude trusts the Docket folder (trusted by default, so the panel starts the orchestrator). */
+  trust: ClaudeTrust;
   /** Whether there's an update to this app. */
   update: UpdateStatus;
   /** Tools whose check never finishes, to show a row still checking. */
@@ -337,6 +339,7 @@ export function defaultState(): State {
     pickedFolder: "/Users/demo/work/mobile-app",
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
+    trust: { path: HOME, state: "trusted", by: HOME },
     update: { state: "current" },
     flows,
     versions,

@@ -3,7 +3,7 @@ import { expect, userEvent, waitFor, within } from "storybook/test";
 import App from "./App";
 import type { DemoParams } from "../.storybook/preview";
 import { addTags, docket, setStatus, slugOf, workspace, type State } from "./mocks/fixtures";
-import { allPlayed, approval, prompt, result, say, shell, toolCall, welcome, you, type Transcripts } from "./mocks/term";
+import { allPlayed, approval, prompt, result, say, shell, toolCall, trustDialog, welcome, you, type Transcripts } from "./mocks/term";
 import { emit } from "@tauri-apps/api/event";
 
 /** The whole app against the fake backend: what you see in Docket, with scripted Claude sessions. */
@@ -34,6 +34,27 @@ export const DocketOverview: Story = {
     storage: WEB,
     transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] },
   }),
+};
+
+/** A new install: Claude doesn't trust the Docket folder yet, so the panel offers to trust it once. */
+export const TrustDocketFolder: Story = {
+  parameters: demo({ state: (s) => void (s.trust = { path: s.trust.path, state: "untrusted", by: null }), storage: WEB }),
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByText("Trust ~/.docket in Claude?");
+  },
+};
+
+/** Trusting it: Claude itself opens in the Docket folder, and the user answers its own question. */
+export const TrustDocketFolderOpen: Story = {
+  parameters: demo({
+    state: (s) => void (s.trust = { path: s.trust.path, state: "untrusted", by: null }),
+    storage: WEB,
+    transcripts: { trust: [trustDialog("/Users/demo/.docket")] },
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByText("Open Claude in ~/.docket"));
+    await transcriptsDone();
+  },
 };
 
 const triage = (s: State): Transcripts => {

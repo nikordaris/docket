@@ -100,6 +100,7 @@ describe("mock backend", () => {
       locateTools: () => api.locateTools(),
       checkSetup: () => api.checkSetup(() => {}),
       getToolSettings: () => api.getToolSettings(),
+      claudeTrust: () => api.claudeTrust(),
       saveToolSettings: () => api.saveToolSettings({ tools: { gh: "/opt/gh" }, extraPath: [] }),
       updateStatus: () => api.updateStatus(),
       installUpdate: () => api.installUpdate(),

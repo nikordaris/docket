@@ -16,6 +16,7 @@ import { ChatIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
 import { AgentChat, SettingsPage, pickSection, useAgentSession } from "./Settings";
 import { SetupBanner } from "./Setup";
+import { TrustGate, useTrustAsked } from "./Trust";
 import { UpdateButton, UpdatePopup, useUpdate } from "./Update";
 import { AllDocketsPage } from "./Home";
 import { Splitter } from "./Splitter";
@@ -479,6 +480,8 @@ export default function App() {
     setWatching(!opts?.answer);
     if (!chatOpen) toggleChat();
   };
+  // Trusting the Docket folder, asked for from Settings, happens in front of the orchestrator.
+  useTrustAsked(useCallback(() => showInPanel(ORCHESTRATOR, { answer: true }), [showInPanel]));
   const panelItem = inItem ? item : null;
   const shown = shownTarget(panel, panelItem);
 
@@ -737,7 +740,9 @@ export default function App() {
             <section className="chat">
               {panelHead}
               <div className="chat-pane" hidden={shown.kind !== "orchestrator"}>
-                <OrchestratorChat />
+                <TrustGate>
+                  <OrchestratorChat />
+                </TrustGate>
               </div>
               {shown.kind === "worker" && workerPane}
               {shown.kind === "task" && (
