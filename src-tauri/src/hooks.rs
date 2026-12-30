@@ -706,6 +706,7 @@ mod tests {
         let (store, v) = flow_item(&t);
         let slug = "manual-aaaaaaaaaaaa";
         let data = store.docket_item_dir("web", slug);
+        std::fs::write(crate::flow::doc_dir(&store, slug).join(crate::itemdoc::PLAN), "# Plan\n").unwrap();
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
         let cmd = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
         let input = json!({ "plan": "# Plan\n\nDo it.", "planFilePath": "/d/.plans/p.md" });

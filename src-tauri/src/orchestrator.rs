@@ -1,8 +1,10 @@
 //! The orchestrator: the one app-level Claude session, the chat the Claude panel shows unless an
 //! item's session is picked (the user chats with that about the item). It sees every docket and the
 //! app's settings, writes plugins, and drives the app through Docket's MCP tools, so the user can run
-//! Docket from the chat without the UI (the app still has to be running: it serves the tools). It
-//! does no item work itself: that belongs to the item's session, which it passes messages to.
+//! Docket from the chat without the UI (the app still has to be running: it serves the tools),
+//! including taking an item through its brief, plan and review as the user's buttons do, each step
+//! asking the user. It does no item work itself: that belongs to the item's session, which it
+//! passes messages to.
 //!
 //! It runs in `sessions/orchestrator/`, with the dockets, workspaces and agents folders added so it can
 //! read them, and the plugin folder so it can write plugins. Its instructions go in `sessions/orchestrator.md`,
@@ -334,7 +336,8 @@ mod tests {
         assert!(store.enabled_file().starts_with(store.internal_dir()), "covered by the .internal rule");
         let ask = v["permissions"]["ask"].as_array().unwrap();
         assert!(ask.contains(&json!("mcp__docket__enable_plugin")), "you approve every enable: {ask:?}");
-        assert!(!ask.contains(&json!("mcp__docket__disable_plugin")));
+        assert!(ask.contains(&json!("mcp__docket__disable_plugin")), "every setup change asks");
+        assert!(!ask.contains(&json!("mcp__docket__set_docket_paused")) && !ask.contains(&json!("mcp__docket__list_items")), "chores and reads don't");
         assert!(ask.contains(&json!("mcp__docket__delete_docket")) && ask.contains(&json!("mcp__docket__set_app_settings")));
         for r in ["Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(npm publish:*)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");

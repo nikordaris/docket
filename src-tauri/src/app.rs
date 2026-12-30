@@ -62,13 +62,23 @@ pub struct Inner {
     /// What the user is looking at, as the UI last reported it (`set_focus`), for the orchestrator.
     focus: Mutex<Focus>,
     updates: crate::update::Updater,
+    /// The running app, once it has started (`start_background`): MCP tools tell the UI through it
+    /// and restart it after an update. Unset in tests.
+    app: std::sync::OnceLock<AppHandle>,
 }
 
-/// The docket shown and the item selected. In memory only: a new run starts with none.
+/// What the user is looking at: the view, the docket shown, the item selected and, on Settings, its
+/// section. In memory only: a new run starts with none.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Focus {
+    /// `item`, `docket`, `all` (every docket) or `settings`; `None` before the UI says.
+    #[serde(default)]
+    pub view: Option<String>,
     pub docket: Option<String>,
     pub item: Option<String>,
+    /// The Settings section shown, on Settings.
+    #[serde(default)]
+    pub section: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +111,14 @@ impl Inner {
             sync_lock: Mutex::new(()),
             focus: Mutex::new(Focus::default()),
             updates: crate::update::Updater::new(crate::update::Build::current()),
+            app: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Tell the UI about a change, as the file watcher would, without waiting for it.
+    pub fn notify(&self, event: &str) {
+        if let Some(a) = self.app.get() {
+            let _ = a.emit(event, ());
         }
     }
 
@@ -227,6 +245,15 @@ pub fn new_state() -> AppState {
 /// The sessions' last known states (see `delivery`), for a UI that just opened.
 static AGENT_STATES: Mutex<Vec<crate::delivery::AgentState>> = Mutex::new(Vec::new());
 
+/// Report `s` as a session's state, as the poller does. Tests run in parallel and share this, so
+/// give each a slug of its own.
+#[cfg(test)]
+pub(crate) fn report_agent_state(s: crate::delivery::AgentState) {
+    let mut all = AGENT_STATES.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|a| a.agent != s.agent);
+    all.push(s);
+}
+
 /// What each Claude session (items' and dockets') is doing. Changes come as `agent-status` events.
 #[tauri::command]
 pub fn agent_statuses() -> Vec<crate::delivery::AgentState> {
@@ -235,6 +262,7 @@ pub fn agent_statuses() -> Vec<crate::delivery::AgentState> {
 
 /// Background work: sync on a timer, and tell the UI when files under ~/.docket change.
 pub fn start_background(app: &AppHandle, state: AppState) {
+    let _ = state.0.app.set(app.clone());
     let s = state.clone();
     let h = app.clone();
     std::thread::spawn(move || {
@@ -536,6 +564,112 @@ impl Inner {
     }
 }
 
+// ---- An item's flow, the same from a button or the orchestrator ----------
+//
+// Each step's checks are here or below it (`flow`, `session`, `itemdoc`), never only in the UI:
+// the orchestrator has no buttons to hide.
+
+impl Inner {
+    /// What the item's sessions are doing: every session with its slug, older task sessions included.
+    pub fn sessions_of(&self, slug: &str) -> Vec<crate::delivery::AgentState> {
+        agent_statuses().into_iter().filter(|s| s.slug.as_deref() == Some(slug)).collect()
+    }
+
+    /// Start: open the item's session and, the first time, send it its opening prompt. Opening
+    /// again after its workspace failed to prepare (a worktree that couldn't be made) is the retry.
+    pub fn start_item(&self, slug: &str) -> Result<Session, String> {
+        check_slug(slug)?;
+        crate::itemdoc::ensure(&self.tools(), &self.store, slug)?;
+        flow::start(&self.store, slug)?;
+        session::open_item(&self.store, &self.tools(), &self.herdr(), slug).map_err(err)
+    }
+
+    /// Submit the brief: save `text` as a version, send it (or what changed) to the item's session,
+    /// and open the session, starting it the first time.
+    pub fn submit_brief(&self, slug: &str, text: &str) -> Result<Session, String> {
+        check_slug(slug)?;
+        if text.trim().is_empty() {
+            return Err("the brief is empty: say what you want done".into());
+        }
+        let tools = self.tools();
+        crate::itemdoc::ensure(&tools, &self.store, slug)?;
+        crate::itemdoc::write_brief(&tools, &self.store, slug, text)?;
+        flow::submit_brief(&self.store, slug, text)?;
+        session::open_item(&self.store, &tools, &self.herdr(), slug).map_err(err)
+    }
+
+    /// Approve the plan and have it built (`session::approve_plan`). Returns whether a new session
+    /// started.
+    pub fn approve_plan(&self, slug: &str, approval: flow::Approval) -> Result<bool, String> {
+        check_slug(slug)?;
+        session::approve_plan(&self.store, &self.tools(), &self.herdr(), slug, approval)
+    }
+
+    pub fn keep_planning(&self, slug: &str) -> Result<usize, String> {
+        check_slug(slug)?;
+        flow::keep_planning(&self.store, slug)
+    }
+
+    /// Accept the work as the item doc says it is now. Not while Claude is still at it: the UI
+    /// offers Accept only once the session has stopped.
+    pub fn accept_work(&self, slug: &str) -> Result<(), String> {
+        check_slug(slug)?;
+        if self.sessions_of(slug).iter().any(|s| s.status == "working" || s.status == "blocked") {
+            return Err("Claude is still at work on this item: accept once it stops".into());
+        }
+        let text = crate::itemdoc::read(&self.store, slug).ok_or("there's nothing built to accept yet")?;
+        flow::accept(&self.store, slug, &text)
+    }
+
+    /// "No, keep building": your comments and your unsent edits to the item doc.
+    pub fn keep_building(&self, slug: &str) -> Result<usize, String> {
+        check_slug(slug)?;
+        let edits = crate::itemdoc::your_edits(&self.tools(), &self.store, slug).filter(|(_, now)| !flow::review_sent(&self.store, slug, now));
+        flow::keep_building(&self.store, slug, edits)
+    }
+
+    /// End the item's session and release its workspace's folders. Returns why they couldn't be
+    /// removed; they then stay on record unless `force`.
+    pub fn end_session(&self, slug: &str, force: bool) -> Result<Vec<String>, String> {
+        check_slug(slug)?;
+        session::close_item(&self.store, &self.tools(), &self.herdr(), slug, force).map_err(err)
+    }
+
+    /// End the item's session and forget its work (`session::start_over`).
+    pub fn start_over(&self, slug: &str, force: bool) -> Result<Vec<String>, String> {
+        check_slug(slug)?;
+        session::start_over(&self.store, &self.tools(), &self.herdr(), slug, force).map_err(err)
+    }
+
+    /// Sync a docket now, whatever its interval.
+    pub fn sync_now(&self, docket: &str) -> Result<(), String> {
+        check_id(docket)?;
+        self.sync_one(docket);
+        Ok(())
+    }
+
+    /// Check every tool Docket needs, reusing results still good unless `force`.
+    pub fn check_tools(&self, force: bool) -> Vec<crate::toolconfig::ToolCheck> {
+        crate::toolconfig::check_each(&self.store, &self.tools(), &self.checks, force, |_| {})
+    }
+
+    pub fn update_status(&self) -> crate::update::Status {
+        self.updates.status()
+    }
+
+    /// Start updating to the latest `main`, in the background. Progress and failure come as
+    /// `update-status` events; when it's done the app restarts.
+    pub fn install_update(self: &Arc<Self>) -> Result<(), String> {
+        let app = self.app.get().cloned().ok_or("the app isn't running, so it can't update itself")?;
+        let s = self.clone();
+        std::thread::spawn(move || match s.updates.install(&s.tools(), |u| drop(app.emit("update-status", u))) {
+            Ok(()) => app.request_restart(),
+            Err(e) => eprintln!("docket: updating: {e}"),
+        });
+        Ok(())
+    }
+}
+
 // ---- Items ---------------------------------------------------------------
 
 #[tauri::command]
@@ -676,15 +810,8 @@ pub async fn read_flow(state: State<'_, AppState>, slug: String) -> Result<flow:
 /// Start: open the item's session and, the first time, send it its opening prompt.
 #[tauri::command]
 pub async fn start_item(state: State<'_, AppState>, slug: String) -> Result<Session, String> {
-    check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::itemdoc::ensure(&s.tools(), &s.store, &slug)?;
-        flow::start(&s.store, &slug)?;
-        session::open_item(&s.store, &s.tools(), &s.herdr(), &slug).map_err(err)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.start_item(&slug)).await.map_err(err)?
 }
 
 /// Save your edit of the brief as a version. Saving doesn't send it: Submit does.
@@ -701,20 +828,8 @@ pub async fn save_brief(state: State<'_, AppState>, slug: String, text: String) 
 /// open the session, starting it the first time.
 #[tauri::command]
 pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String) -> Result<Session, String> {
-    check_slug(&slug)?;
-    if text.trim().is_empty() {
-        return Err("the brief is empty: say what you want done".into());
-    }
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let tools = s.tools();
-        crate::itemdoc::ensure(&tools, &s.store, &slug)?;
-        crate::itemdoc::write_brief(&tools, &s.store, &slug, &text)?;
-        flow::submit_brief(&s.store, &slug, &text)?;
-        session::open_item(&s.store, &tools, &s.herdr(), &slug).map_err(err)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.submit_brief(&slug, &text)).await.map_err(err)?
 }
 
 /// Approve the plan with one of Claude's own choices (`flow::Approval`), and tell the session to
@@ -724,47 +839,30 @@ pub async fn submit_brief(state: State<'_, AppState>, slug: String, text: String
 /// Returns whether the session was started again.
 #[tauri::command]
 pub async fn submit_plan(state: State<'_, AppState>, slug: String, approval: flow::Approval) -> Result<bool, String> {
-    check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if crate::itemdoc::read_file(&s.store, &slug, crate::itemdoc::PLAN).is_none() {
-            return Err("there's no plan to approve yet".to_string());
-        }
-        session::approve_plan(&s.store, &s.tools(), &s.herdr(), &slug, approval)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.approve_plan(&slug, approval)).await.map_err(err)?
 }
 
 /// "No, keep planning": submit your queued comments, which say what to change, with word to revise
 /// the plan and present it again. Returns how many went; there must be at least one.
 #[tauri::command]
 pub fn keep_planning(state: State<AppState>, slug: String) -> Result<usize, String> {
-    check_slug(&slug)?;
-    flow::keep_planning(&state.0.store, &slug)
+    state.0.keep_planning(&slug)
 }
 
 /// "Accept": you accept the work as the item doc says it is now, and the session gets the
 /// `work.accepted` event (by default: publish it, opening or updating its pull request).
 #[tauri::command]
 pub fn accept_work(state: State<AppState>, slug: String) -> Result<(), String> {
-    check_slug(&slug)?;
-    let text = crate::itemdoc::read(&state.0.store, &slug).ok_or("there's nothing built to accept yet")?;
-    flow::accept(&state.0.store, &slug, &text)
+    state.0.accept_work(&slug)
 }
 
 /// "No, keep building": send your comments on the item doc, and your edits to it, for the session
 /// to change the code to match. Returns how many comments went.
 #[tauri::command]
 pub async fn keep_building(state: State<'_, AppState>, slug: String) -> Result<usize, String> {
-    check_slug(&slug)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let edits = crate::itemdoc::your_edits(&s.tools(), &s.store, &slug).filter(|(_, now)| !flow::review_sent(&s.store, &slug, now));
-        flow::keep_building(&s.store, &slug, edits)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.keep_building(&slug)).await.map_err(err)?
 }
 
 /// Save your edit of the item doc (or the plan, `doc`) as a version, and take it as seen.
@@ -865,24 +963,18 @@ pub fn submit_comments(state: State<AppState>, slug: String) -> Result<usize, St
 /// Returns why its worktree couldn't be removed; then it stays on record unless `force`.
 #[tauri::command]
 pub async fn close_item(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {
-    check_slug(&slug)?;
     let s = state.0.clone();
     let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || session::close_item(&s.store, &s.tools(), &s.herdr(), &slug, force).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.end_session(&slug, force)).await.map_err(err)?
 }
 
 /// End the item's session and forget its work: the plan's approval, item doc, notes and threads (see
 /// `session::start_over`). Returns the workspace's release failures, as `close_item` does.
 #[tauri::command]
 pub async fn start_over(state: State<'_, AppState>, slug: String, force: Option<bool>) -> Result<Vec<String>, String> {
-    check_slug(&slug)?;
     let s = state.0.clone();
     let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || session::start_over(&s.store, &s.tools(), &s.herdr(), &slug, force).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || s.start_over(&slug, force)).await.map_err(err)?
 }
 
 /// Whether the item's Claude session is alive in Herdr.
@@ -1234,9 +1326,8 @@ pub fn set_docket_paused(state: State<AppState>, name: String, paused: bool) -> 
 
 #[tauri::command]
 pub async fn sync_now(state: State<'_, AppState>, docket: String) -> Result<(), String> {
-    check_id(&docket)?;
     let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || s.sync_one(&docket)).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || s.sync_now(&docket)).await.map_err(err)?
 }
 
 /// Delete a docket with its items and their notes. Refused while any of them has a Claude session.
@@ -1393,8 +1484,8 @@ pub async fn open_orchestrator(state: State<'_, AppState>) -> Result<String, Str
 /// What the user is looking at now: the docket shown and the item selected. The orchestrator reads
 /// it with `get_focus`.
 #[tauri::command]
-pub fn set_focus(state: State<AppState>, docket: Option<String>, item: Option<String>) {
-    state.0.set_focus(Focus { docket, item });
+pub fn set_focus(state: State<AppState>, view: Option<String>, docket: Option<String>, item: Option<String>, section: Option<String>) {
+    state.0.set_focus(Focus { view, docket, item, section });
 }
 
 /// Each tool Docket needs as found on disk, without running anything: instant. Tools whose last
@@ -1426,18 +1517,14 @@ pub async fn check_setup(
 /// Whether `main` has something newer than this app. Changes come as `update-status` events.
 #[tauri::command]
 pub fn update_status(state: State<AppState>) -> crate::update::Status {
-    state.0.updates.status()
+    state.0.update_status()
 }
 
 /// Start updating to the latest `main`, in the background. Progress and failure come as
 /// `update-status` events; when it's done the app restarts.
 #[tauri::command]
-pub fn install_update(app: AppHandle, state: State<AppState>) {
-    let s = state.0.clone();
-    std::thread::spawn(move || match s.updates.install(&s.tools(), |u| drop(app.emit("update-status", u))) {
-        Ok(()) => app.request_restart(),
-        Err(e) => eprintln!("docket: updating: {e}"),
-    });
+pub fn install_update(state: State<AppState>) -> Result<(), String> {
+    state.0.install_update()
 }
 
 /// The tool paths and extra PATH folders from `settings.json`.

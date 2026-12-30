@@ -40,7 +40,8 @@
 //! [`progress`] says where an item's work stands from its files alone (started, brief submitted,
 //! plan presented, approved, item doc, accepted), without git, so the side panel can read it for
 //! every item (`app::item_progress`). The frontend derives the attention status from it and the
-//! sessions' states (`src/lib/attention.ts`).
+//! sessions' states (`src/lib/attention.ts`); [`attention`] and [`step`] are the same rules in Rust,
+//! for the orchestrator's tools. The two must agree: their tests share cases.
 //!
 //! # Buttons send events
 //!
@@ -302,6 +303,9 @@ fn check_plan_open(store: &Store, slug: &str, doc: &str) -> Result<(), String> {
 /// You approved the plan: the session runs in `a`'s mode from now on. Approving is once: the plan is
 /// read-only after it, and only Start over goes back.
 pub fn approve(store: &Store, slug: &str, a: Approval) -> Result<(), String> {
+    if crate::itemdoc::read_file(store, slug, PLAN).is_none() {
+        return Err("there's no plan to approve yet".into());
+    }
     let _g = lock();
     let mut f = read(store, slug);
     if f.mode.is_some() {
@@ -484,6 +488,65 @@ pub fn progress(store: &Store, slug: &str) -> Progress {
     }
 }
 
+/// The step an item is at, from its docs: Review once you approved the plan (or for an item whose
+/// session kept the item doc before there were plans), Plan once there's a plan, else Brief. The
+/// twin of `stage` in `src/lib/flow.ts`: keep them in step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Brief,
+    Plan,
+    Review,
+}
+
+pub fn step(p: &Progress) -> Step {
+    if p.approved || (!p.plan && p.doc) {
+        Step::Review
+    } else if p.plan {
+        Step::Plan
+    } else {
+        Step::Brief
+    }
+}
+
+/// An item's attention status: what it needs from you. The twin of `attention` in
+/// `src/lib/attention.ts`, which says the rules; keep them in step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    Running,
+    NeedsYou,
+    Blocked,
+    Verify,
+    Done,
+}
+
+/// [`Attention`] from the item's status, its [`Progress`] and the states of its sessions (every
+/// session with its slug). `None` before the work starts.
+pub fn attention(status: crate::store::Status, p: &Progress, sessions: &[crate::delivery::AgentState]) -> Option<Attention> {
+    use crate::store::Status;
+    if matches!(status, Status::Done | Status::Declined) {
+        return Some(Attention::Done);
+    }
+    if !(p.started || p.brief_submitted || p.plan || p.doc) {
+        return None;
+    }
+    if sessions.iter().any(|s| s.status == "blocked") {
+        return Some(Attention::NeedsYou);
+    }
+    if sessions.iter().any(|s| s.status == "working") {
+        return Some(Attention::Running);
+    }
+    if p.plan && !p.approved {
+        return Some(Attention::NeedsYou);
+    }
+    if p.accepted {
+        return Some(Attention::Blocked);
+    }
+    let review_open = p.approved || (!p.plan && p.doc);
+    Some(if review_open && p.doc { Attention::Verify } else { Attention::NeedsYou })
+}
+
 /// Whether your edits to the item doc (`now`) were already sent with "No, keep building".
 pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
     let _g = lock();
@@ -495,7 +558,10 @@ pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
 /// updates the one already open, with the line that files it under the item (`Closes
 /// <repo>#<issue>` for a GitHub issue).
 pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
-    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    if read(store, slug).mode.is_none() {
+        return Err("approve the plan first: there's nothing built to accept yet".into());
+    }
+    let item =store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
     let tags = item.effective_tags();
     let closes = match (tags.get("repo"), tags.get("issue")) {
         (Some(repo), Some(n)) => format!("Closes {repo}#{n}"),
@@ -975,6 +1041,53 @@ mod tests {
     }
 
     #[test]
+    fn approving_needs_a_plan_and_accepting_needs_an_approved_one() {
+        let (_t, store) = setup();
+        assert!(approve(&store, SLUG, Approval::AcceptEdits).unwrap_err().contains("no plan"));
+        assert!(accept(&store, SLUG, "# Plan\n").unwrap_err().contains("approve the plan first"));
+        assert_eq!(read(&store, SLUG), Flow::default(), "refusing changes nothing");
+        assert!(!has_outbox(&store, SLUG));
+        std::fs::write(doc_dir(&store, SLUG).join(PLAN), "# Plan\n").unwrap();
+        approve(&store, SLUG, Approval::AcceptEdits).unwrap();
+        accept(&store, SLUG, "# Plan\n").unwrap();
+    }
+
+    /// The same cases as `src/lib/attention.test.ts`.
+    #[test]
+    fn attention_and_step_match_the_side_panel() {
+        use crate::delivery::AgentState;
+        use crate::store::Status::*;
+        let none = Progress::default();
+        let briefed = Progress { started: true, brief_submitted: true, ..none.clone() };
+        let planned = Progress { plan: true, ..briefed.clone() };
+        let built = Progress { approved: true, doc: true, ..planned.clone() };
+        let accepted = Progress { accepted: true, ..built.clone() };
+        let st = |status: &str| AgentState { agent: "dk-a".into(), slug: Some("a".into()), status: status.into(), ..Default::default() };
+        let a = |s, p: &Progress, ss: &[AgentState]| attention(s, p, ss);
+        assert_eq!(a(Triage, &none, &[]), None);
+        assert_eq!(a(Done, &built, &[st("blocked")]), Some(Attention::Done));
+        assert_eq!(a(Declined, &none, &[]), Some(Attention::Done));
+        assert_eq!(a(InProgress, &accepted, &[st("blocked")]), Some(Attention::NeedsYou));
+        assert_eq!(a(InProgress, &built, &[st("working"), st("blocked")]), Some(Attention::NeedsYou));
+        for p in [&briefed, &planned, &accepted] {
+            assert_eq!(a(InProgress, p, &[st("working")]), Some(Attention::Running));
+        }
+        assert_eq!(a(InProgress, &planned, &[st("idle")]), Some(Attention::NeedsYou));
+        assert_eq!(a(InProgress, &built, &[st("idle")]), Some(Attention::Verify));
+        assert_eq!(a(InProgress, &Progress { doc: true, ..briefed.clone() }, &[]), Some(Attention::Verify));
+        assert_eq!(a(InProgress, &accepted, &[st("idle")]), Some(Attention::Blocked));
+        assert_eq!(a(InProgress, &accepted, &[]), Some(Attention::Blocked));
+        assert_eq!(a(InProgress, &briefed, &[]), Some(Attention::NeedsYou));
+        assert_eq!(a(InProgress, &Progress { approved: true, ..planned.clone() }, &[st("idle")]), Some(Attention::NeedsYou));
+
+        assert_eq!(step(&none), Step::Brief);
+        assert_eq!(step(&briefed), Step::Brief);
+        assert_eq!(step(&planned), Step::Plan);
+        assert_eq!(step(&built), Step::Review);
+        assert_eq!(step(&Progress { doc: true, ..none.clone() }), Step::Review, "an older item's doc");
+    }
+
+    #[test]
     fn progress_follows_the_docs() {
         let (_t, store) = setup();
         std::fs::remove_file(doc_dir(&store, SLUG).join(DOC)).unwrap();
@@ -1109,6 +1222,8 @@ mod tests {
         i.tags.insert("repo".into(), "acme/api".into());
         i.tags.insert("issue".into(), "12".into());
         store.write_item(&i).unwrap();
+        std::fs::write(doc_dir(&store, SLUG).join(PLAN), "# Plan\n").unwrap();
+        approve(&store, SLUG, Approval::AcceptEdits).unwrap();
         accept(&store, SLUG, "# Built\n").unwrap();
         // The session is told, to publish it with the line that files the PR under the issue.
         let p = claim(&store, SLUG).unwrap().prompt.unwrap();

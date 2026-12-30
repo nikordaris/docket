@@ -17,7 +17,10 @@
  *    is the signal.
  * 7. ready to verify: Claude stopped building and the item doc waits for your review.
  * 8. needs you: the work started but no session runs and nothing waits for review (reopen it or
- *    submit again). */
+ *    submit again).
+ *
+ * `flow::attention` in Rust is the same rules, for the orchestrator's tools: change both, and the
+ * cases in both tests. */
 import type { AgentState, Item, Progress } from "./api";
 
 export type Attention = "running" | "needs_you" | "blocked" | "verify" | "done";
