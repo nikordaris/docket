@@ -250,6 +250,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
         ]),
         Caller::Orchestrator => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
+            let title = json!({ "type": "string", "description": "What to call it, in the user's words (\"Web app\"). Docket makes its id from it: the `name` in the result, which the other tools take." });
+            let new_title = json!({ "type": "string", "description": "Call it this from now on. Its `name` stays." });
             let kind = json!({ "type": "string", "enum": ["source", "workspace"] });
             let docket = json!({ "type": "string", "description": "The docket's name, from list_dockets." });
             // Tools that act on one docket take it as `docket`.
@@ -341,23 +343,24 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 ),
                 tool(
                     "create_source",
-                    "Add a source to a docket from an enabled source plugin; it syncs right away. Names are unique \
+                    "Add a source to a docket from an enabled source plugin; it syncs right away. Titles are unique \
                      within the docket. Config keys come from list_plugins.",
                     on_docket(
                         json!({
-                            "name": name.clone(), "plugin": { "type": "string" }, "config": string_map("Settings, key to value."),
+                            "title": title.clone(), "plugin": { "type": "string" }, "config": string_map("Settings, key to value."),
                             "workspace": { "type": "string", "description": "The workspace its items are worked in, from list_workspaces. None: they only get a folder for notes." },
                         }),
-                        &["name", "plugin"],
+                        &["title", "plugin"],
                     ),
                 ),
                 tool(
                     "update_source",
-                    "Change some of a source's settings, or its workspace. Keys not named keep their values; the result is checked against the plugin. \
+                    "Change some of a source's settings, its workspace, or what it's called. Keys not named keep their values; the result is checked against the plugin. \
                      An item that's open stays in its workspace until its session ends.",
                     on_docket(
                         json!({
                             "name": { "type": "string" },
+                            "title": new_title.clone(),
                             "config": string_map("Settings to change."),
                             "workspace": { "type": "string", "description": "The workspace its items are worked in; \"\" for none." },
                         }),
@@ -387,21 +390,22 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                      sources at it.",
                     obj(
                         json!({
-                            "name": name.clone(),
+                            "title": title,
                             "plugin": { "type": "string" },
                             "config": string_map("Settings, key to value. Keys come from list_plugins."),
                         }),
-                        &["name", "plugin"],
+                        &["title", "plugin"],
                     ),
                 ),
                 tool(
                     "update_workspace",
-                    "Change which agent handles each stage (`plan`, `build`), or its plugin settings. New plugin settings delete \
+                    "Change what it's called, which agent handles each stage (`plan`, `build`), or its plugin settings. New plugin settings delete \
                      its checkout, worktrees included, and set it up again; refused while an item is open in it. What isn't \
                      named stays.",
                     obj(
                         json!({
                             "name": { "type": "string" },
+                            "title": new_title,
                             "agents": string_map("Stage to agent, from list_agents."),
                             "config": string_map("Plugin settings to change."),
                         }),
@@ -712,10 +716,13 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         }
         "create_source" => {
             let workspace = opt_str(args, "workspace").filter(|w| !w.is_empty());
-            to_value(inner.create_source(&docket()?, &str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?, workspace.as_deref())?)
+            to_value(inner.create_source(&docket()?, &str_arg(args, "title")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?, workspace.as_deref())?)
         }
         "update_source" => {
             let (d, n) = (docket()?, str_arg(args, "name")?);
+            if let Some(t) = opt_str(args, "title") {
+                inner.rename_source(&d, &n, &t)?;
+            }
             if let Some(w) = opt_str(args, "workspace") {
                 inner.set_source_workspace(&d, &n, Some(w.as_str()).filter(|w| !w.is_empty()))?;
             }
@@ -774,9 +781,12 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             to_value(crate::flow::add_comment(&inner.store, &slug()?, c, crate::flow::Author::Claude)?)
         }
         "list_workspaces" => to_value(inner.workspace_infos()?),
-        "create_workspace" => to_value(inner.create_workspace(&str_arg(args, "name")?, &str_arg(args, "plugin")?, map_arg(args, "config")?)?),
+        "create_workspace" => to_value(inner.create_workspace(&str_arg(args, "title")?, &str_arg(args, "plugin")?, map_arg(args, "config")?)?),
         "update_workspace" => {
             let n = str_arg(args, "name")?;
+            if let Some(t) = opt_str(args, "title") {
+                inner.rename_workspace(&n, &t)?;
+            }
             let rec = crate::workspace::set_agents(&inner.store, &n, map_arg(args, "agents")?).map_err(|e| e.to_string())?;
             let config = map_arg(args, "config")?;
             if config.is_empty() {
@@ -1355,9 +1365,9 @@ mod tests {
         crate::agent::ensure_defaults(&inner.store).unwrap();
         inner.store.enable(PluginKind::Source, "fake").unwrap();
 
-        assert!(run("create_workspace", json!({ "name": "site", "plugin": "fake" })).unwrap_err().contains("Repository"), "settings are checked");
-        run("create_workspace", json!({ "name": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
-        assert!(run("create_workspace", json!({ "name": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap_err().contains("already exists"));
+        assert!(run("create_workspace", json!({ "title": "site", "plugin": "fake" })).unwrap_err().contains("Repository"), "settings are checked");
+        run("create_workspace", json!({ "title": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
+        assert!(run("create_workspace", json!({ "title": "site", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap_err().contains("already exists"));
         let start = std::time::Instant::now();
         while run("list_workspaces", json!({})).unwrap()[0]["status"] != "ready" {
             assert!(start.elapsed() < Duration::from_secs(20), "set up in the background");
@@ -1372,13 +1382,21 @@ mod tests {
         assert!(file("workspace", "site", "workspace.json", "{}").is_err(), "Docket's record isn't one of the files");
         assert!(file("agent", "reviewer", "settings.json", "[]").is_err());
 
-        let src = json!({ "docket": "web", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" }, "workspace": "nope" });
+        let src = json!({ "docket": "web", "title": "prs", "plugin": "fake", "config": { "repo": "o/n" }, "workspace": "nope" });
         assert!(run("create_source", src.clone()).unwrap_err().contains("no workspace `nope`"));
         for d in ["web", "ops"] {
             let mut s = src.clone();
             (s["docket"], s["workspace"]) = (json!(d), json!("site"));
             assert_eq!(run("create_source", s).unwrap()["workspace"], "site");
         }
+        let made = run("create_source", json!({ "docket": "web", "title": "My Issues", "plugin": "fake", "workspace": "site", "config": { "repo": "o/n" } })).unwrap();
+        assert_eq!((&made["name"], &made["title"]), (&json!("my-issues"), &json!("My Issues")), "the result says the id");
+        let renamed = run("update_source", json!({ "docket": "web", "name": "my-issues", "title": "Bugs" })).unwrap();
+        assert_eq!((&renamed["name"], &renamed["title"]), (&json!("my-issues"), &json!("Bugs")));
+        run("update_workspace", json!({ "name": "site", "title": "The Site" })).unwrap();
+        assert_eq!(run("list_sources", json!({ "docket": "web" })).unwrap()[1]["workspaceTitle"], "The Site");
+        run("update_workspace", json!({ "name": "site", "title": "site" })).unwrap();
+        run("delete_source", json!({ "docket": "web", "name": "my-issues" })).unwrap();
         let w = run("list_workspaces", json!({})).unwrap();
         assert_eq!((&w[0]["usedBy"], &w[0]["agents"]["plan"]), (&json!(["source ops/prs", "source web/prs"]), &json!("reviewer")));
         assert!(run("remove_workspace", json!({ "name": "site" })).unwrap_err().contains("in use by source ops/prs, source web/prs"));
@@ -1450,7 +1468,7 @@ mod tests {
         assert_eq!(inner.store.read_item("manual-cccccccccccc").unwrap().unwrap().user_tags["x"], "y");
 
         inner.store.enable(PluginKind::Source, "fake").unwrap();
-        call(&inner, &o, "create_source", &json!({ "docket": "ops", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
+        call(&inner, &o, "create_source", &json!({ "docket": "ops", "title": "prs", "plugin": "fake", "config": { "repo": "o/n" } })).unwrap();
         assert!(call(&inner, &o, "list_sources", &json!({ "docket": "web" })).unwrap().as_array().unwrap().is_empty());
         assert!(call(&inner, &o, "delete_source", &json!({ "docket": "web", "name": "prs" })).unwrap_err().contains("no source"));
         assert!(inner.store.read_source("ops", "prs").unwrap().is_some());
@@ -1538,7 +1556,7 @@ mod tests {
     fn sources_are_checked_against_their_plugin() {
         let (_t, inner) = setup();
         let d = Caller::Orchestrator;
-        let make = json!({ "docket": "web", "name": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
+        let make = json!({ "docket": "web", "title": "prs", "plugin": "fake", "config": { "repo": "o/n" } });
         assert!(call(&inner, &d, "create_source", &make).unwrap_err().contains("not enabled"));
         inner.store.enable(PluginKind::Source, "fake").unwrap();
         let r = call(&inner, &d, "create_source", &make).unwrap();

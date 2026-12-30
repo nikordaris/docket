@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   listSources: vi.fn(),
   listPlugins: vi.fn(),
+  listWorkspaces: vi.fn(async () => []),
+  createSource: vi.fn(async () => "my-prs"),
+  renameSource: vi.fn(async () => {}),
+  setSourceWorkspace: vi.fn(async () => {}),
+  updateSourceConfig: vi.fn(async () => {}),
 }));
 vi.mock("./lib/api", () => ({ api }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -46,6 +51,36 @@ describe("SourcePage", () => {
     api.listPlugins.mockResolvedValue([]);
     render(<SourcePage docket="docket" name="gh" onOpen={vi.fn()} onDocket={vi.fn()} onGone={vi.fn()} />);
     await screen.findByText("This source no longer exists.");
+  });
+
+  const github = { id: "github", name: "GitHub", enabled: true, config: [] };
+
+  it("takes any name, and opens the source by the id made from it", async () => {
+    api.listSources.mockResolvedValue([]);
+    api.listPlugins.mockResolvedValue([github]);
+    const onOpen = vi.fn();
+    render(<SourcePage docket="docket" name={null} onOpen={onOpen} onDocket={vi.fn()} onGone={vi.fn()} />);
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "  " } });
+    expect((screen.getByText("Create") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(name, { target: { value: "My PRs " } });
+    fireEvent.click(screen.getByText("Create"));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith({ kind: "source", docket: "docket", name: "my-prs" }));
+    expect(api.createSource).toHaveBeenCalledWith("docket", "My PRs", "github", {}, null);
+  });
+
+  it("shows what you call it and its workspace, and renames it", async () => {
+    api.listSources.mockResolvedValue([source("my-prs", { title: "My PRs", workspace: "web", workspaceTitle: "Web app" })]);
+    api.listPlugins.mockResolvedValue([github]);
+    render(<SourcePage docket="docket" name="my-prs" onOpen={vi.fn()} onDocket={vi.fn()} onGone={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "My PRs" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Web app" })).toBeTruthy();
+    await waitFor(() => expect((screen.getByText("Edit") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Reviews" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => expect(api.renameSource).toHaveBeenCalledWith("docket", "my-prs", "Reviews"));
+    expect(api.setSourceWorkspace).not.toHaveBeenCalled();
   });
 
   it("points to Settings when no source plugin is enabled", async () => {

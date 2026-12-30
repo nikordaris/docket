@@ -10,7 +10,7 @@ nothing: `prepare` runs only when the item is opened.
 
 ```
 workspaces/<workspace>/
-  workspace.json        Docket's: {"name", "plugin", "config", "status", "error", "agents"}
+  workspace.json        Docket's: {"name", "title", "plugin", "config", "status", "error", "agents"}
   checkout/             the plugin's own folder (git: repo/, worktrees/<item slug>/)
   AGENTS.md, settings.json, rules/, skills/
                         the user's: how Claude works here (see docs/lifecycle.md)
@@ -44,8 +44,8 @@ A folder with a manifest and one program, in any language. `git/` is bundled, wi
 }
 ```
 
-- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. Workspace names follow the same
-  rule.
+- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. A workspace's folder name
+  follows the same rule; Docket makes it from whatever the user calls the workspace (`title`).
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
 - `config` lists the settings Docket asks for when you make a workspace. Each field has `key` and
   `label`, and optionally `type` (`text` or `choices` with `options`), `multiple`, `default`, `placeholder` and

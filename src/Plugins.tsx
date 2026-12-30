@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
+import { MAX_TITLE } from "./lib/names";
 import { PluginReview } from "./PluginReview";
 import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
 
+/** Ids you type yourself: dockets, agents and plugins. */
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The plugins of one kind: status and what uses them, with Review & enable, Disable, Edit (its folder's
@@ -237,7 +239,7 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source" / "New workspace": pick an enabled plugin, name it, fill in its settings. `children`
+/** "New source" / "New workspace": pick an enabled plugin, name it anything, fill in its settings. `children`
  * are more fields. */
 export function NewFromPlugin(props: {
   title: string;
@@ -245,7 +247,7 @@ export function NewFromPlugin(props: {
   namePlaceholder: string;
   /** Button label; defaults to "Create". */
   submitLabel?: string;
-  onCreate: (name: string, plugin: string, config: Record<string, string>) => Promise<void>;
+  onCreate: (title: string, plugin: string, config: Record<string, string>) => Promise<void>;
   onCancel: () => void;
   children?: ReactNode;
 }) {
@@ -278,21 +280,20 @@ export function NewFromPlugin(props: {
         </label>
         <label>
           Name
-          <input value={name} placeholder={props.namePlaceholder} onChange={(e) => setName(e.target.value.trim())} />
+          <input value={name} maxLength={MAX_TITLE} placeholder={props.namePlaceholder} onChange={(e) => setName(e.target.value)} />
         </label>
         {fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
         {props.children}
       </div>
-      {name && !NAME_RE.test(name) && <p className="warn">Lowercase letters, digits and dashes, starting with a letter.</p>}
       <div className="review-actions">
         <button
           className="primary"
-          disabled={busy || !NAME_RE.test(name) || missing(fields, config)}
+          disabled={busy || !name.trim() || missing(fields, config)}
           onClick={() => {
             setBusy(true);
-            props.onCreate(name, plugin, config).finally(() => setBusy(false));
+            props.onCreate(name.trim(), plugin, config).finally(() => setBusy(false));
           }}
         >
           {props.submitLabel ?? "Create"}
@@ -354,23 +355,31 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   );
 }
 
-/** Change an existing source's or workspace's settings. `note` says what saving does; `children` are more
+/** Change an existing source's or workspace's name (`name`: what it's called now) and settings. `note` says what saving does; `children` are more
  * fields. */
 export function EditConfig(props: {
   title: string;
+  name: string;
   fields: ConfigField[];
   config: Record<string, string>;
   note?: string;
-  onSave: (config: Record<string, string>) => Promise<void>;
+  /** `changed`: whether you changed any of the settings. */
+  onSave: (name: string, config: Record<string, string>, changed: boolean) => Promise<void>;
   onCancel: () => void;
   children?: ReactNode;
 }) {
-  const [config, setConfig] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
+  const [name, setName] = useState(props.name);
+  const [before] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
+  const [config, setConfig] = useState(before);
   const [busy, setBusy] = useState(false);
   return (
     <div className="review">
       <h3>{props.title}</h3>
       <div className="form">
+        <label>
+          Name
+          <input value={name} maxLength={MAX_TITLE} onChange={(e) => setName(e.target.value)} />
+        </label>
         {props.fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
@@ -380,10 +389,10 @@ export function EditConfig(props: {
       <div className="review-actions">
         <button
           className="primary"
-          disabled={busy || missing(props.fields, config)}
+          disabled={busy || !name.trim() || missing(props.fields, config)}
           onClick={() => {
             setBusy(true);
-            props.onSave(config).finally(() => setBusy(false));
+            props.onSave(name.trim(), config, Object.keys(config).some((k) => config[k] !== before[k])).finally(() => setBusy(false));
           }}
         >
           Save

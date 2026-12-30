@@ -9,6 +9,7 @@
 //! Two dockets can have sources that list the same issue or PR (one fixes it, another tracks it).
 //! Each keeps its own copy of the item, with its own session. Deleting a docket deletes its items,
 //! sources, folder and sessions, and is refused while any of its items has a session. Workspaces stay.
+use crate::names;
 use crate::plugin;
 use crate::source::{self, SourceError};
 use crate::store::{ItemRecord, PluginKind, SourceRecord, Status, Store, DocketRecord, WorkspaceRecord, write_atomic};
@@ -83,37 +84,47 @@ fn update_sources<T>(store: &Store, ws: &str, f: impl FnOnce(&mut Vec<SourceReco
     Ok(out)
 }
 
-/// Add a source to a docket, its items worked in `workspace`. Checks the name, that the plugin is
-/// enabled, the settings, and that the workspace exists.
+/// Add a source called `title` to a docket, its items worked in `workspace`. Its id is made from the
+/// title (`names.rs`). Checks that no source there is called that, that the plugin is enabled, the
+/// settings, and that the workspace exists.
 pub fn add_source(
     store: &Store,
     ws: &str,
-    name: &str,
+    title: &str,
     plugin: &str,
     config: BTreeMap<String, String>,
     workspace: Option<&str>,
 ) -> Result<SourceRecord, DocketError> {
-    if !valid_name(name) {
-        return Err(DocketError::BadName(name.into()));
-    }
+    let title = names::clean(title).map_err(DocketError::Config)?;
     let m = source::load_manifest(&store.source_plugin_dir(plugin)).map_err(|e| DocketError::Manifest(e.to_string()))?;
     if !store.is_enabled_of(PluginKind::Source, plugin)? {
         return Err(DocketError::Disabled(plugin.into()));
     }
     let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
     workspace.map(|w| workspace::read(store, w)).transpose()?;
-    let rec = SourceRecord { name: name.into(), plugin: plugin.into(), config, paused: false, workspace: workspace.map(Into::into) };
-    let taken = update_sources(store, ws, |list| {
-        let taken = list.iter().any(|s| s.name == name);
-        if !taken {
-            list.push(rec.clone());
+    update_sources(store, ws, |list| {
+        if list.iter().any(|s| names::same(s.label(), &title)) {
+            return Err(DocketError::Exists(format!("source {title} in docket {ws}")));
         }
-        taken
-    })?;
-    if taken {
-        return Err(DocketError::Exists(format!("source {name} in docket {ws}")));
-    }
-    Ok(rec)
+        let name = names::id_for(&title, "source", |id| list.iter().any(|s| s.name == id));
+        let title = names::title_for(&title, &name);
+        let rec = SourceRecord { name, title, plugin: plugin.into(), config, paused: false, workspace: workspace.map(Into::into) };
+        list.push(rec.clone());
+        Ok(rec)
+    })?
+}
+
+/// Call a source something else. Its id stays, so its items do too.
+pub fn rename_source(store: &Store, ws: &str, name: &str, title: &str) -> Result<SourceRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
+    update_sources(store, ws, |list| {
+        if list.iter().any(|s| s.name != name && names::same(s.label(), &title)) {
+            return Err(DocketError::Exists(format!("source {title} in docket {ws}")));
+        }
+        let s = list.iter_mut().find(|s| s.name == name).ok_or_else(|| DocketError::NoSource(ws.into(), name.into()))?;
+        s.title = names::title_for(&title, name);
+        Ok(s.clone())
+    })?
 }
 
 /// Pause or resume a docket's source.
@@ -490,8 +501,19 @@ esac
         // Same name in another docket is fine; twice in one is not.
         add_source(&store, "b", "prs", "fake", cfg.clone(), None).unwrap();
         assert!(matches!(add_source(&store, "b", "prs", "fake", cfg.clone(), None), Err(DocketError::Exists(_))));
+        let s = add_source(&store, "b", "My PRs (work)", "fake", cfg.clone(), None).unwrap();
+        assert_eq!((s.name.as_str(), s.label()), ("my-prs-work", "My PRs (work)"));
+        assert!(matches!(add_source(&store, "b", "my prs (WORK)", "fake", cfg.clone(), None), Err(DocketError::Exists(_))));
+        assert_eq!(add_source(&store, "b", "My PRs: work", "fake", cfg.clone(), None).unwrap().name, "my-prs-work-2");
+        assert!(matches!(rename_source(&store, "b", "my-prs-work", "prs"), Err(DocketError::Exists(_))));
+        let r = rename_source(&store, "b", "my-prs-work", "Reviews").unwrap();
+        assert_eq!((r.name.as_str(), r.label()), ("my-prs-work", "Reviews"), "only the title changes");
+        assert!(matches!(rename_source(&store, "b", "gone", "X"), Err(DocketError::NoSource(..))));
+        for n in ["my-prs-work", "my-prs-work-2"] {
+            remove_source(&store, "b", n).unwrap();
+        }
         assert!(matches!(add_source(&store, "nope", "prs", "fake", cfg.clone(), None), Err(DocketError::NoDocket(_))));
-        assert!(matches!(add_source(&store, "b", "Bad", "fake", cfg.clone(), None), Err(DocketError::BadName(_))));
+        assert!(matches!(add_source(&store, "b", " ", "fake", cfg.clone(), None), Err(DocketError::Config(_))));
         assert_eq!(store.list_sources().unwrap().iter().map(|(w, s)| format!("{w}/{}", s.name)).collect::<Vec<_>>(), ["a/prs", "b/prs"]);
         set_source_paused(&store, "b", "prs", true).unwrap();
         assert!(store.read_source("b", "prs").unwrap().unwrap().paused);

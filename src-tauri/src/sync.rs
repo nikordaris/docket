@@ -165,6 +165,7 @@ pub mod tests {
         let mut f = store.read_sources(ws).unwrap();
         f.sources.push(crate::store::SourceRecord {
             name: name.into(),
+            title: None,
             plugin: "fake".into(),
             config: [("repo".to_string(), "o/n".to_string())].into(),
             paused: false,

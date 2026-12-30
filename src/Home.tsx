@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type SourceInfo, type Workspace } from "./lib/api";
+import { titleOf, workspaceOf } from "./lib/names";
 import { docketDot, sourceDot } from "./lib/dots";
 
 /** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it. */
@@ -52,7 +53,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
                 {" "}
                 · {count((i) => i.docket?.name === d.name && i.status === "triage")} to triage ·{" "}
                 {count((i) => i.docket?.name === d.name && isActive(i.status))} active ·{" "}
-                {[...new Set(sources.filter((s) => s.docket === d.name && s.workspace).map((s) => s.workspace))].join(", ") || "no workspace"}
+                {[...new Set(sources.filter((s) => s.docket === d.name && s.workspace).map(workspaceOf))].join(", ") || "no workspace"}
               </span>
             </h3>
             <ul className="home-list">
@@ -61,7 +62,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
                 .map((s) => (
                   <li key={s.name} onClick={() => onOpen({ kind: "source", docket: d.name, name: s.name })}>
                     <span className={`dot ${sourceDot(s)}`} />
-                    {s.name}
+                    {titleOf(s)}
                     <span className="muted">
                       {" "}
                       · {s.plugin}

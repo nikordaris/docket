@@ -5,8 +5,9 @@
 // and its sessions, next to the status you set. An item whose session or one of its tasks waits on
 // a dialog also gets a "needs you" line per blocked session, with Claude's reason.
 
-import { useEffect, useMemo, useState } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags } from "./lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type SourceInfo, type Status, type Tags } from "./lib/api";
+import { sourceTitle } from "./lib/names";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 
@@ -50,12 +51,15 @@ function loadCollapsed(): Set<string> {
   }
 }
 
+const NO_SOURCES: SourceInfo[] = [];
+
 /** The queue: every docket as a group with its items under it. A group's header opens that docket
  * (its page, its Claude session and a shell in its folder); its chevron folds the group. Old items
  * in no docket are a group of their own at the end. The filters apply to every group. */
 export function Queue({
   items,
   dockets,
+  sources: allSources = NO_SOURCES,
   dots = {},
   docket,
   onDocket,
@@ -68,6 +72,8 @@ export function Queue({
 }: {
   items: Item[];
   dockets: Docket[];
+  /** What the sources are called; items name theirs by id. */
+  sources?: SourceInfo[];
   /** Each docket's status dot (`docketDot`); `ok` until known. */
   dots?: Record<string, string>;
   /** The current docket: a name, [`NO_DOCKET`], or [`ALL_DOCKETS`] when there's none. */
@@ -108,15 +114,16 @@ export function Queue({
     if (openDocket) setFolded(openDocket, false);
   }, [openDocket]);
 
-  const sources = useMemo(() => [...new Set(items.map((i) => i.source))].sort(), [items]);
+  const sourceOf = useCallback((i: Item) => sourceTitle(allSources, i.docket?.name, i.source), [allSources]);
+  const sources = useMemo(() => [...new Set(items.map(sourceOf))].sort(), [items, sourceOf]);
   const visible = useMemo(() => {
     const q = tag.trim().toLowerCase();
     return items
       .filter((i) => (statusPick === ACTIVE ? isActive(i.status) : statusPick === EVERY || i.status === statusPick))
-      .filter((i) => !source || i.source === source)
+      .filter((i) => !source || sourceOf(i) === source)
       .filter((i) => !q || Object.entries(effectiveTags(i)).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [items, source, tag, statusPick]);
+  }, [items, source, sourceOf, tag, statusPick]);
   const count = (s: Status) => items.filter((i) => i.status === s).length;
 
   const groups: { key: string; name: string; dot: string | null }[] = [
@@ -134,7 +141,7 @@ export function Queue({
           <span className="when">{ago(i.updatedAt)}</span>
         </div>
         <div className="row2">
-          <span className="src">{i.source}</span>
+          <span className="src">{sourceOf(i)}</span>
           <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
           {att && att !== "done" && <span className={`badge attention ${att}`}>{ATTENTION_LABEL[att].toLowerCase()}</span>}
           {i.sourceState === "closed" && (

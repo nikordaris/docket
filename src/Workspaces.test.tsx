@@ -24,7 +24,8 @@ const api = vi.hoisted(() => ({
   listAgents: vi.fn(),
   setWorkspaceAgents: vi.fn(async () => {}),
   configFile: vi.fn(async (_o: string, n: string, p: string) => `/dk/workspaces/${n}/${p}`),
-  createWorkspace: vi.fn(async () => {}),
+  createWorkspace: vi.fn(async () => "web"),
+  renameWorkspace: vi.fn(async () => {}),
   updateWorkspaceConfig: vi.fn(async () => {}),
   retryWorkspace: vi.fn(),
   removeWorkspace: vi.fn(async () => {}),
@@ -60,6 +61,19 @@ describe("WorkspacePage", () => {
     await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
   });
 
+  it("renames one without setting its checkout up again", async () => {
+    api.listWorkspaces.mockResolvedValue([{ ...code, title: "The code" }]);
+    render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
+    expect(await screen.findByRole("heading", { name: "The code" })).toBeTruthy();
+    await waitFor(() => expect((screen.getByText("Edit") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Web app" } });
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => expect(api.renameWorkspace).toHaveBeenCalledWith("code", "Web app"));
+    await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
+    expect(api.updateWorkspaceConfig).not.toHaveBeenCalled();
+  });
+
   it("gives a stage to another agent, one Docket doesn't run yet included", async () => {
     api.listWorkspaces.mockResolvedValue([{ ...code, agents: { plan: "build", build: "build", review: "build" } }]);
     render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
@@ -86,10 +100,10 @@ describe("WorkspacesSection", () => {
     render(<WorkspacesSection onOpen={() => {}} />);
     await screen.findByText("code");
     fireEvent.click(screen.getByRole("button", { name: "Add workspace" }));
-    fireEvent.change(screen.getByPlaceholderText("e.g. web, api"), { target: { value: "web" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g. Web app"), { target: { value: "Web app" } });
     fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "o/r" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledWith("web", "git", { repo: "o/r" }));
+    await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledWith("Web app", "git", { repo: "o/r" }));
   });
 
   it("shows a failed add, and keeps the form", async () => {
@@ -97,7 +111,7 @@ describe("WorkspacesSection", () => {
     render(<WorkspacesSection onOpen={() => {}} />);
     await screen.findByText("code");
     fireEvent.click(screen.getByRole("button", { name: "Add workspace" }));
-    fireEvent.change(screen.getByPlaceholderText("e.g. web, api"), { target: { value: "web" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g. Web app"), { target: { value: "Web app" } });
     fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "o/r" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(await screen.findByText("a workspace named web already exists")).toBeTruthy();

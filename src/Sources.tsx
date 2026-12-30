@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { removeSource } from "./lib/removeSource";
 import { api, type Page, type Docket, type PluginInfo, type SourceInfo } from "./lib/api";
 import { sourceDot } from "./lib/dots";
+import { titleOf, workspaceOf } from "./lib/names";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 import { WorkspacePicker } from "./Workspaces";
 
@@ -35,10 +36,9 @@ export function SourcePage({
   }, []);
   useEffect(() => {
     load();
-    const un = listen("sources-changed", load);
-    return () => {
-      un.then((u) => u());
-    };
+    // A workspace can be renamed.
+    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
+    return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
   useEffect(() => {
     setError(null);
@@ -63,11 +63,11 @@ export function SourcePage({
           <NewFromPlugin
             title={`New source in ${docket}`}
             plugins={plugins}
-            namePlaceholder="e.g. docket-github"
-            onCreate={(n, plugin, config) =>
+            namePlaceholder="e.g. My GitHub PRs"
+            onCreate={(title, plugin, config) =>
               api
-                .createSource(docket, n, plugin, config, workspace)
-                .then(() => onOpen({ kind: "source", docket, name: n }))
+                .createSource(docket, title, plugin, config, workspace)
+                .then((created) => onOpen({ kind: "source", docket, name: created }))
                 .catch(fail)
             }
             onCancel={onGone}
@@ -96,7 +96,7 @@ export function SourcePage({
   return (
     <div className="page">
       <div className="sources-head">
-        <h2>{s.name}</h2>
+        <h2>{titleOf(s)}</h2>
         <div className="actions">
           {s.pluginReady && !s.paused && <button onClick={() => api.syncNow(docket, s.name).then(load).catch(fail)}>Sync now</button>}
           <button
@@ -111,7 +111,7 @@ export function SourcePage({
           <button onClick={() => api.setSourcePaused(docket, s.name, !s.paused).then(load).catch(fail)}>{s.paused ? "Resume" : "Pause"}</button>
           <button
             onClick={() =>
-              removeSource(docket, s.name)
+              removeSource(s)
                 .then((done) => done && onGone())
                 .catch(fail)
             }
@@ -123,12 +123,14 @@ export function SourcePage({
       {error && <p className="error">{error}</p>}
       {editing && plugin && (
         <EditConfig
-          title={`Edit ${s.name}`}
+          title={`Edit ${titleOf(s)}`}
+          name={titleOf(s)}
           fields={plugin.config}
           config={s.config}
           note={`${s.paused ? "It stays paused." : "It syncs again with the new settings."} Items you've already opened stay in the workspace they were opened in.`}
-          onSave={(config) =>
-            (workspace === s.workspace ? Promise.resolve() : api.setSourceWorkspace(docket, s.name, workspace))
+          onSave={(title, config) =>
+            (title === titleOf(s) ? Promise.resolve() : api.renameSource(docket, s.name, title))
+              .then(() => (workspace === s.workspace ? undefined : api.setSourceWorkspace(docket, s.name, workspace)))
               .then(() => api.updateSourceConfig(docket, s.name, config))
               .then(() => {
                 setEditing(false);
@@ -157,7 +159,7 @@ export function SourcePage({
         <dd>
           {s.workspace ? (
             <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
-              {s.workspace}
+              {workspaceOf(s)}
             </button>
           ) : (
             "None"
@@ -224,7 +226,7 @@ export function SourcesTable({
               <td>
                 <button className="link row-name" onClick={() => onOpen(page)}>
                   <span className={`dot ${sourceDot(s)}`} />
-                  <strong>{s.name}</strong>
+                  <strong>{titleOf(s)}</strong>
                 </button>
                 <div className="muted">
                   {showDocket && `in ${s.docket} · `}
@@ -238,7 +240,7 @@ export function SourcesTable({
               <td>
                 {s.workspace ? (
                   <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
-                    {s.workspace}
+                    {workspaceOf(s)}
                   </button>
                 ) : (
                   <span className="muted">None</span>
@@ -267,7 +269,7 @@ export function SourcesTable({
                     <button onClick={() => run(api.setSourcePaused(s.docket, s.name, !s.paused))}>{s.paused ? "Resume" : "Pause"}</button>
                   </>
                 )}
-                <button onClick={() => run(removeSource(s.docket, s.name))}>Remove</button>
+                <button onClick={() => run(removeSource(s))}>Remove</button>
               </td>
             </tr>
           );

@@ -10,6 +10,9 @@ configured, each as a folder of files in `~/.docket`:
 | **Agent** | what a session is for and what it may do | `agents/<name>/` | [`agent.rs`](../src-tauri/src/agent.rs) |
 | **Plugin** | how to read a service (source plugin) or set up a place to work (workspace plugin) | `source-plugins/<id>/`, `workspace-plugins/<id>/` | the `README.md` in each folder |
 
+A workspace's folder and a source's `name` are ids Docket makes from what you call them: "Web app" is
+`web-app`. The record keeps your name as `title`, which you can change; the id stays.
+
 Docket's own code does what must always happen: versions of the docs, comments, permission modes, the
 sandbox, and what a button changes in Docket. What the session does next is yours, through events.
 
