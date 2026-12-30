@@ -3,7 +3,6 @@ import type { Page } from "./lib/api";
 import { AgentsSection } from "./Agents";
 import { PluginsSection } from "./Plugins";
 import { ToolsSection } from "./Setup";
-import { SourcesSection } from "./Sources";
 import { Term } from "./Term";
 import { WorkspacesSection } from "./Workspaces";
 
@@ -15,19 +14,19 @@ export type AgentSessionState =
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-const SECTIONS = { sources: "Docket sources", workspaces: "Workspaces", agents: "Agents", plugins: "Plugins", tools: "Tools" };
+const SECTIONS = { workspaces: "Workspaces", agents: "Agents", plugins: "Plugins", tools: "Tools" };
 type Section = keyof typeof SECTIONS;
 const STORE = "docket.settings.section";
 
 /** Have Settings open on `section` next time. */
 export const pickSection = (section: Section) => localStorage.setItem(STORE, section);
 
-/** Settings: Docket's four kinds of configuration, and the tools it runs, one at a time. The
+/** Settings: the workspaces, agents and plugins, and the tools Docket runs, one at a time. The
  * orchestrator, in the Claude panel, can change all of it too. `onFile` opens a file in the editor. */
 export function SettingsPage({ onOpen, onFile }: { onOpen: (p: Page) => void; onFile: (path: string) => void }) {
   const [section, setSection] = useState<Section>(() => {
     const s = localStorage.getItem(STORE);
-    return s && s in SECTIONS ? (s as Section) : "sources";
+    return s && s in SECTIONS ? (s as Section) : "workspaces";
   });
   return (
     <div className="page">
@@ -47,7 +46,6 @@ export function SettingsPage({ onOpen, onFile }: { onOpen: (p: Page) => void; on
           </button>
         ))}
       </nav>
-      {section === "sources" && <SourcesSection onOpen={onOpen} />}
       {section === "workspaces" && <WorkspacesSection onOpen={onOpen} />}
       {section === "agents" && <AgentsSection onFile={onFile} />}
       {section === "plugins" && <PluginsSection onFile={onFile} />}

@@ -1,13 +1,15 @@
-// The queue: every docket as a foldable group with its items under it. Clicking a docket's header
-// opens its page: its sources and workspaces, its Claude session, and a shell in its folder.
+// The queue: every workspace, its dockets as foldable groups, and their items. Clicking a workspace's
+// or a docket's header opens its page; the + on a workspace adds a docket to it.
 // Active items (triage, todo, in progress) show by default, and the status filter applies to
 // every group. Each row shows the item's attention status (`lib/attention.ts`), from its progress
 // and its sessions, next to the status you set. An item whose session or one of its tasks waits on
 // a dialog also gets a "needs you" line per blocked session, with Claude's reason.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type SourceInfo, type Status, type Tags } from "./lib/api";
-import { sourceTitle, titleOf } from "./lib/names";
+import { useEffect, useMemo, useState } from "react";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
+import { docketDot, workspaceDot } from "./lib/dots";
+import { titleOf } from "./lib/names";
+import { sourceLabel } from "./lib/tabs";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 
@@ -41,7 +43,7 @@ function ago(iso: string): string {
   return `${Math.round(m / 1440)}d`;
 }
 
-/** The dockets collapsed in the queue, remembered across restarts. */
+/** The dockets collapsed in the queue (and workspaces, as `workspace:<name>`), remembered across restarts. */
 const COLLAPSED_KEY = "docket.collapsed";
 function loadCollapsed(): Set<string> {
   try {
@@ -51,18 +53,20 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-const NO_SOURCES: SourceInfo[] = [];
+const workspaceKey = (name: string) => `workspace:${name}`;
 
-/** The queue: every docket as a group with its items under it. A group's header opens that docket
- * (its page, its Claude session and a shell in its folder); its chevron folds the group. Old items
- * in no docket are a group of their own at the end. The filters apply to every group. */
+/** The queue: each workspace with its dockets, and each docket with its items. A header opens its
+ * workspace's or docket's page; its chevron folds it. Old items in no docket are a group of their own
+ * at the end. The filters apply to every group. */
 export function Queue({
   items,
+  workspaces,
   dockets,
-  sources: allSources = NO_SOURCES,
-  dots = {},
   docket,
   onDocket,
+  workspace = null,
+  onWorkspace,
+  onNewDocket,
   selected,
   onSelect,
   home,
@@ -71,15 +75,17 @@ export function Queue({
   progress = {},
 }: {
   items: Item[];
+  workspaces: Workspace[];
   dockets: Docket[];
-  /** What the sources are called; items name theirs by id. */
-  sources?: SourceInfo[];
-  /** Each docket's status dot (`docketDot`); `ok` until known. */
-  dots?: Record<string, string>;
   /** The current docket: a name, [`NO_DOCKET`], or [`ALL_DOCKETS`] when there's none. */
   docket: string;
   /** Open a docket's context (a name or [`NO_DOCKET`]). */
   onDocket: (d: string) => void;
+  /** The workspace whose page is shown, if one is. */
+  workspace?: string | null;
+  onWorkspace: (name: string) => void;
+  /** Add a docket to a workspace. */
+  onNewDocket: (workspace: string) => void;
   selected: string | null;
   /** Whether the current docket's context is what's shown (so its header is selected). */
   home: boolean;
@@ -92,7 +98,6 @@ export function Queue({
   /** Each item's progress by slug, for its attention status. */
   progress?: Record<string, Progress>;
 }) {
-  const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
   const [statusPick, setStatusPick] = useState<string>(ACTIVE);
   const [editing, setEditing] = useState<string | null>(null);
@@ -107,29 +112,25 @@ export function Queue({
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
       return next;
     });
-  // The docket of what's open stays unfolded.
+  // The docket of what's open stays unfolded, and so does its workspace.
   const selectedDocket = items.find((i) => i.slug === selected)?.docket?.name ?? (selected ? NO_DOCKET : null);
   const openDocket = selectedDocket ?? (docket === ALL_DOCKETS ? null : docket);
+  const openWorkspace = dockets.find((d) => d.name === openDocket)?.workspace ?? null;
   useEffect(() => {
     if (openDocket) setFolded(openDocket, false);
-  }, [openDocket]);
+    if (openWorkspace) setFolded(workspaceKey(openWorkspace), false);
+  }, [openDocket, openWorkspace]);
 
-  const sourceOf = useCallback((i: Item) => sourceTitle(allSources, i.docket?.name, i.source), [allSources]);
-  const sources = useMemo(() => [...new Set(items.map(sourceOf))].sort(), [items, sourceOf]);
   const visible = useMemo(() => {
     const q = tag.trim().toLowerCase();
     return items
       .filter((i) => (statusPick === ACTIVE ? isActive(i.status) : statusPick === EVERY || i.status === statusPick))
-      .filter((i) => !source || sourceOf(i) === source)
       .filter((i) => !q || Object.entries(effectiveTags(i)).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [items, source, sourceOf, tag, statusPick]);
+  }, [items, tag, statusPick]);
   const count = (s: Status) => items.filter((i) => i.status === s).length;
 
-  const groups: { key: string; name: string; dot: string | null }[] = [
-    ...[...dockets].sort((a, b) => titleOf(a).localeCompare(titleOf(b))).map((d) => ({ key: d.name, name: titleOf(d), dot: dots[d.name] ?? "ok" })),
-    ...(items.some((i) => !i.docket) ? [{ key: NO_DOCKET, name: "No docket", dot: null }] : []),
-  ];
+  const byTitle = (a: { name: string; title?: string }, b: { name: string; title?: string }) => titleOf(a).localeCompare(titleOf(b));
   const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);
 
   const row = (i: Item) => {
@@ -141,7 +142,7 @@ export function Queue({
           <span className="when">{ago(i.updatedAt)}</span>
         </div>
         <div className="row2">
-          <span className="src">{sourceOf(i)}</span>
+          <span className="src">{sourceLabel(i)}</span>
           <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
           {att && att !== "done" && <span className={`badge attention ${att}`}>{ATTENTION_LABEL[att].toLowerCase()}</span>}
           {i.sourceState === "closed" && (
@@ -205,15 +206,63 @@ export function Queue({
     );
   };
 
+  const foldButton = (key: string, name: string) => {
+    const folded = collapsed.has(key);
+    return (
+      <button
+        className="fold"
+        aria-label={folded ? `Expand ${name}` : `Collapse ${name}`}
+        aria-expanded={!folded}
+        onClick={(e) => {
+          e.stopPropagation();
+          setFolded(key, !folded);
+        }}
+      >
+        {folded ? "▸" : "▾"}
+      </button>
+    );
+  };
+
+  /** A docket (`null`: the old items in none) with its items. */
+  const group = (key: string, name: string, d: Docket | null) => {
+    const all = items.filter(inGroup(key));
+    const shown = visible.filter(inGroup(key));
+    const current = home && docket === key;
+    const triage = all.filter((i) => i.status === "triage").length;
+    const dot = d ? docketDot(d) : "ok";
+    return (
+      <section key={key} className="group" aria-label={name}>
+        <div
+          className={`group-head ${current ? "sel" : ""}`}
+          aria-current={current ? "page" : undefined}
+          onClick={() => {
+            setFolded(key, false);
+            onDocket(key);
+          }}
+        >
+          {foldButton(key, name)}
+          <span className="home-icon" aria-hidden>
+            {d ? name.slice(0, 1).toUpperCase() : "∗"}
+          </span>
+          <span className="title">{name}</span>
+          {dot !== "ok" && <span className={`dot ${dot}`} title={d?.paused ? "Paused" : (d?.status.lastError ?? `Plugin ${d?.plugin} is off`)} />}
+          <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>
+        </div>
+        {!collapsed.has(key) && (
+          <ul>
+            {shown.map(row)}
+            {shown.length === 0 && (
+              <li className="empty">{all.length ? "Nothing matches the filters." : d?.status.lastSync ? "Nothing here." : "Nothing here yet."}</li>
+            )}
+          </ul>
+        )}
+      </section>
+    );
+  };
+
   return (
     <aside className="queue">
       <div className="queue-filters" hidden={!showFilters}>
-        <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by source">
-          <option value="">All sources</option>
-          {sources.map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
         <input placeholder="Filter tags (repo=, jira…)" value={tag} onChange={(e) => setTag(e.target.value)} />
         <select value={statusPick} onChange={(e) => setStatusPick(e.target.value)} aria-label="Filter by status">
           <option value={ACTIVE}>Active (triage, todo, in progress)</option>
@@ -227,52 +276,46 @@ export function Queue({
         </select>
       </div>
       <div className="queue-list">
-        {groups.map((g) => {
-          const all = items.filter(inGroup(g.key));
-          const shown = visible.filter(inGroup(g.key));
-          const folded = collapsed.has(g.key);
-          const current = home && docket === g.key;
-          const triage = all.filter((i) => i.status === "triage").length;
+        {[...workspaces].sort(byTitle).map((w) => {
+          const key = workspaceKey(w.name);
+          const name = titleOf(w);
+          const folded = collapsed.has(key);
+          const current = workspace === w.name;
+          const mine = dockets.filter((d) => d.workspace === w.name).sort(byTitle);
           return (
-            <section key={g.key} className="group" aria-label={g.name}>
+            <section key={key} className="workspace" aria-label={`Workspace ${name}`}>
               <div
-                className={`group-head ${current ? "sel" : ""}`}
+                className={`workspace-head ${current ? "sel" : ""}`}
                 aria-current={current ? "page" : undefined}
                 onClick={() => {
-                  setFolded(g.key, false);
-                  onDocket(g.key);
+                  setFolded(key, false);
+                  onWorkspace(w.name);
                 }}
               >
+                {foldButton(key, `workspace ${name}`)}
+                <span className="title" title={w.folder}>
+                  {name}
+                </span>
+                {w.problem && <span className={`dot ${workspaceDot(w)}`} title={w.problem} />}
                 <button
-                  className="fold"
-                  aria-label={folded ? `Expand ${g.name}` : `Collapse ${g.name}`}
-                  aria-expanded={!folded}
+                  className="link new-docket"
+                  aria-label={`New docket in ${name}`}
+                  title={`New docket in ${name}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setFolded(g.key, !folded);
+                    onNewDocket(w.name);
                   }}
                 >
-                  {folded ? "▸" : "▾"}
+                  +
                 </button>
-                <span className="home-icon" aria-hidden>
-                  {g.key === NO_DOCKET ? "∗" : g.name.slice(0, 1).toUpperCase()}
-                </span>
-                <span className="title">{g.name}</span>
-                {g.dot && g.dot !== "ok" && <span className={`dot ${g.dot}`} title="A workspace has a problem" />}
-                <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>
               </div>
-              {!folded && (
-                <ul>
-                  {shown.map(row)}
-                  {shown.length === 0 && (
-                    <li className="empty">{all.length ? "Nothing matches the filters." : "Nothing here yet. Add a source on its page."}</li>
-                  )}
-                </ul>
-              )}
+              {!folded && mine.map((d) => group(d.name, titleOf(d), d))}
+              {!folded && !mine.length && <p className="queue-empty muted">No dockets yet. Add one with + to bring in items.</p>}
             </section>
           );
         })}
-        {groups.length === 0 && <p className="queue-empty muted">No dockets yet. Make one with + above.</p>}
+        {items.some((i) => !i.docket) && group(NO_DOCKET, "No docket", null)}
+        {workspaces.length === 0 && <p className="queue-empty muted">No workspaces yet. Add one with + above.</p>}
       </div>
     </aside>
   );

@@ -59,11 +59,10 @@ fails, the app you have stays. It all happens in a checkout of its own, so your 
 
 ## Concepts
 
-- A **docket** is a queue of work items. **Sources** fill it: a source plugin plus settings, such as the GitHub plugin
-  with `repo=owner/name` and "issues assigned to me".
-- A **workspace** is a folder of yours where a source's items are worked on, and how Claude works there: instructions,
-  rules, skills, permissions. If it's a git repo, Docket gives each item its own worktree with your local `git`.
-  Sources in several dockets can share one.
+- A **workspace** is a folder of yours where items are worked on, and how Claude works there: instructions, rules,
+  skills, permissions. If it's a git repo, Docket gives each item its own worktree with your local `git`.
+- A **docket** is a queue of work items in a workspace. A source plugin fills it, by its settings, such as the GitHub
+  plugin with `repo=owner/name` and "issues assigned to me". A workspace can have several.
 - An **agent** says what a session is for and what it may do, in Claude Code's own formats. A workspace picks one,
   which takes an item from plan to review.
 - **Plugins** bring items from a service into dockets. You review and enable one in **Settings**, which also checks
@@ -84,7 +83,7 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 
 | Where | What | Doc |
 | --- | --- | --- |
-| `src-tauri/src/` | The Rust side: store, dockets, sources, sessions, MCP, Tauri commands | [`lib.rs`](src-tauri/src/lib.rs) has the module map; each file's `//!` comment |
+| `src-tauri/src/` | The Rust side: store, workspaces, dockets, sessions, MCP, Tauri commands | [`lib.rs`](src-tauri/src/lib.rs) has the module map; each file's `//!` comment |
 | `src/` | The React UI | each component's header comment; the API in [`src/lib/api.ts`](src/lib/api.ts) |
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
 | `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
@@ -107,12 +106,11 @@ Some topics:
 
 1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
    enable the GitHub plugin under Settings → Plugins.
-2. Settings → Workspaces → Add workspace: choose a folder you have, such as your clone of `owner/docket`, and give it
+2. `+` at the top of the queue: choose a folder you have, such as your clone of `owner/docket`, and give the workspace
    any name, e.g. "Docket code".
-3. `+` at the top of the queue → any name (e.g. "Docket"). On its page, Add source: any name, `owner/name`, what becomes
-   a work item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues), and the workspace.
-   Items appear in the docket within a minute. Without a workspace, each item still gets its own folder of local files,
-   which is fine for work that isn't code. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
+3. `+` next to the workspace: any name for the docket (e.g. "My PRs"), the plugin, `owner/name`, and what becomes a work
+   item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear within a
+   minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
 4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
    then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; approve it
    with one of Claude's own choices ("Yes, auto-accept edits" by default), and the session builds it. PR items get a worktree on the PR branch, and

@@ -79,8 +79,8 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          item selected, if any. Don't rely on an earlier answer; the user moves around.\n\n\
          ## Dockets\n\n\
          Each docket is a folder in `{dockets}/<name>/`:\n\n\
-         - `sources.json`: what fills the docket, `{{\"sources\": [...]}}`, each with `name`, `plugin` (a folder in \
-         `{root}/source-plugins/`), `config`, `paused` and `workspace` (where its items are worked in).\n\
+         - `docket.json`: the `workspace` it's in, and what fills it: `plugin` (a folder in `{root}/source-plugins/`), its \
+         `config`, and `paused`.\n\
          - `items/<slug>/`: each item's folder: `item.json` (a copy of the item: `slug`, `source`, `id`, `title`, \
          `updatedAt`, `tags` from the source, `userTags` (the user's; they win over `tags`), `payload`, `status` \
          (Docket's own: `triage`, `todo`, `in_progress`, `done`, or `declined`, an archive the user can revive \
@@ -90,8 +90,8 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          edit it.\n\
          ## Workspaces and agents\n\n\
          A workspace is a folder the user already has, such as their checkout of a repo, and how items are worked in it. In a \
-         git repo Docket makes each open item a worktree with the user's git, and their own checkout stays as it is. Sources in \
-         any docket can share one. `{workspaces}/<name>/` holds what Docket keeps about it:\n\n\
+         git repo Docket makes each open item a worktree with the user's git, and their own checkout stays as it is. Each \
+         docket is in one workspace, which can have several. `{workspaces}/<name>/` holds what Docket keeps about it:\n\n\
          - `workspace.json`: its `folder`, and `agents`: the agent that works on its items (`build`).\n\
          - `settings.json`: Claude settings layered on the agent's. A permission rule here replaces the agent's rule with the same text.\n\
          - `AGENTS.md`, `rules/`, `skills/`: guidance for its sessions. `skills/on-<event>/SKILL.md` says what a button in \
@@ -108,15 +108,15 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          user; don't edit the files instead. If you have no `docket` tools at all, say Docket's tools aren't \
          connected and help the user find out why and fix it; don't do Docket's work around them with shell commands \
          or scripts.\n\n\
-         - Dockets: `list_dockets`, `create_docket`, `rename_docket`.\n\
+         - Dockets: `list_dockets`, `create_docket` (in a workspace, filled by a plugin), `update_docket`, `set_docket_paused`, \
+         `delete_docket`, which deletes its items too, so the user is asked. A docket only syncs if its plugin is enabled; \
+         `list_plugins` shows each plugin's config keys.\n\
          - Items: `list_items`, `get_item`, `tag_item`, `set_item_status`. An item's status is the user's call. New \
          items arrive in `triage`; help the user triage them into `todo` or `declined`. When the source closes an \
          item (`sourceState: closed`), point it out and let the user decide.\n\
-         - Sources: `list_sources`, `create_source`, `update_source`, `set_source_paused`, `delete_source`. A source \
-         only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys.\n\
          - Workspaces: `list_workspaces`, `create_workspace` (takes a folder that exists; the user is asked, because \
-         sessions can change it), `update_workspace`, `remove_workspace`. Point a source at one with `workspace`.\n\
-         - A docket, workspace or source has a `title`, what the user calls it, and a `name`, the id Docket made from it. Say the \
+         sessions can change it), `update_workspace`, `remove_workspace`.\n\
+         - A docket or workspace has a `title`, what the user calls it, and a `name`, the id Docket made from it. Say the \
          title to the user (the name if it has none), and give tools the name.\n\
          - Agents: `list_agents`, `create_agent`, `remove_agent`.\n\
          - An agent's or a workspace's files: `write_config_file`. They decide what sessions may do, so the user is asked. \
@@ -335,7 +335,7 @@ mod tests {
         let ask = v["permissions"]["ask"].as_array().unwrap();
         assert!(ask.contains(&json!("mcp__docket__enable_plugin")), "you approve every enable: {ask:?}");
         assert!(!ask.contains(&json!("mcp__docket__disable_plugin")));
-        assert!(ask.contains(&json!("mcp__docket__delete_source")) && ask.contains(&json!("mcp__docket__set_app_settings")));
+        assert!(ask.contains(&json!("mcp__docket__delete_docket")) && ask.contains(&json!("mcp__docket__set_app_settings")));
         for r in ["Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(npm publish:*)"] {
             assert!(deny.contains(&r.to_string()), "{r}: {deny:?}");
         }
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn opening_ends_the_old_docket_sessions() {
         let (_t, store, h) = setup();
-        crate::docket::create(&store, "web").unwrap();
+        crate::docket::tests::plain(&store, "web");
         let old = sessions_dir(&store).join("dockets");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("web.json"), "{}").unwrap();

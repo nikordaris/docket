@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import App from "./App";
 import type { DemoParams } from "../.storybook/preview";
-import { addTags, setStatus, slugOf, type State } from "./mocks/fixtures";
+import { addTags, docket, setStatus, slugOf, workspace, type State } from "./mocks/fixtures";
 import { allPlayed, approval, prompt, result, say, shell, toolCall, welcome, you, type Transcripts } from "./mocks/term";
 import { emit } from "@tauri-apps/api/event";
 
@@ -92,17 +92,17 @@ export const OrchestratorTriageAfter: Story = {
   },
 };
 
-/** The orchestrator asks before removing a source (`delete_source` needs approval). */
-export const DeleteSourceApproval: Story = {
+/** The orchestrator asks before deleting a docket (`delete_docket` needs approval). */
+export const DeleteDocketApproval: Story = {
   parameters: demo({
     storage: WEB,
     transcripts: {
       "agent:dk-orchestrator": [
         welcome(HOME),
-        you("We don't review design-system PRs here any more. Remove that source."),
-        toolCall("docket - list_sources", 'docket: "web-app"'),
-        result("web-app (github, every 5m)\ndesign-reviews (github, paused)"),
-        approval("docket - delete_source", 'docket: "web-app", name: "design-reviews"'),
+        you("We don't review design-system PRs here any more. Delete that docket."),
+        toolCall("docket - list_dockets", ""),
+        result("web-app (github, every 5m)\ndesign-reviews (github, paused)\napi (github, every 5m)"),
+        approval("docket - delete_docket", 'name: "design-reviews"'),
       ],
     },
   }),
@@ -440,6 +440,36 @@ export const ItemReview: Story = {
   },
 };
 
+/** Claude's doc cites code and its notes: a link to a file opens it in a tab, at its line. */
+export const ItemDocLinks: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
+    state: (s) => {
+      const dir = s.items.find((i) => i.slug === CHECKOUT)!.docket!.dirs[0];
+      s.files[`${dir}/src/cart.ts`] = `${"// Saved carts.\n".repeat(80)}${s.files[`${dir}/src/cart.ts`]}`;
+      s.flows[CHECKOUT].doc += `\n## Evidence\n| Criterion | Where |\n| --- | --- |\n| The cart is restored | [\`cart.ts:81\`](${dir}/src/cart.ts#L81) |\n| The tests pass | [notes/test-runs.md](notes/test-runs.md) |\n`;
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    // This demo has no such note: the doc says so and stays.
+    await userEvent.click(await c.findByRole("link", { name: "notes/test-runs.md" }));
+    await c.findByText(/Can't open notes\/test-runs\.md/);
+  },
+};
+
+/** The file a doc's link opened, at the line it named. */
+export const ItemDocLinkOpened: Story = {
+  parameters: ItemDocLinks.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("link", { name: "cart.ts:81" }));
+    await c.findByText(/restoreCart/);
+  },
+};
+
 /** The item doc's history, from History on the Review step: every version with who made it; an older
  * one shown against the current doc, ready to restore as a new version. */
 export const ItemDocHistory: Story = {
@@ -483,7 +513,7 @@ export const ItemFlowThreads: Story = {
 
 /** An agent, open from the file tree to edit: a Claude Code subagent file, with Claude settings beside it. */
 export const AgentFiles: Story = {
-  parameters: demo({ storage: { ...WEB, "docket.files": "1", "docket.openTabs": JSON.stringify(["settings"]), "docket.activeTab": "settings" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
+  parameters: demo({ storage: { ...WEB, "docket.files": "1", "docket.settings.section": "tools", "docket.openTabs": JSON.stringify(["settings"]), "docket.activeTab": "settings" }, transcripts: { "agent:dk-orchestrator": [welcome(HOME), prompt()] } }),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("agents"));
@@ -524,7 +554,7 @@ export const Settings: Story = {
         toolCall("Write", "~/.docket/source-plugins/linear/plugin.py"),
         result("Wrote 64 lines"),
         say("It lists your open Linear issues every 5 minutes. It only reads, reaches api.linear.app, and gets `LINEAR_API_KEY`."),
-        approval("docket - enable_plugin", 'source "linear", LINEAR_API_KEY'),
+        approval("docket - enable_plugin", 'id: "linear"'),
       ],
     },
   }),
@@ -534,13 +564,13 @@ export const Settings: Story = {
   },
 };
 
-/** A source's page, with its sync status. */
-export const SourcePage: Story = {
+/** A workspace's page, with its dockets. */
+export const WorkspacePage: Story = {
   parameters: demo({
     storage: {
       ...WEB,
-      "docket.openTabs": JSON.stringify(["docket:web-app", "source:web-app:web-app"]),
-      "docket.activeTab": "source:web-app:web-app",
+      "docket.openTabs": JSON.stringify(["docket:web-app", "workspace:web-app"]),
+      "docket.activeTab": "workspace:web-app",
     },
   }),
 };
@@ -556,24 +586,29 @@ export const WorkspaceError: Story = {
   }),
 };
 
-/** No dockets yet: the first-run state. The orchestrator is already there to make the first one. */
+/** Nothing yet: the first-run state. The orchestrator is already there to make the first workspace. */
 export const Empty: Story = {
   parameters: demo({
     state: (s) => {
       s.items = [];
       s.dockets = [];
-      s.sources = [];
+      s.workspaces = [];
     },
     transcripts: {
       "agent:dk-orchestrator": [
         welcome(HOME),
-        you("Make a docket for the web app."),
-        toolCall("docket - create_docket", 'name: "web-app"', (st) => {
-          st.dockets.push({ name: "web-app" });
+        you("Set up ~/work/web-app, with its PRs."),
+        toolCall("docket - create_workspace", 'title: "Web app", folder: "~/work/web-app"', (st) => {
+          st.workspaces.push(workspace("web-app", { title: "Web app" }));
           void emit("dockets-changed");
         }),
-        result('Made docket "web-app"'),
-        say("Docket `web-app` is ready. Want me to add a source, such as the repo's GitHub PRs?"),
+        result('Made workspace "web-app"'),
+        toolCall("docket - create_docket", 'workspace: "web-app", title: "Web PRs", plugin: "github", config: { repo: "acme/web-app" }', (st) => {
+          st.dockets.push(docket("web-app", "web-prs", { repo: "acme/web-app", events: "pr-all" }, { title: "Web PRs" }));
+          void emit("dockets-changed");
+        }),
+        result('Made docket "web-prs"'),
+        say("Workspace `Web app` works in ~/work/web-app, and docket `Web PRs` is bringing in the repo's pull requests."),
         prompt(),
       ],
     },

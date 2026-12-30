@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js/lib/common";
+import { fileLink } from "./links";
 import cmake from "highlight.js/lib/languages/cmake";
 import dart from "highlight.js/lib/languages/dart";
 import dockerfile from "highlight.js/lib/languages/dockerfile";
@@ -18,10 +19,23 @@ for (const [name, lang] of Object.entries({ cmake, dart, dockerfile, elixir, gra
 }
 hljs.registerAliases(["tf", "hcl"], { languageName: "ini" });
 
-/** Read-only Markdown: raw HTML off, images never loaded, only http(s)/mailto links. */
+/** Read-only Markdown: raw HTML off, images never loaded, only http(s)/mailto links and links to files
+ * (`links.ts`), which `useDocLinks` opens. */
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
 
-md.validateLink = (url: string) => /^(https?:|mailto:|#)/i.test(url.trim());
+md.validateLink = (url: string) => /^(https?:|mailto:|#)/i.test(url.trim()) || fileLink(url) !== null;
+
+// A file's path goes in `data-file`, not `href`: following it as an address would leave the app.
+md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
+  const t = tokens[idx];
+  const href = String(t.attrGet("href") ?? "");
+  if (fileLink(href)) {
+    t.attrSet("href", "#");
+    t.attrSet("data-file", href);
+    if (!t.attrGet("title")) t.attrSet("title", href);
+  }
+  return self.renderToken(tokens, idx, options);
+};
 
 md.renderer.rules.image = (tokens, idx) => {
   const t = tokens[idx];

@@ -13,6 +13,8 @@ import { useDark } from "./lib/theme";
 /** One open file in CodeMirror: Cmd+S saves, selecting text sends a highlight to Claude. */
 export function FileEditor(props: {
   tab: FileTab;
+  /** Open with the cursor on this line (from 1), in view. */
+  line?: number | null;
   onEdit: (content: string) => void;
   onSave: () => void;
   onReload: () => void;
@@ -87,7 +89,12 @@ export function FileEditor(props: {
         editable={!tab.readOnly}
         extensions={extensions}
         onChange={props.onEdit}
-        onCreateEditor={(v) => (view.current = v)}
+        onCreateEditor={(v) => {
+          view.current = v;
+          if (!props.line) return;
+          const at = v.state.doc.line(Math.min(props.line, v.state.doc.lines)).from;
+          v.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+        }}
         className="cm-host"
       />
     </div>

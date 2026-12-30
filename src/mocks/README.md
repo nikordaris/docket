@@ -3,8 +3,8 @@
 Storybook (`npm run storybook`, published at <https://nikordaris.github.io/docket/>) renders the real React app
 with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Herdr or Claude.
 
-- `fixtures.ts`: the fake Docket that `defaultState()` returns. It has two dockets, items in every
-  status, sources (healthy, paused, failing), workspaces (a repo, a plain folder, a missing folder), plugins and a small file
+- `fixtures.ts`: the fake Docket that `defaultState()` returns. It has three dockets in two of its workspaces, items in every
+  status, dockets that are healthy, paused and failing, workspaces (a repo, a plain folder, a missing folder), plugins and a small file
   tree with the default agents and a workspace's rules. Item docs (`flows`, with each doc's `versions`): Checkout is being built (its plan
   approved and running, what was built so far, a question from Claude), "Rate-limit the public search
   endpoint" is being planned (a plan doc with your thread, tasks waiting for approval), and the rest have no doc yet. `agents` says what each Claude session is doing. `update` is the app's own update (none by default). It also has mutators
@@ -13,7 +13,7 @@ with Tauri's IPC mocked, so it runs in a plain browser with no Rust backend, Her
   from the state, along with the fs, dialog and opener plugin commands the UI uses.
   - `handlers` is typed against `api`, so a new command without a mock fails `tsc`.
   - Anything unmocked throws and lands in `window.__shots.errors`, which fails the screenshot run.
-  - Writes change the state and emit `items-changed`, `dockets-changed` or `sources-changed`, as the
+  - Writes change the state and emit `items-changed` or `dockets-changed`, as the
     real backend does.
   - The IPC mock is installed once and stays; each story swaps the handler behind it. Don't call
     `clearMocks` in a story's cleanup: Storybook cleans up before it unmounts the old story, which

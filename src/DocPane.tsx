@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
 import { selectionIn } from "./lib/selection";
@@ -7,6 +6,7 @@ import { api, ITEM_DOC, type Author, type SharedDoc, type Thread } from "./lib/a
 import { anchor } from "./lib/anchors";
 import { Threads, type Draft } from "./Threads";
 import { FileEditor } from "./FileEditor";
+import { useDocLinks } from "./DocLinks";
 import type { FileTab } from "./lib/files";
 
 /**
@@ -44,6 +44,7 @@ export function DocPane(props: {
   const body = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const followLink = useDocLinks(setError);
   const html = useMemo(() => renderMarkdownLines(text ?? ""), [text]);
   // What you'd seen when you came in; changes since are highlighted until Mark read.
   const [baseline, setBaseline] = useState<string | null>(props.seen);
@@ -125,12 +126,7 @@ export function DocPane(props: {
           onClick={(e) => {
             const mark = (e.target as HTMLElement).closest("mark.anchor") as HTMLElement | null;
             if (mark?.dataset.thread) setActive(mark.dataset.thread);
-            const a = (e.target as HTMLElement).closest("a");
-            if (a) {
-              e.preventDefault();
-              const href = a.getAttribute("href");
-              if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
-            }
+            followLink(e);
           }}
           onMouseUp={() => {
             if (props.readOnly) return;

@@ -1,54 +1,76 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
+import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type Workspace } from "./lib/api";
 import { ask } from "./lib/ask";
-import { MAX_TITLE, titleOf } from "./lib/names";
-import { EditConfig } from "./Plugins";
-import { SourcesTable } from "./Sources";
+import { docketDot } from "./lib/dots";
+import { titleOf, workspaceTitle } from "./lib/names";
+import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 
-/** The form to make a docket. Any name will do; `onCreated` gets the id made from it. */
-export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: string) => void; onCancel: () => void }) {
-  const [newName, setNewName] = useState("");
+/** The dockets, and the plugins and workspaces they name, kept up to date. `dockets` is `null` until loaded. */
+function useDockets() {
+  const [dockets, setDockets] = useState<Docket[] | null>(null);
+  const [plugins, setPlugins] = useState<PluginInfo[] | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const load = useCallback(() => {
+    api.listDockets().then(setDockets);
+    api.listPlugins().then(setPlugins);
+    api.listWorkspaces().then(setWorkspaces);
+  }, []);
+  useEffect(() => {
+    load();
+    const un = listen("dockets-changed", load);
+    return () => void un.then((f) => f());
+  }, [load]);
+  return { dockets, plugins, workspaces, load };
+}
+
+/** Ask, saying what goes with it, then delete a docket. Resolves to whether it's gone. */
+async function deleteDocket(d: Docket): Promise<boolean> {
+  const n = (await api.listItems()).filter((i) => i.docket?.name === d.name).length;
+  const what = n ? `This deletes its ${n === 1 ? "item" : `${n} items`}, with ${n === 1 ? "its" : "their"} notes and any worktree.` : "It has no items.";
+  if (!(await ask(`Delete docket ${titleOf(d)}? ${what} The workspace and its folder stay as they are.`, "Delete"))) return false;
+  await api.deleteDocket(d.name);
+  return true;
+}
+
+const every = (d: Docket) => (d.intervalSeconds ? ` · every ${Math.round(d.intervalSeconds / 60)} min` : "");
+const lastSync = (d: Docket) => (d.status.lastSync ? new Date(d.status.lastSync * 1000).toLocaleTimeString() : "—");
+const lastReport = ({ status: { lastReport: r } }: Docket) => r && `+${r.added} ~${r.updated} ✓${r.closed}`;
+
+/** The form to add a docket to a workspace. Any name will do; `onCreated` gets the id made from it. */
+export function NewDocketPage({ workspace, onCreated, onCancel }: { workspace: string; onCreated: (name: string) => void; onCancel: () => void }) {
+  const { plugins, workspaces } = useDockets();
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="page">
-      <h2>New docket</h2>
+      <h2>New docket in {workspaceTitle(workspaces, workspace)}</h2>
       <p className="muted">
-        A docket is a queue of work items. Add sources to fill it, such as the GitHub plugin pointed at a repo. Each source names the workspace its
-        items are worked in, such as that git repo; dockets can share one. Each item gets its own folder in the docket, with a copy of the item kept
-        up to date and its notes. When you open an item, its workspace prepares what it needs, such as a worktree, and Claude starts in the item's
-        folder with access to that.
+        A docket is a queue of work items from one place: for example, the GitHub plugin pointed at a repo, bringing in the pull requests waiting for
+        your review. Its items are worked on in this workspace's folder. Nothing is prepared, such as a worktree, until you start one.
       </p>
       {error && <p className="error">{error}</p>}
-      <div className="review">
-        <div className="form">
-          <label>
-            Name
-            <input autoFocus value={newName} maxLength={MAX_TITLE} placeholder="e.g. My reviews" onChange={(e) => setNewName(e.target.value)} />
-          </label>
-        </div>
-        <div className="review-actions">
-          <button
-            className="primary"
-            disabled={!newName.trim()}
-            onClick={() =>
-              api
-                .createDocket(newName.trim())
-                .then(onCreated)
-                .catch((e) => setError(String(e)))
-            }
-          >
-            Create
-          </button>
-          <button onClick={onCancel}>Cancel</button>
-        </div>
-      </div>
+      {plugins?.some((p) => p.enabled) ? (
+        <NewFromPlugin
+          title="New docket"
+          plugins={plugins}
+          namePlaceholder="e.g. My reviews"
+          onCreate={(title, plugin, config) =>
+            api
+              .createDocket(workspace, title, plugin, config)
+              .then(onCreated)
+              .catch((e) => setError(String(e)))
+          }
+          onCancel={onCancel}
+        />
+      ) : (
+        plugins && <p className="warn">No plugin is enabled. Review and enable one in Settings first.</p>
+      )}
     </div>
   );
 }
 
-/** One docket's page: how its items stand and the sources that fill it. The Claude panel next to it shows
- * the orchestrator. */
+/** One docket's page: how its items stand, where they come from and how the last sync went. The Claude
+ * panel next to it shows the orchestrator. */
 export function DocketPage({
   name,
   items,
@@ -60,36 +82,22 @@ export function DocketPage({
   onOpen: (p: Page) => void;
   onGone: () => void;
 }) {
-  const [dockets, setDockets] = useState<Docket[] | null>(null);
-  const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
-  const [sources, setSources] = useState<SourceInfo[]>([]);
+  const { dockets, plugins, workspaces, load } = useDockets();
   const [error, setError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
-
-  const load = useCallback(() => {
-    api.listDockets().then(setDockets);
-    api.listPlugins().then(setSourcePlugins);
-    api.listSources().then(setSources);
-  }, []);
-  useEffect(() => {
-    load();
-    const uns = [listen("dockets-changed", load), listen("sources-changed", load)];
-    return () => uns.forEach((u) => u.then((f) => f()));
-  }, [load]);
+  const [editing, setEditing] = useState(false);
   useEffect(() => {
     setError(null);
-    setRenaming(false);
+    setEditing(false);
   }, [name]);
 
-  const fail = (e: unknown) => setError(String(e));
   const run = (p: Promise<unknown>) => {
     setError(null);
-    p.then(load).catch(fail);
+    return p.then(load).catch((e) => setError(String(e)));
   };
 
   if (dockets === null) return <div className="page" />;
-  const w = dockets.find((x) => x.name === name);
-  if (!w) {
+  const d = dockets.find((x) => x.name === name);
+  if (!d) {
     return (
       <div className="page">
         <p>This docket no longer exists.</p>
@@ -98,8 +106,8 @@ export function DocketPage({
     );
   }
 
-  const mine = sources.filter((s) => s.docket === w.name);
-  const here = items.filter((i) => i.docket?.name === w.name);
+  const plugin = plugins?.find((p) => p.id === d.plugin);
+  const here = items.filter((i) => i.docket?.name === d.name);
   const count = (f: (i: Item) => boolean) => here.filter(f).length;
   const stats: [string, number][] = [
     ...STATUSES.map((s): [string, number] => [STATUS_LABEL[s].toLowerCase(), count((i) => i.status === s)]),
@@ -107,52 +115,37 @@ export function DocketPage({
     // The source closed these but you haven't settled them yet.
     ["closed at source", count((i) => i.sourceState === "closed" && isActive(i.status))],
   ];
+  const report = lastReport(d);
 
   return (
     <div className="page">
       <div className="sources-head">
-        <h2>{titleOf(w)}</h2>
+        <h2>{titleOf(d)}</h2>
         <div className="actions">
-          <button onClick={() => onOpen({ kind: "source", docket: w.name, name: null })}>Add source</button>
-          <button disabled={renaming} onClick={() => setRenaming(true)}>
-            Rename
+          {d.pluginReady && !d.paused && <button onClick={() => run(api.syncNow(d.name))}>Sync now</button>}
+          <button onClick={() => run(api.setDocketPaused(d.name, !d.paused))}>{d.paused ? "Resume" : "Pause"}</button>
+          <button disabled={editing || !plugins} onClick={() => setEditing(true)}>
+            Edit
           </button>
-          <button
-            onClick={async () => {
-              if (
-                await ask(
-                  `Delete docket ${titleOf(w)}? This removes every item in it (with notes), its sources, and its folder. Their worktrees go too; workspaces stay.`,
-                  "Delete",
-                )
-              )
-                api.deleteDocket(w.name).then(onGone).catch(fail);
-            }}
-          >
-            Delete
-          </button>
+          <button onClick={() => run(deleteDocket(d).then((gone) => gone && onGone()))}>Delete</button>
         </div>
       </div>
       {error && <p className="error">{error}</p>}
-      {renaming && (
+      {editing && (
         <EditConfig
-          title={`Rename ${titleOf(w)}`}
-          name={titleOf(w)}
-          fields={[]}
-          config={{}}
-          onSave={(title) => {
-            setError(null);
-            return api
-              .renameDocket(w.name, title)
-              .then(() => {
-                setRenaming(false);
-                load();
-              })
-              .catch(fail);
-          }}
-          onCancel={() => setRenaming(false)}
+          title={`Edit ${titleOf(d)}`}
+          name={titleOf(d)}
+          // Without its plugin, there's only the name to change.
+          fields={plugin?.config ?? []}
+          config={d.config}
+          note={d.paused ? "It stays paused." : "It syncs again if you change its settings."}
+          onSave={(title, config, changed) =>
+            run(api.updateDocket(d.name, title === titleOf(d) ? null : title, changed ? config : {}).then(() => setEditing(false)))
+          }
+          onCancel={() => setEditing(false)}
         />
       )}
-      <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to set up its sources.</p>
+      <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to change what it brings in.</p>
       <div className="stats">
         {stats.map(([label, n]) => (
           <div key={label} className="stat">
@@ -161,12 +154,105 @@ export function DocketPage({
           </div>
         ))}
       </div>
-      <h3>Sources</h3>
-      {mine.length ? (
-        <SourcesTable sources={mine} plugins={sourcePlugins} onOpen={onOpen} run={run} />
-      ) : (
-        <p className="muted">No sources yet. Add one to fill this docket.</p>
-      )}
+      <dl className="facts">
+        <dt>Workspace</dt>
+        <dd>
+          <button className="link" onClick={() => onOpen({ kind: "workspace", name: d.workspace })}>
+            {workspaceTitle(workspaces, d.workspace)}
+          </button>
+        </dd>
+        <dt>Plugin</dt>
+        <dd>
+          {plugin?.name ?? d.plugin}
+          {every(d)}
+        </dd>
+        <dt>Settings</dt>
+        <dd>
+          <ConfigSummary config={d.config} fields={plugin?.config} />
+        </dd>
+        <dt>Status</dt>
+        <dd>
+          {!d.pluginReady ? <span className="warn">Plugin {d.plugin} is off. Review it in Settings.</span> : d.paused ? "Paused" : "Active"}
+          {d.status.lastError && <pre className="error small">{d.status.lastError}</pre>}
+        </dd>
+        <dt>Last sync</dt>
+        <dd>
+          {lastSync(d)}
+          {report && ` · ${report}`}
+        </dd>
+      </dl>
     </div>
+  );
+}
+
+/** A workspace's dockets, with their settings and state. */
+export function DocketsTable({ workspace, onOpen }: { workspace: string; onOpen: (p: Page) => void }) {
+  const { dockets, plugins, load } = useDockets();
+  const [error, setError] = useState<string | null>(null);
+  const run = (p: Promise<unknown>) => {
+    setError(null);
+    return p.then(load).catch((e) => setError(String(e)));
+  };
+  const mine = dockets?.filter((d) => d.workspace === workspace);
+  return (
+    <>
+      <div className="sources-head">
+        <h3>Dockets</h3>
+        <div className="actions">
+          <button onClick={() => onOpen({ kind: "new-docket", workspace })}>Add docket</button>
+        </div>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {mine?.length ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Docket</th>
+              <th>Settings</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {mine.map((d) => {
+              const plugin = plugins?.find((p) => p.id === d.plugin);
+              return (
+                <tr key={d.name}>
+                  <td>
+                    <button className="link row-name" onClick={() => onOpen({ kind: "docket", name: d.name })}>
+                      <span className={`dot ${docketDot(d)}`} />
+                      <strong>{titleOf(d)}</strong>
+                    </button>
+                    <div className="muted">
+                      {plugin?.name ?? d.plugin}
+                      {every(d)}
+                    </div>
+                  </td>
+                  <td className="muted">
+                    <ConfigSummary compact config={d.config} fields={plugin?.config} />
+                  </td>
+                  <td>
+                    {!d.pluginReady ? <span className="warn">Plugin off</span> : d.paused ? "Paused" : "Active"}
+                    {d.status.lastSync && (
+                      <div className="muted" title="Last sync">
+                        {[lastSync(d), lastReport(d)].filter(Boolean).join(" · ")}
+                      </div>
+                    )}
+                    {d.status.lastError && <pre className="error small">{d.status.lastError}</pre>}
+                  </td>
+                  <td className="actions wrap">
+                    {d.pluginReady && !d.paused && <button onClick={() => run(api.syncNow(d.name))}>Sync now</button>}
+                    <button onClick={() => run(api.setDocketPaused(d.name, !d.paused))}>{d.paused ? "Resume" : "Pause"}</button>
+                    <button onClick={() => run(deleteDocket(d))}>Delete</button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : (
+        mine && <p className="muted">No dockets yet. Add one to bring in work items.</p>
+      )}
+    </>
   );
 }

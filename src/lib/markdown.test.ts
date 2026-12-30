@@ -65,6 +65,17 @@ describe("renderMarkdown", () => {
     expect(languageFor("LICENSE")).toBeNull();
   });
 
+  it("renders links to files, for the app to open", () => {
+    const div = document.createElement("div");
+    div.innerHTML = renderMarkdown("[`mcp.rs:695`](/w/src/mcp.rs#L695), [notes](notes/a.md) and [web](https://x.io)");
+    const [code, notes, web] = Array.from(div.querySelectorAll("a"));
+    expect(div.textContent).toBe("mcp.rs:695, notes and web\n");
+    // The path isn't the href, so no click can take the window there.
+    expect([code.getAttribute("href"), code.dataset.file, code.title]).toEqual(["#", "/w/src/mcp.rs#L695", "/w/src/mcp.rs#L695"]);
+    expect(notes.dataset.file).toBe("notes/a.md");
+    expect([web.getAttribute("href"), web.dataset.file]).toEqual(["https://x.io", undefined]);
+  });
+
   it("drops javascript: links", () => {
     expect(renderMarkdown("[x](javascript:alert(1))")).not.toContain("href");
   });

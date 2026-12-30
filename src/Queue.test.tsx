@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Item, SourceInfo } from "./lib/api";
+import type { Docket, Item, Workspace } from "./lib/api";
 
 const api = vi.hoisted(() => ({ setStatus: vi.fn(async () => {}), setUserTags: vi.fn() }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -24,7 +24,8 @@ const item = (slug: string, source: string, ws: string | null, extra: Partial<It
   ...extra,
 });
 
-const items = [item("a", "prs", "web"), item("b", "issues", "web"), item("c", "prs", "ops"), item("d", "old", null)];
+const ui = { tags: { area: "ui" } };
+const items = [item("a", "prs", "web", ui), item("b", "issues", "web"), item("c", "prs", "ops", ui), item("d", "old", null)];
 const titles = () => screen.queryAllByText(/^Item /).map((e) => e.textContent);
 
 afterEach(() => {
@@ -33,15 +34,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const dockets = [
-  { name: "web" },
-  { name: "ops" },
-];
+const docket = (name: string, workspace: string, o: Partial<Docket> = {}): Docket => ({
+  name,
+  workspace,
+  plugin: "github",
+  config: {},
+  paused: false,
+  pluginReady: true,
+  intervalSeconds: null,
+  status: { lastSync: null, lastError: null, lastReport: null },
+  ...o,
+});
+const workspace = (name: string, o: Partial<Workspace> = {}) => ({ name, folder: `/work/${name}`, problem: null, ...o }) as Workspace;
+const dockets = [docket("web", "app"), docket("ops", "app", { status: { lastSync: null, lastError: "HTTP 502", lastReport: null } })];
+const workspaces = [workspace("app", { title: "My app" })];
 const show = (props: Partial<Parameters<typeof Queue>[0]> = {}) => {
   const onDocket = vi.fn();
   const onSelect = vi.fn();
-  render(<Queue items={items} dockets={dockets} dots={{ ops: "err" }} docket="web" onDocket={onDocket} selected={null} home={false} onSelect={onSelect} {...props} />);
-  return { onDocket, onSelect };
+  const onWorkspace = vi.fn();
+  const onNewDocket = vi.fn();
+  render(<Queue items={items} workspaces={workspaces} dockets={dockets} docket="web" onDocket={onDocket} onWorkspace={onWorkspace} onNewDocket={onNewDocket} selected={null} home={false} onSelect={onSelect} {...props} />);
+  return { onDocket, onSelect, onWorkspace, onNewDocket };
 };
 const group = (name: string) => screen.getByRole("region", { name });
 const groupTitles = (name: string) => within(group(name)).queryAllByText(/^Item /).map((e) => e.textContent);
@@ -50,13 +63,40 @@ describe("Queue dockets", () => {
   it("groups items under their docket, by name, with old items in no docket last", () => {
     show();
     const heads = screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"));
-    expect(heads).toEqual(["ops", "web", "No docket"]);
+    expect(heads).toEqual(["Workspace My app", "ops", "web", "No docket"]);
     expect(groupTitles("web").sort()).toEqual(["Item a", "Item b"]);
     expect(groupTitles("ops")).toEqual(["Item c"]);
     expect(groupTitles("No docket")).toEqual(["Item d"]);
     expect(within(group("web")).getByText("2 to triage")).toBeTruthy();
-    // A docket whose workspace failed shows it on its header.
+    // A docket that failed to sync shows it on its header.
     expect(group("ops").querySelector(".dot.err")).toBeTruthy();
+  });
+
+  it("puts each docket under its workspace, whose header opens it and adds a docket to it", () => {
+    const { onWorkspace, onNewDocket, onDocket } = show({ workspaces: [...workspaces, workspace("api", { problem: "there is no folder /work/api" })], workspace: "app" });
+    expect(screen.getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["Workspace api", "Workspace My app", "ops", "web", "No docket"]);
+    const app = group("Workspace My app");
+    expect(within(app).getAllByRole("region").map((g) => g.getAttribute("aria-label"))).toEqual(["ops", "web"]);
+    expect(app.querySelector(".workspace-head")?.getAttribute("aria-current")).toBe("page");
+    const api = group("Workspace api");
+    expect(within(api).getByText(/No dockets yet/)).toBeTruthy();
+    expect(within(api).getByTitle("there is no folder /work/api")).toBeTruthy();
+
+    fireEvent.click(within(app).getByText("My app"));
+    expect(onWorkspace).toHaveBeenCalledWith("app");
+    fireEvent.click(screen.getByLabelText("New docket in My app"));
+    expect(onNewDocket).toHaveBeenCalledWith("app");
+    expect(onWorkspace).toHaveBeenCalledTimes(1);
+    expect(onDocket).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText("Collapse workspace My app"));
+    expect(screen.queryByRole("region", { name: "web" })).toBeNull();
+    cleanup();
+    show({ docket: ALL_DOCKETS });
+    expect(screen.queryByRole("region", { name: "web" }), "remembered").toBeNull();
+    cleanup();
+    show({ selected: "a" });
+    expect(groupTitles("web"), "what's open shows").toContain("Item a");
   });
 
   it("a header opens its docket; the chevron folds it, and that's remembered", () => {
@@ -87,9 +127,9 @@ describe("Queue dockets", () => {
   });
 
   it("hides the filters but keeps them applying", () => {
-    const props = { items, dockets, docket: "web", onDocket: vi.fn(), selected: null, home: false, onSelect: vi.fn() };
+    const props = { items, workspaces, dockets, docket: "web", onDocket: vi.fn(), onWorkspace: vi.fn(), onNewDocket: vi.fn(), selected: null, home: false, onSelect: vi.fn() };
     const { container, rerender } = render(<Queue {...props} />);
-    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "prs" } });
+    fireEvent.change(screen.getByPlaceholderText(/Filter tags/), { target: { value: "area=ui" } });
     rerender(<Queue {...props} showFilters={false} />);
     expect((container.querySelector(".queue-filters") as HTMLElement).hidden).toBe(true);
     expect(groupTitles("web")).toEqual(["Item a"]);
@@ -97,15 +137,15 @@ describe("Queue dockets", () => {
 
   it("filters apply in every group", () => {
     show();
-    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "prs" } });
+    fireEvent.change(screen.getByPlaceholderText(/Filter tags/), { target: { value: "area=ui" } });
     expect(groupTitles("web")).toEqual(["Item a"]);
     expect(groupTitles("ops")).toEqual(["Item c"]);
     expect(within(group("No docket")).getByText("Nothing matches the filters.")).toBeTruthy();
   });
 
-  it("says how to start with no dockets", () => {
-    show({ items: [], dockets: [], docket: ALL_DOCKETS });
-    expect(screen.getByText(/No dockets yet/)).toBeTruthy();
+  it("says how to start with no workspaces", () => {
+    show({ items: [], workspaces: [], dockets: [], docket: ALL_DOCKETS });
+    expect(screen.getByText(/No workspaces yet/)).toBeTruthy();
   });
 });
 
@@ -118,7 +158,7 @@ describe("Queue status", () => {
     item("z", "prs", "web", { status: "declined" }),
   ];
   const showMixed = (selected: string | null = null) =>
-    render(<Queue items={mixed} dockets={[{ name: "web" }]} docket="web" onDocket={vi.fn()} selected={selected} home={false} onSelect={vi.fn()} />);
+    render(<Queue items={mixed} workspaces={workspaces} dockets={dockets} docket="web" onDocket={vi.fn()} onWorkspace={vi.fn()} onNewDocket={vi.fn()} selected={selected} home={false} onSelect={vi.fn()} />);
 
   it("shows active items by default; done and declined (the archive) on request", () => {
     showMixed();
@@ -129,13 +169,9 @@ describe("Queue status", () => {
     expect(titles()).toHaveLength(5);
   });
 
-  it("shows and filters by what sources are called", () => {
-    const sources = [{ docket: "web", name: mixed[0].source, title: "My PRs" }] as SourceInfo[];
-    render(<Queue items={mixed} sources={sources} dockets={[{ name: "web" }]} docket="web" onDocket={vi.fn()} selected={null} home={false} onSelect={vi.fn()} />);
-    const shown = titles().length;
-    expect(screen.getAllByText("My PRs", { selector: ".src" })).toHaveLength(shown);
-    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "My PRs" } });
-    expect(titles()).toHaveLength(shown);
+  it("says where each item came from", () => {
+    show({ items: [item("t", "github", "web", { id: "acme/web#12", tags: { url: "https://github.com/acme/web/pull/12" } })] });
+    expect(screen.getByText("GH:#12", { selector: ".src" })).toBeTruthy();
   });
 
   it("badges the status, and a source close separately", () => {

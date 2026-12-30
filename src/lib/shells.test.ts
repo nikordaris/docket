@@ -8,13 +8,12 @@ describe("shellFor", () => {
   it("follows the selection", () => {
     expect(shellFor({ kind: "settings" }, null).spec).toEqual({ kind: "settings-shell" });
     expect(shellFor({ kind: "home" }, null, "web").spec).toEqual({ kind: "docket-shell", name: "web" });
-    expect(shellFor({ kind: "source", docket: "web", name: "gh" }, null).spec).toEqual({ kind: "docket-shell", name: "web" });
     expect(shellFor({ kind: "item" }, item()).spec).toEqual({ kind: "shell", slug: "a" });
   });
 
   it("uses home when nothing with a folder is selected", () => {
     expect(shellFor({ kind: "item" }, null).spec).toEqual({ kind: "home" });
-    expect(shellFor({ kind: "new-docket" }, null).spec).toEqual({ kind: "home" });
+    expect(shellFor({ kind: "new-docket", workspace: "app" }, null).spec).toEqual({ kind: "home" });
     expect(shellFor({ kind: "home" }, null, null).spec).toEqual({ kind: "home" });
   });
 

@@ -951,7 +951,7 @@ mod tests {
         let mut i = sample_item(SLUG);
         let cwd = store.docket_item_dir("web", SLUG);
         std::fs::create_dir_all(&cwd).unwrap();
-        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd, dirs: vec![], workspace: None });
+        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd, dirs: vec![] });
         store.write_item(&i).unwrap();
         std::fs::write(doc_dir(&store, SLUG).join(DOC), "# Plan\n\n## Approach\n\nUse middleware.\n").unwrap();
         (t, store)

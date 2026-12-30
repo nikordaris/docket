@@ -79,10 +79,10 @@ describe("PluginsSection", () => {
     await waitFor(() => expect(api.removePlugin).toHaveBeenCalledWith("linear"));
     cleanup();
     vi.clearAllMocks();
-    show([{ ...linear, usedBy: ["source web/issues"] }]);
+    show([{ ...linear, usedBy: ["docket web/issues"] }]);
     await screen.findByText("Linear");
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(await screen.findByText(/linear is in use by source web\/issues/)).toBeTruthy();
+    expect(await screen.findByText(/linear is in use by docket web\/issues/)).toBeTruthy();
     expect(ask).not.toHaveBeenCalled();
     expect(api.removePlugin).not.toHaveBeenCalled();
   });

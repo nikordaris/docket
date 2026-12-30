@@ -1,6 +1,6 @@
 //! Source plugins: the manifest, its settings fields, and checking the settings a user enters when
-//! making a source from one. `source.rs` runs them.
-use crate::store::{Store};
+//! making a docket from one. `source.rs` runs them.
+use crate::store::{DocketRecord, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +24,7 @@ fn yes() -> bool {
     true
 }
 
-/// One setting the user fills in when making a source from the plugin.
+/// One setting the user fills in when making a docket from the plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigField {
@@ -127,10 +127,12 @@ pub fn bundled(id: &str) -> bool {
     id == "github"
 }
 
-/// The sources made from plugin `id`, in words.
+/// The dockets plugin `id` fills, in words.
 pub fn used_by(store: &Store, id: &str) -> std::io::Result<Vec<String>> {
-    let mine = store.list_sources()?.into_iter().filter(|(_, s)| s.plugin == id);
-    Ok(mine.map(|(d, s)| format!("source {}/{}", store.docket_label(&d), s.label())).collect())
+    let mine = store.list_dockets()?.into_iter().filter(|d| d.plugin == id);
+    // Two workspaces can have dockets called the same.
+    let of = |d: &DocketRecord| store.read_workspace(&d.workspace).ok().flatten().map_or_else(|| d.workspace.clone(), |w| w.label().to_string());
+    Ok(mine.map(|d| format!("docket {}/{}", of(&d), d.label())).collect())
 }
 
 /// Make a plugin that does nothing yet, for the user to write. It's off until they enable it.
@@ -157,7 +159,7 @@ pub fn create(store: &Store, id: &str) -> Result<(), String> {
     std::fs::write(dir.join("plugin.json"), manifest).map_err(e)
 }
 
-/// Delete a plugin's folder. Refused for one that comes with Docket, and while a source uses it.
+/// Delete a plugin's folder. Refused for one that comes with Docket, and while a docket uses it.
 pub fn remove(store: &Store, id: &str) -> Result<(), String> {
     if bundled(id) {
         return Err(format!("`{id}` comes with Docket: disable it instead"));
@@ -189,11 +191,13 @@ mod tests {
         assert!(create(&store, "../x").is_err());
         crate::source::load_manifest(&store.source_plugin_dir("mine")).unwrap();
         store.enable("mine").unwrap();
-        crate::docket::create(&store, "web").unwrap();
-        crate::docket::add_source(&store, "web", "Tickets", "mine", Default::default(), None).unwrap();
+        crate::docket::tests::plain(&store, "web");
+        let mut d = store.read_docket("web").unwrap().unwrap();
+        (d.plugin, d.title) = ("mine".into(), Some("Tickets".into()));
+        store.write_docket(&d).unwrap();
 
-        assert!(remove(&store, "mine").unwrap_err().contains("in use by source web/Tickets"));
-        crate::docket::remove_source(&store, "web", "tickets").unwrap();
+        assert!(remove(&store, "mine").unwrap_err().contains("in use by docket code/Tickets"));
+        crate::docket::delete(&store, &crate::tools::Tools::current(), "web").unwrap();
         remove(&store, "mine").unwrap();
         assert!(!store.source_plugin_dir("mine").exists());
         assert!(remove(&store, "github").unwrap_err().contains("comes with Docket"));

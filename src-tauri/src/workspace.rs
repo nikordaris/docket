@@ -15,11 +15,8 @@
 //! Sessions can write there, so [`check_folder`] refuses the home folder, anything above it, and
 //! Docket's own. Removing a workspace never touches it.
 //!
-//! # Which workspace an item is in
-//!
-//! The one its source names ([`of_item`]). An item that's open keeps the one it was opened in until
-//! its session ends, so changing a source never strands a worktree; an item whose source is gone
-//! keeps its last one.
+//! Every docket is in one workspace, and its items are worked there. While there are any dockets in it, a
+//! workspace can't be removed.
 //!
 //! # The agent
 //!
@@ -47,7 +44,7 @@
 //! links, because the session's sandbox can't read the workspace's folder. They're refreshed whenever
 //! a session starts, and the session can't edit them (`hooks.rs`).
 use crate::agent::{self, Agent};
-use crate::docket::{DocketError, Prepared};
+use crate::docket::{self, DocketError, Prepared};
 use crate::names;
 use crate::store::{ItemRecord, Store, WorkspaceRecord, write_atomic};
 use crate::tools::Tools;
@@ -74,7 +71,7 @@ pub fn read(store: &Store, name: &str) -> Result<WorkspaceRecord, DocketError> {
     store.read_workspace(name)?.ok_or_else(|| DocketError::NoWorkspace(name.into()))
 }
 
-/// Read-modify-write one record under a lock, so a setup finishing doesn't lose another change.
+/// Read-modify-write one record under a lock.
 fn update(store: &Store, name: &str, f: impl FnOnce(&mut WorkspaceRecord)) -> Result<WorkspaceRecord, DocketError> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut rec = read(store, name)?;
@@ -158,28 +155,20 @@ pub fn set_folder(store: &Store, name: &str, folder: &str) -> Result<WorkspaceRe
 }
 
 /// The open items working in workspace `name`: with a session, or directories still prepared.
-fn open_items(store: &Store, name: &str) -> Result<Vec<ItemRecord>, DocketError> {
-    let mut out = Vec::new();
-    for i in store.list_items()? {
-        let open = i.session.is_some() || i.docket.as_ref().is_some_and(|b| !b.dirs.is_empty());
-        if open && of_item(store, &i).ok().flatten().is_some_and(|w| w.name == name) {
-            out.push(i);
-        }
-    }
-    Ok(out)
+pub fn open_items(store: &Store, name: &str) -> io::Result<Vec<ItemRecord>> {
+    let mine: Vec<String> = docket::in_workspace(store, name)?.into_iter().map(|d| d.name).collect();
+    let open = |i: &ItemRecord| i.docket.as_ref().is_some_and(|b| mine.contains(&b.name) && (i.session.is_some() || !b.dirs.is_empty()));
+    Ok(store.list_items()?.into_iter().filter(open).collect())
 }
 
-/// What uses workspace `name`, in words: sources as `docket/source`, and open items by title.
-pub fn used_by(store: &Store, name: &str) -> Result<Vec<String>, DocketError> {
-    let sources = store.list_sources()?.into_iter().filter(|(_, s)| s.workspace.as_deref() == Some(name));
-    let mut out: Vec<String> = sources.map(|(d, s)| format!("source {}/{}", store.docket_label(&d), s.label())).collect();
-    out.extend(open_items(store, name)?.into_iter().map(|i| format!("item \"{}\"", i.title)));
-    Ok(out)
+/// What uses workspace `name`, in words: its dockets.
+pub fn used_by(store: &Store, name: &str) -> io::Result<Vec<String>> {
+    Ok(docket::in_workspace(store, name)?.iter().map(|d| format!("docket {}", d.label())).collect())
 }
 
-/// Delete a workspace: what Docket keeps about it, not the user's folder. Refused while a source or an
-/// open item uses it.
+/// Delete a workspace: what Docket keeps about it, not the user's folder. Refused while it has dockets.
 pub fn remove(store: &Store, name: &str) -> Result<(), DocketError> {
+    let _d = docket::lock();
     let rec = read(store, name)?;
     let used = used_by(store, name)?;
     if !used.is_empty() {
@@ -246,17 +235,10 @@ pub fn session_agent(store: &Store, rec: Option<&WorkspaceRecord>) -> Result<Age
 
 // ---- Items ----------------------------------------------------------------
 
-/// The workspace `item` is worked in: see the module doc. An error when its source names one that
-/// isn't there.
+/// The workspace `item` is worked in: its docket's. None for an item in no docket.
 pub fn of_item(store: &Store, item: &ItemRecord) -> Result<Option<WorkspaceRecord>, DocketError> {
-    let Some(b) = &item.docket else { return Ok(None) };
-    let src = store.read_source(&b.name, &item.source)?;
-    let open = item.session.is_some() || !b.dirs.is_empty();
-    match src {
-        Some(s) if !(open && b.workspace.is_some()) => s.workspace.map(|w| read(store, &w)).transpose(),
-        // Open, or its source is gone: the one it was in, if that's still there.
-        _ => Ok(b.workspace.as_ref().map(|w| store.read_workspace(w)).transpose()?.flatten()),
-    }
+    let docket = item.docket.as_ref().map(|b| store.read_docket(&b.name)).transpose()?.flatten();
+    docket.map(|d| read(store, &d.workspace)).transpose()
 }
 
 /// Give an item what it works in: a worktree of the workspace's folder, or the folder itself.
@@ -354,7 +336,7 @@ pub fn install_guidance(store: &Store, data: &Path, rec: Option<&WorkspaceRecord
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docket::{self, attach, tests::{binding, folder, ready_docket, sample_item}};
+    use crate::docket::{attach, tests::{binding, folder, plain, ready_docket, sample_item}};
     use crate::hooks;
     use crate::worktree::tests::{git, repo_at};
 
@@ -387,12 +369,12 @@ mod tests {
         assert_eq!(create(&store, "Web/App", &dir).unwrap().name, "web-app-2");
         assert_eq!(read(&store, "code").unwrap().title, None, "an id as typed isn't repeated");
 
-        crate::sync::tests::fake_source_in(&store, "web", "prs");
-        docket::rename_source(&store, "web", "prs", "GitHub PRs").unwrap();
-        docket::set_source_workspace(&store, "web", "prs", Some("web-app")).unwrap();
+        let mut d = store.read_docket("web").unwrap().unwrap();
+        (d.workspace, d.title) = ("web-app".into(), Some("GitHub PRs".into()));
+        store.write_docket(&d).unwrap();
         assert!(matches!(rename(&store, "web-app", "CODE"), Err(DocketError::Exists(_))));
         assert_eq!(rename(&store, "web-app", "Storefront").unwrap().label(), "Storefront");
-        assert_eq!(used_by(&store, "web-app").unwrap(), ["source web/GitHub PRs"], "still used under its id");
+        assert_eq!(used_by(&store, "web-app").unwrap(), ["docket GitHub PRs"], "still used under its id");
         assert_eq!(rename(&store, "web-app", "WEB-APP").unwrap().label(), "WEB-APP", "its own name is free to it");
         assert_eq!(rename(&store, "web-app", "web-app").unwrap().title, None);
     }
@@ -422,13 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn two_dockets_share_a_folder_and_each_item_gets_a_worktree_docket_never_writes_in() {
+    fn two_dockets_in_a_workspace_share_its_folder_and_each_item_gets_a_worktree_docket_never_writes_in() {
         let t = tempfile::tempdir().unwrap();
         let code = t.path().join("code");
         repo_at(&code);
         let store = Store::new(t.path().join("docket"));
-        crate::sync::tests::fake_source_in(&store, "web", "prs");
-        crate::sync::tests::fake_source_in(&store, "ops", "prs");
+        store.init().unwrap();
         agent::ensure_defaults(&store).unwrap();
         create(&store, "site", &code).unwrap();
         let skill = store.workspace_dir("site").join("skills/on-work-accepted");
@@ -439,10 +420,12 @@ mod tests {
         let (herdr, tools) = (crate::session::tests::FakeHerdr::default(), Tools::current());
         let mut dirs = Vec::new();
         for (d, slug) in [("web", "manual-aaaaaaaaaaaa"), ("ops", "manual-bbbbbbbbbbbb")] {
-            docket::set_source_workspace(&store, d, "prs", Some("site")).unwrap();
+            plain(&store, d);
+            let mut rec = store.read_docket(d).unwrap().unwrap();
+            rec.workspace = "site".into();
+            store.write_docket(&rec).unwrap();
             let mut i = sample_item(slug);
-            i.source = "prs".into();
-            i.docket = Some(crate::store::DocketBinding { name: d.into(), cwd: store.docket_item_dir(d, slug), dirs: vec![], workspace: None });
+            i.docket = Some(binding(&store, d, slug));
             store.write_item(&i).unwrap();
             crate::session::open_item(&store, &tools, &herdr, slug).unwrap();
             let p = crate::events::prompt(&store, slug, crate::events::WORK_ACCEPTED, json!({})).unwrap();
@@ -454,43 +437,29 @@ mod tests {
         for d in dirs.iter().chain([&code]) {
             assert_eq!(git(d, &["status", "--porcelain", "--ignored"]), "", "nothing of Docket's in {}", d.display());
         }
-        assert_eq!(used_by(&store, "site").unwrap().len(), 4, "two sources, two open items");
-        assert!(remove(&store, "site").unwrap_err().to_string().contains("in use by source ops/prs, source web/prs"));
+        assert_eq!(open_items(&store, "site").unwrap().len(), 2);
+        assert!(remove(&store, "site").unwrap_err().to_string().contains("in use by docket ops, docket web"));
         crate::session::close_item(&store, &tools, &herdr, "manual-aaaaaaaaaaaa", false).unwrap();
         assert!(!dirs[0].exists() && dirs[1].exists() && code.join("a.txt").exists());
     }
 
     #[test]
-    fn an_open_item_keeps_its_workspace_when_its_source_changes() {
-        let (_t, store, mut item) = setup();
-        crate::sync::tests::fake_source_in(&store, "web", "prs");
-        let other = folder(&store, "other");
-        create(&store, "other", &other).unwrap();
-        docket::set_source_workspace(&store, "web", "prs", Some("code")).unwrap();
-        item.source = "prs".into();
-        item.docket.as_mut().unwrap().workspace = None;
-        store.write_item(&item).unwrap();
-        let of = || of_item(&store, &store.read_item(SLUG).unwrap().unwrap()).unwrap().map(|w| w.name);
+    fn a_folder_changes_only_with_no_item_open_and_a_workspace_goes_only_without_dockets() {
+        let (_t, store, _) = setup();
+        let (mine, other) = (read(&store, "code").unwrap().folder, folder(&store, "other"));
         let (herdr, tools) = (crate::session::tests::FakeHerdr::default(), Tools::current());
         crate::session::open_item(&store, &tools, &herdr, SLUG).unwrap();
-        let wt = store.read_item(SLUG).unwrap().unwrap().docket.unwrap().dirs[0].clone();
-
-        docket::set_source_workspace(&store, "web", "prs", Some("other")).unwrap();
-        assert_eq!(of().as_deref(), Some("code"));
-        assert!(remove(&store, "code").unwrap_err().to_string().contains("item \"Look at this\""));
-        assert!(matches!(set_folder(&store, "code", other.to_str().unwrap()), Err(DocketError::Busy(_))));
-        let mine = read(&store, "code").unwrap().folder;
+        let e = set_folder(&store, "code", other.to_str().unwrap()).unwrap_err();
+        assert!(e.to_string().contains("Look at this"), "{e}");
         set_folder(&store, "code", mine.to_str().unwrap()).unwrap();
         crate::session::close_item(&store, &tools, &herdr, SLUG, false).unwrap();
-        assert!(!wt.exists(), "released where it was prepared");
-        assert_eq!(of().as_deref(), Some("other"));
         assert_eq!(set_folder(&store, "code", other.to_str().unwrap()).unwrap().folder, other);
+
+        assert!(remove(&store, "code").unwrap_err().to_string().contains("in use by docket web"));
+        docket::delete(&store, &tools, "web").unwrap();
         remove(&store, "code").unwrap();
         assert!(!store.workspace_dir("code").exists());
         assert!(mine.join("a.txt").exists() && other.join("a.txt").exists(), "the user's folders stay");
-        // Its source removed: the item stays in the workspace the source had.
-        docket::remove_source(&store, "web", "prs").unwrap();
-        assert_eq!(of().as_deref(), Some("other"));
     }
 
     #[test]

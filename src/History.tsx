@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, ITEM_DOC, type HistoryDoc, type Version } from "./lib/api";
 import { renderMarkdownLines } from "./lib/markdown";
+import { useDocLinks } from "./DocLinks";
 import { changedLines } from "./lib/linediff";
 import { ask } from "./lib/ask";
 
@@ -56,6 +57,7 @@ export function History(props: {
     };
   }, [slug, doc, picked]);
 
+  const followLink = useDocLinks(setError);
   const html = useMemo(() => renderMarkdownLines(text ?? ""), [text]);
   const differs = useMemo(() => (text === null || props.current === null ? new Set<number>() : changedLines(props.current, text)), [text, props.current]);
   const latest = versions?.[0]?.id;
@@ -123,6 +125,7 @@ export function History(props: {
               }
             }}
             dangerouslySetInnerHTML={{ __html: html }}
+            onClick={followLink}
           />
         )}
       </div>

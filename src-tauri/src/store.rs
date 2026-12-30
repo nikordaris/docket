@@ -50,7 +50,7 @@ pub const SOURCE_COPY: &str = "item.md";
 pub const INTERNAL: &str = ".internal";
 
 /// The layout this Docket reads and writes: see the module doc.
-pub const LAYOUT: u32 = 2;
+pub const LAYOUT: u32 = 3;
 
 static ITEM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -109,6 +109,7 @@ pub enum SourceState {
 #[serde(rename_all = "camelCase")]
 pub struct ItemRecord {
     pub slug: String,
+    /// The plugin that found it.
     pub source: String,
     pub id: String,
     pub title: String,
@@ -128,8 +129,8 @@ pub struct ItemRecord {
     /// Herdr agent name once a session has been opened for this item.
     #[serde(default)]
     pub session: Option<String>,
-    /// The docket the item is in: set when its source (which belongs to that docket) first syncs
-    /// it. `dirs` stay empty until the item is opened.
+    /// The docket the item is in: set when that docket first syncs it. `dirs` stay empty until the item
+    /// is opened.
     #[serde(default)]
     pub docket: Option<DocketBinding>,
 }
@@ -192,10 +193,6 @@ pub struct DocketBinding {
     /// itself, which is the user's (`worktree.rs`). Claude gets file access to them through `permissions.additionalDirectories`.
     #[serde(default)]
     pub dirs: Vec<PathBuf>,
-    /// The workspace the item was last worked in, set when it's opened. It holds while the item is
-    /// open and once its source is gone; otherwise the source says (`workspace::of_item`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
 }
 
 impl ItemRecord {
@@ -207,8 +204,8 @@ impl ItemRecord {
     }
 }
 
-/// A docket: a queue of work items, `dockets/<name>/`. Stored as `dockets/<name>/docket.json`. The
-/// sources that fill it are in `sources.json` next to it ([`SourcesFile`]).
+/// A docket: a queue of work items in one workspace, filled by one plugin with these settings. Stored as
+/// `dockets/<name>/docket.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocketRecord {
     /// Its id and folder name.
@@ -216,13 +213,16 @@ pub struct DocketRecord {
     /// What the user calls it, when that isn't `name` (see `names.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-}
-
-/// `dockets/<name>/sources.json`: what fills the docket. Names are unique within it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SourcesFile {
+    /// The workspace it belongs to, where its items are worked in.
+    pub workspace: String,
+    /// The source plugin that fills it.
+    pub plugin: String,
+    /// The plugin's settings.
     #[serde(default)]
-    pub sources: Vec<SourceRecord>,
+    pub config: BTreeMap<String, String>,
+    /// A paused docket doesn't sync; its items stay.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// `workspaces/<name>/workspace.json`: a folder of the user's and how Docket works in it (see `workspace.rs`).
@@ -241,26 +241,6 @@ pub struct WorkspaceRecord {
     pub agents: BTreeMap<String, String>,
 }
 
-/// A queue source: one use of a source plugin, with settings. It belongs to one docket and is kept
-/// in that docket's `sources.json`; its items go in that docket.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SourceRecord {
-    /// Its id, unique within the docket.
-    pub name: String,
-    /// What the user calls it, when that isn't `name` (see `names.rs`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub plugin: String,
-    #[serde(default)]
-    pub config: BTreeMap<String, String>,
-    /// Paused sources don't sync; their items stay.
-    #[serde(default)]
-    pub paused: bool,
-    /// The workspace its items are worked in. Sources in different dockets can share one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-}
-
 impl DocketRecord {
     /// What to show the user.
     pub fn label(&self) -> &str {
@@ -269,13 +249,6 @@ impl DocketRecord {
 }
 
 impl WorkspaceRecord {
-    /// What to show the user.
-    pub fn label(&self) -> &str {
-        self.title.as_deref().unwrap_or(&self.name)
-    }
-}
-
-impl SourceRecord {
     /// What to show the user.
     pub fn label(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.name)
@@ -539,32 +512,6 @@ impl Store {
         Ok(hash_dir(&self.source_plugin_dir(id))? == want)
     }
 
-    /// Workspace `ws`'s `sources.json` (empty if missing).
-    pub fn read_sources(&self, ws: &str) -> io::Result<SourcesFile> {
-        read_json(&self.docket_dir(ws).join("sources.json"))
-    }
-
-    pub fn write_sources(&self, ws: &str, f: &SourcesFile) -> io::Result<()> {
-        write_json(&self.docket_dir(ws).join("sources.json"), f)
-    }
-
-    /// Source `name` in docket `ws`.
-    pub fn read_source(&self, ws: &str, name: &str) -> io::Result<Option<SourceRecord>> {
-        Ok(self.read_sources(ws)?.sources.into_iter().find(|s| s.name == name))
-    }
-
-    /// Every source of every readable docket, as (docket, source), by docket then name.
-    /// An unreadable `sources.json` counts as no sources.
-    pub fn list_sources(&self) -> io::Result<Vec<(String, SourceRecord)>> {
-        let mut out = Vec::new();
-        for w in self.list_dockets()? {
-            let mut s = self.read_sources(&w.name).map(|f| f.sources).unwrap_or_default();
-            s.sort_by(|a, b| a.name.cmp(&b.name));
-            out.extend(s.into_iter().map(|s| (w.name.clone(), s)));
-        }
-        Ok(out)
-    }
-
     pub fn read_docket(&self, name: &str) -> io::Result<Option<DocketRecord>> {
         read_opt(&self.docket_dir(name).join("docket.json"))
     }
@@ -668,7 +615,7 @@ mod tests {
         assert!(store.list_dockets().unwrap().is_empty());
 
         // The current one is left alone.
-        crate::docket::create(&store, "ops").unwrap();
+        crate::docket::tests::plain(&store, "ops");
         assert_eq!(store.init().unwrap(), None);
         assert_eq!(store.list_dockets().unwrap().len(), 1);
         // A second one on the same day gets a name of its own, and one from the future is refused.

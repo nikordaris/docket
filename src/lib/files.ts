@@ -83,7 +83,7 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
 
 /** What the Files tree shows in a docket context: only files that configure Docket. File access covers
  * more, so this decides what's listed, not what's allowed.
- * - A docket (`root` is its folder): its own files (`docket.json`, `sources.json`, `items.json`).
+ * - A docket (`root` is its folder): its own files (`docket.json`, `items.json`).
  *   Its `items/` is hidden: each item has its own tree.
  * - Everything (`root` is the Docket folder): the source plugins, `agents/`, each workspace's record,
  *   settings, instructions, rules and skills (not its `worktrees/`), and each docket's files. Hidden: `.internal/`, `items/`, `run/`, `legacy/` and anything else Docket keeps
@@ -91,7 +91,7 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
 export function docketVisible(root: string, path: string, scope: "docket" | "all"): boolean {
   if (!path.startsWith(root + "/")) return false;
   const [top, name, ...rest] = path.slice(root.length + 1).split("/");
-  const DOCKET_FILES = ["docket.json", "sources.json", "items.json"];
+  const DOCKET_FILES = ["docket.json", "items.json"];
   if (scope === "docket") return name === undefined && DOCKET_FILES.includes(top);
   if (top === "source-plugins" || top === "agents") return true;
   if (top === "workspaces") return !rest.length || ["workspace.json", "AGENTS.md", "settings.json", "rules", "skills"].includes(rest[0]);

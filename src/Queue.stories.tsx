@@ -4,30 +4,30 @@ import { Queue, ALL_DOCKETS } from "./Queue";
 import { defaultState, slugOf } from "./mocks/fixtures";
 import type { Progress } from "./lib/api";
 
-/** The docket panel's queue: every docket as a foldable group of its items. */
+/** The docket panel's queue: each workspace's dockets, as foldable groups of their items. */
 const meta: Meta<typeof Queue> = {
   title: "Components/Queue",
   component: Queue,
   decorators: [(Story) => <div style={{ width: 320, height: "100vh", display: "flex", flexDirection: "column" }}>{Story()}</div>],
-  args: { onDocket: fn(), onSelect: fn(), home: true, selected: null },
+  args: { onDocket: fn(), onWorkspace: fn(), onNewDocket: fn(), onSelect: fn(), home: true, selected: null },
 };
 export default meta;
 type Story = StoryObj<typeof Queue>;
 
 const s = defaultState();
 
-export const Docket: Story = { args: { items: s.items, dockets: s.dockets, docket: "web-app" } };
+export const Docket: Story = { args: { items: s.items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" } };
 
 /** An item picked: its tags, `edit tags` and its status. */
 export const ItemSelected: Story = {
-  args: { items: s.items, dockets: s.dockets, docket: "web-app", home: false, selected: slugOf(s, "Checkout") },
+  args: { items: s.items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app", home: false, selected: slugOf(s, "Checkout") },
 };
 
 /** Items whose session waits on a dialog: a "needs you" line on each, with Claude's reason. */
 export const NeedsYou: Story = {
   args: {
     items: s.items,
-    dockets: s.dockets,
+    workspaces: s.workspaces, dockets: s.dockets,
     docket: "web-app",
     states: [
       { agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "blocked", kind: "permission", msg: "Bash(npm test -- cart)" },
@@ -44,7 +44,7 @@ const progress = (over: Partial<Progress> = {}): Progress => ({ started: true, b
 export const Attention: Story = {
   args: {
     items: s.items,
-    dockets: s.dockets,
+    workspaces: s.workspaces, dockets: s.dockets,
     docket: "web-app",
     progress: {
       [slugOf(s, "Checkout")]: progress({ approved: true }),
@@ -56,4 +56,4 @@ export const Attention: Story = {
   },
 };
 
-export const Empty: Story = { args: { items: [], dockets: [], docket: ALL_DOCKETS } };
+export const Empty: Story = { args: { items: [], workspaces: [], dockets: [], docket: ALL_DOCKETS } };

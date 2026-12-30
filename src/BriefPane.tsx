@@ -5,13 +5,13 @@
 // highlighted here until you submit it. Once Claude has presented a plan, the brief is read-only:
 // the steps go one way, and only Start over goes back (`lib/flow.ts`).
 
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdownLines } from "./lib/markdown";
 import { changedLines } from "./lib/linediff";
 import { briefChanged, briefSubmitted, stepPassed } from "./lib/flow";
 import { api, type Flow } from "./lib/api";
 import { FileEditor } from "./FileEditor";
+import { useDocLinks } from "./DocLinks";
 import type { FileTab } from "./lib/files";
 
 export function BriefPane(props: {
@@ -28,6 +28,7 @@ export function BriefPane(props: {
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const followLink = useDocLinks(setError);
   const html = useMemo(() => renderMarkdownLines(text), [text]);
   const changed = useMemo(
     () => (flow.briefSubmitted === null ? new Set<number>() : changedLines(flow.briefSubmitted, text)),
@@ -114,13 +115,7 @@ export function BriefPane(props: {
           className="doc"
           ref={body}
           dangerouslySetInnerHTML={{ __html: html }}
-          onClick={(e) => {
-            const a = (e.target as HTMLElement).closest("a");
-            if (!a) return;
-            e.preventDefault();
-            const href = a.getAttribute("href");
-            if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
-          }}
+          onClick={followLink}
         />
       )}
     </div>

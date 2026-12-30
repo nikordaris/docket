@@ -5,13 +5,14 @@ configured, each as a folder of files in `~/.docket`:
 
 | | What it says | Where | Contract |
 | --- | --- | --- | --- |
-| **Source** | which work comes in, and the workspace it's done in | `dockets/<docket>/sources.json` | [`source-plugins/README.md`](../source-plugins/README.md) |
 | **Workspace** | the folder items are worked on in, the rules there, and the agent that works on them | `workspaces/<name>/` | [`workspace.rs`](../src-tauri/src/workspace.rs) |
+| **Docket** | which work comes in: its workspace, one plugin and its settings | `dockets/<name>/docket.json` | [`docket.rs`](../src-tauri/src/docket.rs) |
 | **Agent** | what a session is for and what it may do | `agents/<name>/` | [`agent.rs`](../src-tauri/src/agent.rs) |
 | **Plugin** | how to read a service | `source-plugins/<id>/` | [`source-plugins/README.md`](../source-plugins/README.md) |
 
-A docket's and a workspace's folder, and a source's `name`, are ids Docket makes from what you call them: "Web app" is
-`web-app`. The record keeps your name as `title`, which you can change; the id stays.
+A workspace has any number of dockets, and a docket is in one workspace. The names of their folders are ids
+Docket makes from what you call them: "Web app" is `web-app`. The record keeps your name as `title`, which you
+can change; the id stays.
 
 Docket's own code does what must always happen: versions of the docs, comments, permission modes, the
 sandbox, and what a button changes in Docket. What the session does next is yours, through events.
@@ -108,7 +109,7 @@ checks as the app. **Bold** ones ask you every time.
 | --- | --- |
 | An item's session, about its own item | `get_item`, `tag_item`, `set_item_status`, `read_doc`, `edit_doc`, `write_doc`, `reply_comment`, `add_comment` |
 | The orchestrator: items | `get_focus`, `list_items`, `get_item`, `tag_item`, `set_item_status`, `message_item` |
-| The orchestrator: dockets and sources | `list_dockets`, `create_docket`, `rename_docket`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, **`delete_source`** |
+| The orchestrator: dockets | `list_dockets`, `create_docket`, `update_docket`, `set_docket_paused`, **`delete_docket`** |
 | The orchestrator: workspaces | `list_workspaces`, **`create_workspace`**, **`update_workspace`**, **`remove_workspace`** |
 | The orchestrator: agents | `list_agents`, `create_agent`, **`remove_agent`** |
 | The orchestrator: files of an agent or workspace | **`write_config_file`** (`AGENTS.md`, `settings.json`, `rules/`, `skills/`) |

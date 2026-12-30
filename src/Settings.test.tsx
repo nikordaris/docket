@@ -18,8 +18,7 @@ vi.mock("./Term", () => ({
   ),
 }));
 vi.mock("./Plugins", () => ({ PluginsSection: () => null }));
-vi.mock("./Sources", () => ({ SourcesSection: () => <p>sources section</p> }));
-vi.mock("./Workspaces", () => ({ WorkspacesSection: () => null }));
+vi.mock("./Workspaces", () => ({ WorkspacesSection: () => <p>workspaces section</p> }));
 vi.mock("./Agents", () => ({ AgentsSection: () => <p>agents section</p> }));
 vi.mock("./Setup", () => ({ ToolsSection: () => <p>tools section</p> }));
 
@@ -93,10 +92,10 @@ describe("Settings", () => {
 
   it("shows one section at a time, and remembers which", () => {
     render(<SettingsPage onOpen={() => {}} onFile={() => {}} />);
-    expect(screen.getByText("sources section")).toBeTruthy();
+    expect(screen.getByText("workspaces section")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
     expect(screen.getByText("agents section")).toBeTruthy();
-    expect(screen.queryByText("sources section")).toBeNull();
+    expect(screen.queryByText("workspaces section")).toBeNull();
     cleanup();
     render(<SettingsPage onOpen={() => {}} onFile={() => {}} />);
     expect(screen.getByText("agents section")).toBeTruthy();
