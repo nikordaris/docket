@@ -25,8 +25,10 @@ which workspace it serves.
   "env": [],
   "config": [
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
-    { "key": "events", "label": "What becomes a work item", "type": "choices", "multiple": true,
-      "default": "pr-review", "options": [{ "value": "pr-review", "label": "Pull requests waiting for my review" }] }
+    { "key": "events", "label": "Presets", "type": "choices", "multiple": true, "required": false,
+      "default": "pr-review", "options": [{ "value": "pr-review", "label": "Pull requests waiting for my review" }] },
+    { "key": "issueQuery", "label": "Issue query", "placeholder": "label:bug assignee:@me", "required": false,
+      "help": "Any GitHub search query." }
   ]
 }
 ```
@@ -35,11 +37,19 @@ which workspace it serves.
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
 - `intervalSeconds` is at least 60; every docket that uses the plugin syncs this often.
 - `config` lists the settings Docket asks for when you make a docket. Each field has `key` and `label`, and
-  optionally `type` (`text`, the default, or `choices` with `options`), `multiple` (choices: the value is the
-  picked values joined by commas), `default`, `placeholder` and `required` (default `true`).
+  optionally `type` (`text`, the default: free text such as a search query, or `choices` with `options`),
+  `multiple` (choices: the value is the picked values joined by commas), `default`, `placeholder`, `help` (a
+  line under the field that says how to fill it in) and `required` (default `true`).
+- `default` fills a setting only when it isn't given at all, such as a field added after a docket was made.
+  A setting given empty stays empty, so the user can clear one that has a default; the form starts from
+  the defaults.
 - The program gets `PATH`, `HOME`, `DOCKET_NAME` (the docket's id), `DOCKET_CONFIG` (its settings, a JSON
   object of strings) and only the environment variables named in `env` (for example an API token the user
   exports in their shell). It runs with the plugin folder as its working directory.
+- The settings forms have a **Test** button: it runs `list` with the settings as typed, before any docket
+  has them, and shows the first 5 items or the error. It writes nothing. During a test `DOCKET_NAME` is
+  empty and `DOCKET_PREVIEW` is the number of items shown (`5`); a plugin may stop after that many.
+  Without a test, `DOCKET_PREVIEW` is unset.
 
 ## Commands
 

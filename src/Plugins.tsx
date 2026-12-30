@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type ConfigField, type DocTab, type PluginInfo } from "./lib/api";
+import { api, type ConfigField, type DocTab, type PluginInfo, type SourcePreview } from "./lib/api";
 import { MAX_TITLE } from "./lib/names";
 import { PluginReview } from "./PluginReview";
 import { message, removeUnused } from "./lib/remove";
@@ -227,6 +227,7 @@ export function NewFromPlugin(props: {
   const fields = enabled.find((p) => p.id === plugin)?.config ?? [];
   const [config, setConfig] = useState<Record<string, string>>(() => initialConfig(fields));
   const [busy, setBusy] = useState(false);
+  const test = useTest();
 
   return (
     <div className="review">
@@ -268,34 +269,51 @@ export function NewFromPlugin(props: {
           {props.submitLabel ?? "Create"}
         </button>
         <button onClick={props.onCancel}>Cancel</button>
+        {plugin && <TestButton test={test} disabled={missing(fields, config)} plugin={plugin} config={config} />}
       </div>
+      <PreviewResult test={test} config={config} />
     </div>
   );
 }
 
 function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value: string; onChange: (v: string) => void }) {
   const label = `${f.label}${f.required ? "" : " (optional)"}`;
+  const id = useId();
+  const helpId = `${id}-help`;
+  const described = f.help ? helpId : undefined;
+  const help = f.help && (
+    <span id={helpId} className="muted field-help">
+      {f.help}
+    </span>
+  );
   if (f.type !== "choices") {
+    // The help sits outside the label, so it isn't part of the field's name.
     return (
-      <label>
-        {label}
-        <input value={value} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />
-      </label>
+      <>
+        <label htmlFor={id}>{label}</label>
+        <span className="field">
+          <input id={id} value={value} placeholder={f.placeholder} aria-describedby={described} onChange={(e) => onChange(e.target.value)} />
+          {help}
+        </span>
+      </>
     );
   }
   if (!f.multiple) {
     return (
-      <label>
-        {label}
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
-          {!f.required && <option value="">—</option>}
-          {f.options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <>
+        <label htmlFor={id}>{label}</label>
+        <span className="field">
+          <select id={id} value={value} aria-describedby={described} onChange={(e) => onChange(e.target.value)}>
+            {!f.required && <option value="">—</option>}
+            {f.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {help}
+        </span>
+      </>
     );
   }
   const picked = new Set(value.split(",").filter(Boolean));
@@ -313,14 +331,75 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   return (
     <>
       <span>{label}</span>
-      <div className="choices">
+      <div className="choices" role="group" aria-label={label} aria-describedby={described}>
         {f.options.map((o) => (
           <label key={o.value} className="check">
             <input type="checkbox" checked={picked.has(o.value)} onChange={() => toggle(o.value)} /> {o.label}
           </label>
         ))}
+        {help}
       </div>
     </>
+  );
+}
+
+/** A settings test: the settings it ran with (as JSON), and what came back. */
+type TestRun = { for: string; busy: boolean; result?: SourcePreview; error?: string };
+type Test = { run: TestRun | null; start: (plugin: string, config: Record<string, string>) => void };
+
+/** Run a plugin's `list` with the form's settings (`api.previewSource`). Only the latest run counts. */
+function useTest(): Test {
+  const [run, setRun] = useState<TestRun | null>(null);
+  const start = useCallback((plugin: string, config: Record<string, string>) => {
+    const key = JSON.stringify(config);
+    setRun({ for: key, busy: true });
+    const done = (r: Partial<TestRun>) => setRun((cur) => (cur?.for === key ? { for: key, busy: false, ...r } : cur));
+    api.previewSource(plugin, config).then(
+      (result) => done({ result }),
+      (e) => done({ error: message(e) }),
+    );
+  }, []);
+  return { run, start };
+}
+
+/** Test: shows what a docket with these settings would bring in, before you create or save it. */
+function TestButton(props: { test: Test; plugin: string; config: Record<string, string>; disabled: boolean }) {
+  return (
+    <button
+      disabled={props.disabled || !!props.test.run?.busy}
+      title="See the first few items these settings bring in"
+      onClick={() => props.test.start(props.plugin, props.config)}
+    >
+      {props.test.run?.busy ? "Testing…" : "Test"}
+    </button>
+  );
+}
+
+/** The latest test's items or error, shown only while the settings are the ones it ran with. */
+function PreviewResult({ test, config }: { test: Test; config: Record<string, string> }) {
+  const run = test.run;
+  if (!run || run.busy || run.for !== JSON.stringify(config)) return null;
+  if (run.error) return <p className="error preview">{run.error}</p>;
+  const r = run.result!;
+  if (!r.items.length) return <p className="muted preview">No items match.</p>;
+  return (
+    <div className="preview" aria-label="Test results">
+      <p className="muted">{r.total > r.items.length ? `First ${r.items.length} of ${r.total} items` : `${r.total} item${r.total === 1 ? "" : "s"}`}</p>
+      <ul>
+        {r.items.map((i) => (
+          <li key={i.id}>
+            {i.url ? (
+              <a href={i.url} target="_blank" rel="noreferrer">
+                {i.title}
+              </a>
+            ) : (
+              i.title
+            )}{" "}
+            <span className="muted">{i.id}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -330,6 +409,8 @@ export function EditConfig(props: {
   name: string;
   fields: ConfigField[];
   config: Record<string, string>;
+  /** The docket's plugin, when it's enabled: then the settings can be tested before saving. */
+  plugin?: string;
   note?: string;
   /** `changed`: whether you changed any of the settings. */
   onSave: (name: string, config: Record<string, string>, changed: boolean) => Promise<void>;
@@ -339,6 +420,7 @@ export function EditConfig(props: {
   const [before] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
   const [config, setConfig] = useState(before);
   const [busy, setBusy] = useState(false);
+  const test = useTest();
   return (
     <div className="review">
       <h3>{props.title}</h3>
@@ -364,7 +446,9 @@ export function EditConfig(props: {
           Save
         </button>
         <button onClick={props.onCancel}>Cancel</button>
+        {props.plugin && <TestButton test={test} disabled={missing(props.fields, config)} plugin={props.plugin} config={config} />}
       </div>
+      <PreviewResult test={test} config={config} />
     </div>
   );
 }

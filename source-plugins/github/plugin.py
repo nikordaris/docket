@@ -2,8 +2,19 @@
 """Docket source plugin: GitHub pull requests and issues in one repo.
 
 Source plugin API v1: `plugin.py list|render|check`. Settings come in `DOCKET_CONFIG`:
-`repo` (owner/name) and `events` (comma-separated, see plugin.json). Read-only: it only runs
-`gh search`, `gh pr view|diff` and `gh issue view`, through your logged-in `gh`.
+`repo` (owner/name), `events` (comma-separated presets, see plugin.json; missing means the
+default, empty means none), and `issueQuery` / `prQuery` (any GitHub search query). What `list`
+returns is everything the presets and queries find, by id.
+
+A query runs as written through the search API, with `repo:<repo>`, `is:issue` or `is:pr`, and
+`is:open` (unless it has a state qualifier of its own) added. Not `gh search <query>`: that rebuilds
+the query from split arguments, so phrases and `-label:x` would need re-quoting. A query GitHub
+rejects (HTTP 422) fails `list` with GitHub's message, which Docket shows as the sync error.
+
+`DOCKET_PREVIEW=<n>` (Docket's Test button) fetches at most n per preset or query.
+
+Read-only: it only runs `gh search`, `gh api search/issues`, `gh pr view|diff` and `gh issue view`,
+through your logged-in `gh`.
 """
 import json
 import os
@@ -14,6 +25,9 @@ import sys
 # Docket rejects output over 5 MB; leave room for the header and comments.
 MAX_DOC_BYTES = 4_500_000
 SEARCH_FIELDS = "number,title,updatedAt,url,repository,author"
+DEFAULT_EVENTS = "pr-review,pr-mine"
+# A query with one of these keeps its own idea of state; otherwise only open items are listed.
+STATE_QUALIFIER = re.compile(r"(?:^|\s)-?(?:is:(?:open|closed|merged|unmerged)|state:)", re.I)
 
 # event → (gh search kind, filter flags)
 EVENTS = {
@@ -38,16 +52,53 @@ def config():
     repo = (c.get("repo") or "").strip()
     if not re.match(r"^[\w.-]+/[\w.-]+$", repo):
         sys.exit(f"setting `repo` must be owner/name (got {repo!r})")
-    events = [e for e in (c.get("events") or "pr-review,pr-mine").split(",") if e]
+    raw = c.get("events")
+    events = [e.strip() for e in (DEFAULT_EVENTS if raw is None else raw).split(",") if e.strip()]
     unknown = [e for e in events if e not in EVENTS]
     if unknown:
         sys.exit(f"unknown events: {', '.join(unknown)}")
-    return repo, events
+    queries = [(kind, q) for kind, q in (("issues", (c.get("issueQuery") or "").strip()),
+                                         ("prs", (c.get("prQuery") or "").strip())) if q]
+    if not events and not queries:
+        sys.exit("pick a preset or enter an issue or pull request query")
+    return repo, events, queries
+
+
+def limit():
+    """At most this many results per preset or query: fewer for a preview."""
+    try:
+        n = int(os.environ.get("DOCKET_PREVIEW") or 0)
+    except ValueError:
+        n = 0
+    return n if 0 < n < 100 else 100
 
 
 def search(kind, repo, flags):
-    out = gh("search", kind, f"--repo={repo}", "--state=open", *flags, "--limit=100", f"--json={SEARCH_FIELDS}")
+    out = gh("search", kind, f"--repo={repo}", "--state=open", *flags, f"--limit={limit()}", f"--json={SEARCH_FIELDS}")
     return json.loads(out or "[]")
+
+
+def full_query(kind, repo, query):
+    q = f"{query} repo:{repo} {'is:issue' if kind == 'issues' else 'is:pr'}"
+    return q if STATE_QUALIFIER.search(query) else q + " is:open"
+
+
+def search_query(kind, repo, query):
+    """Run one user query through the search API; hits in `gh search`'s JSON shape."""
+    name = "issue query" if kind == "issues" else "pull request query"
+    p = subprocess.run(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={full_query(kind, repo, query)}",
+                        "-f", f"per_page={limit()}"], capture_output=True, text=True)
+    if p.returncode != 0:
+        try:
+            body = json.loads(p.stdout)
+            why = "; ".join(e.get("message", "") for e in body.get("errors") or []) or body.get("message", "")
+        except ValueError:
+            why = ""
+        sys.stderr.write(f"{name}: {why or p.stderr.strip() or 'gh failed'}\n")
+        sys.exit(p.returncode or 1)
+    return [{"number": h["number"], "title": h["title"], "updatedAt": h["updated_at"], "url": h["html_url"],
+             "repository": {"nameWithOwner": repo}, "author": {"login": (h.get("user") or {}).get("login", "")}}
+            for h in json.loads(p.stdout or "{}").get("items") or []]
 
 
 def to_item(hit, kind):
@@ -66,11 +117,12 @@ def to_item(hit, kind):
 
 
 def cmd_list():
-    repo, events = config()
+    repo, events, queries = config()
     items = {}
-    for ev in events:
-        kind, flags = EVENTS[ev]
-        for hit in search(kind, repo, flags):
+    found = [(kind, search(kind, repo, flags)) for kind, flags in (EVENTS[ev] for ev in events)]
+    found += [(kind, search_query(kind, repo, q)) for kind, q in queries]
+    for kind, hits in found:
+        for hit in hits:
             it = to_item(hit, kind)
             items.setdefault(it["id"], it)
     return json.dumps({"items": list(items.values())})

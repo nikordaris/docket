@@ -394,6 +394,20 @@ export const handlers = {
     docketOf(s, name).status.lastError = null;
     changed("dockets-changed");
   },
+  previewSource: ({ plugin, config }, s) => {
+    const p = s.plugins.find((x) => x.id === plugin);
+    if (!p?.enabled) throw new Error(`source plugin \`${plugin}\` is not enabled (new or changed since it was enabled); review it in Settings`);
+    const repo = config.repo || "acme/web-app";
+    const query = `${config.issueQuery ?? ""} ${config.prQuery ?? ""}`;
+    // A query GitHub would reject, as the real plugin reports it.
+    if ((query.match(/\b(AND|OR|NOT)\b/g) ?? []).length > 5) throw new Error("`list` exited with Some(1): issue query: More than five AND / OR / NOT operators were used.");
+    if (/nomatch/.test(query)) return { items: [], total: 0 };
+    const hits = s.items.filter((i) => i.tags.url).slice(0, 5);
+    return {
+      items: hits.map((i, n) => ({ id: `${repo}#${40 + n}`, title: i.title, url: `https://github.com/${repo}/issues/${40 + n}` })),
+      total: 12,
+    };
+  },
   deleteDocket: ({ name }, s) => {
     s.dockets = s.dockets.filter((d) => d.name !== name);
     s.items = s.items.filter((i) => i.docket?.name !== name);

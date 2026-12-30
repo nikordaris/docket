@@ -34,6 +34,9 @@ pub struct ConfigField {
     pub kind: FieldType,
     #[serde(default)]
     pub placeholder: String,
+    /// A line under the field that says how to fill it in.
+    #[serde(default)]
+    pub help: String,
     #[serde(default)]
     pub options: Vec<Choice>,
     #[serde(default)]
@@ -93,15 +96,16 @@ pub fn load_manifest(dir: &Path) -> Result<Manifest, String> {
     Ok(m)
 }
 
-/// The settings to store: trimmed, defaults filled in, required ones present, choices valid,
-/// and keys the manifest doesn't name dropped.
+/// The settings to store: trimmed, defaults filled in for keys not given (a key given empty stays
+/// empty, so a setting with a default can be cleared), required ones present, choices valid, and keys
+/// the manifest doesn't name dropped.
 pub fn normalize_config(m: &Manifest, given: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for f in &m.config {
-        let mut v = given.get(&f.key).map(|v| v.trim().to_string()).unwrap_or_default();
-        if v.is_empty() {
-            v = f.default.clone().unwrap_or_default();
-        }
+        let mut v = match given.get(&f.key) {
+            Some(v) => v.trim().to_string(),
+            None => f.default.clone().unwrap_or_default(),
+        };
         if f.kind == FieldType::Choices && !v.is_empty() {
             let picked: Vec<&str> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
             if !f.multiple && picked.len() > 1 {
@@ -209,7 +213,7 @@ mod tests {
             r#"{"apiVersion":1,"id":"p","name":"P","exec":"./p","config":[
                 {"key":"repo","label":"Repository"},
                 {"key":"note","label":"Note","required":false},
-                {"key":"events","label":"Events","type":"choices","multiple":true,"default":"a",
+                {"key":"events","label":"Events","type":"choices","multiple":true,"default":"a","required":false,
                  "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}]}]}"#,
         )
         .unwrap()
@@ -222,6 +226,9 @@ mod tests {
         let got = normalize_config(&m, &c(&[("repo", " o/n "), ("events", "b, a"), ("junk", "x")])).unwrap();
         assert_eq!(got, c(&[("repo", "o/n"), ("note", ""), ("events", "b,a")]));
         assert_eq!(normalize_config(&m, &c(&[("repo", "o/n")])).unwrap()["events"], "a");
+        // Given empty, a setting with a default stays cleared; a required one is still refused.
+        assert_eq!(normalize_config(&m, &c(&[("repo", "o/n"), ("events", " ")])).unwrap()["events"], "");
+        assert!(normalize_config(&m, &c(&[("repo", " ")])).unwrap_err().contains("Repository"));
         assert!(normalize_config(&m, &c(&[])).unwrap_err().contains("Repository"));
         assert!(normalize_config(&m, &c(&[("repo", "o/n"), ("events", "a,zzz")])).unwrap_err().contains("zzz"));
     }

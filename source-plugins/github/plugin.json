@@ -9,9 +9,10 @@
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
     {
       "key": "events",
-      "label": "What becomes a work item",
+      "label": "Presets",
       "type": "choices",
       "multiple": true,
+      "required": false,
       "default": "pr-review,pr-mine",
       "options": [
         { "value": "pr-review", "label": "Pull requests waiting for my review" },
@@ -20,6 +21,20 @@
         { "value": "issue-assigned", "label": "Issues assigned to me" },
         { "value": "issue-all", "label": "All open issues" }
       ]
+    },
+    {
+      "key": "issueQuery",
+      "label": "Issue query",
+      "placeholder": "label:bug -label:wontfix assignee:@me",
+      "required": false,
+      "help": "Any GitHub search query. It's limited to the repository above, and to open items unless you use is:closed or state:."
+    },
+    {
+      "key": "prQuery",
+      "label": "Pull request query",
+      "placeholder": "review-requested:@me draft:false",
+      "required": false,
+      "help": "Any GitHub search query. It's limited to the repository above, and to open items unless you use is:closed, is:merged or state:."
     }
   ]
 }

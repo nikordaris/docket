@@ -94,6 +94,7 @@ describe("mock backend", () => {
       updateDocket: () => api.updateDocket("new", "New work", { repo: "acme/other" }),
       setDocketPaused: () => api.setDocketPaused("new", true),
       syncNow: () => api.syncNow("new"),
+      previewSource: () => api.previewSource("github", { repo: "acme/web-app", events: "", issueQuery: "label:bug" }),
       deleteDocket: () => api.deleteDocket("new"),
       openOrchestrator: () => api.openOrchestrator(),
       setFocus: () => api.setFocus({ view: "docket", docket: "web-app", item: null, section: null }),

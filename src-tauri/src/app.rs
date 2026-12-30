@@ -1319,6 +1319,27 @@ pub fn update_docket(state: State<AppState>, name: String, title: Option<String>
     state.0.update_docket(&name, title.as_deref(), &config).map(|_| ())
 }
 
+/// What an enabled source plugin would list with these settings, before a docket uses them: its
+/// first few items and how many it listed. Writes nothing.
+#[tauri::command]
+pub async fn preview_source(state: State<'_, AppState>, plugin: String, config: BTreeMap<String, String>) -> Result<SourcePreview, String> {
+    check_id(&plugin)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::source::preview(&s.store, &plugin, &config, crate::source::Limits::default())
+            .map(|(items, total)| SourcePreview { items, total })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourcePreview {
+    pub items: Vec<crate::source::PreviewItem>,
+    /// How many items the plugin listed; `items` is the first few.
+    pub total: usize,
+}
+
 #[tauri::command]
 pub fn set_docket_paused(state: State<AppState>, name: String, paused: bool) -> Result<(), String> {
     state.0.set_docket_paused(&name, paused).map(|_| ())

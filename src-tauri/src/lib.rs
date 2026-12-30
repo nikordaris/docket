@@ -165,6 +165,7 @@ pub fn run() {
             app::enable_plugin,
             app::disable_plugin,
             app::sync_now,
+            app::preview_source,
             app::list_dockets,
             app::create_docket,
             app::update_docket,

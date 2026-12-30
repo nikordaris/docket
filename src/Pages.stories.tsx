@@ -39,6 +39,23 @@ export const NewDocket: Story = {
     await userEvent.type(await c.findByLabelText("Name"), "Design PRs & issues");
   },
 };
+/** Testing a GitHub search query before creating the docket: the first few items it brings in. */
+const testQuery = (query: string): Story => ({
+  render: () => <NewDocketPage workspace="notes" onCreated={fn()} onCancel={fn()} />,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.type(await c.findByLabelText("Name"), "Bugs");
+    await userEvent.type(c.getByLabelText("Repository"), "acme/web-app");
+    await userEvent.type(c.getByLabelText("Issue query (optional)"), query);
+    await userEvent.click(c.getByRole("button", { name: "Test" }));
+    await c.findByText(/item|match|operators/);
+  },
+});
+export const NewDocketTest: Story = testQuery("label:bug -label:wontfix");
+/** A query that finds nothing. */
+export const NewDocketTestEmpty: Story = testQuery("label:nomatch");
+/** A query GitHub rejects: its message, as a sync would show it. */
+export const NewDocketTestError: Story = testQuery("a OR b OR c OR d OR e OR f OR g");
 /** Every workspace and its dockets at a glance. */
 export const AllDockets: Story = { render: () => <AllDocketsPage items={items} onOpen={fn()} /> };
 export const AllDocketsEmpty: Story = {

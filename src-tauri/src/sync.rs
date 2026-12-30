@@ -160,6 +160,7 @@ CTL=../../ctl
 case "$1" in
   list)
     printf '%s %s' "$DOCKET_NAME" "$DOCKET_CONFIG" > $CTL/env.out
+    printf '%s' "$DOCKET_PREVIEW" > $CTL/preview.out
     [ -f $CTL/list.sleep ] && sleep 5
     cat $CTL/list.out
     exit $(cat $CTL/list.exit 2>/dev/null || echo 0) ;;
