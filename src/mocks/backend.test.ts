@@ -96,7 +96,7 @@ describe("mock backend", () => {
       syncNow: () => api.syncNow("new"),
       deleteDocket: () => api.deleteDocket("new"),
       openOrchestrator: () => api.openOrchestrator(),
-      setFocus: () => api.setFocus("web-app", null),
+      setFocus: () => api.setFocus({ view: "docket", docket: "web-app", item: null, section: null }),
       locateTools: () => api.locateTools(),
       checkSetup: () => api.checkSetup(() => {}),
       getToolSettings: () => api.getToolSettings(),

@@ -103,18 +103,81 @@ guidance there, and writes nothing in the repo or its worktrees.
 ## MCP tools
 
 Sessions change Docket through its MCP server ([`mcp.rs`](../src-tauri/src/mcp.rs)), with the same
-checks as the app. **Bold** ones ask you every time.
+checks as the app: a step the app's button refuses, the tool refuses too.
 
-| Caller | Tools |
-| --- | --- |
-| An item's session, about its own item | `get_item`, `tag_item`, `set_item_status`, `read_doc`, `edit_doc`, `write_doc`, `reply_comment`, `add_comment` |
-| The orchestrator: items | `get_focus`, `list_items`, `get_item`, `tag_item`, `set_item_status`, `message_item` |
-| The orchestrator: dockets | `list_dockets`, `create_docket`, `update_docket`, `set_docket_paused`, **`delete_docket`** |
-| The orchestrator: workspaces | `list_workspaces`, **`create_workspace`**, **`update_workspace`**, **`remove_workspace`** |
-| The orchestrator: agents | `list_agents`, `create_agent`, **`remove_agent`** |
-| The orchestrator: files of an agent or workspace | **`write_config_file`** (`AGENTS.md`, `settings.json`, `rules/`, `skills/`) |
-| The orchestrator: plugins | `list_plugins`, **`enable_plugin`**, `disable_plugin`. It writes the plugins themselves as files |
-| The orchestrator: the app | `get_app_settings`, **`set_app_settings`** |
+**An item's session**, about its own item: `get_item`, `tag_item`, `set_item_status`, `read_doc`,
+`edit_doc`, `write_doc`, `reply_comment`, `add_comment`. None of them asks. All are marked read-only
+(`readOnlyHint`) though some write: the session uses them while it plans, and Claude Code's plan mode
+refuses any MCP tool not marked read-only. They change only Docket's records, never the workspace.
+
+**The orchestrator** can do everything the app's buttons do, so you can run Docket from its chat,
+your phone included. Each tool is a read, a write or destructive, and says so in its MCP annotations
+(`readOnlyHint`, `destructiveHint`). Reads are named `list_`, `get_`, `read_` or `check_` and nothing
+else is, so a glob rule such as `mcp__docket__list_*` covers only reads. **Bold** ones ask you every
+time: every write but your triage (tags, status) and chores (pausing or syncing a docket, a message
+to an item's session). Reading never asks.
+What it writes on an item's docs and threads is written as you.
+
+| Tool | Kind | For |
+| --- | --- | --- |
+| `get_focus` | read | what you're looking at: the view (`item`, `docket`, `all` or `settings`), the docket, the item, the Settings section |
+| `list_attention` | read | every item that needs you, and why |
+| `list_items` | read | a docket's items, each with its step, attention status and sessions waiting on a dialog |
+| `get_item` | read | one item, the same way |
+| `tag_item` | write | your tags on an item |
+| `set_item_status` | write | an item's status |
+| `message_item` | write | type a message into an item's session |
+| **`submit_brief`** | write | Submit the brief |
+| **`start_item`** | write | Start, or open the session again; calling it again retries a workspace that failed to prepare |
+| **`approve_plan`** | write | approve the plan, with Claude's choice of mode |
+| **`keep_planning`** | write | "No, keep planning" |
+| **`accept_work`** | write | Accept |
+| **`keep_building`** | write | "No, keep building" |
+| **`end_session`** | destructive | End session; again with `force` to end it anyway |
+| **`start_over`** | destructive | Start over |
+| `read_doc` | read | the brief, the plan or the item doc, with its threads |
+| **`edit_doc`** | write | change a passage of one, as you |
+| **`write_doc`** | write | replace one, as you |
+| `list_versions` | read | a doc's History |
+| `read_version` | read | a doc at one version |
+| **`restore_version`** | destructive | restore a version |
+| **`add_comment`** | write | comment, queued until sent |
+| **`reply_comment`** | write | reply in a thread |
+| **`resolve_thread`** | write | resolve a thread |
+| **`discard_comment`** | write | throw away a comment not sent yet |
+| **`submit_comments`** | write | send your queued comments |
+| `list_dockets` | read | every docket and how its syncing goes |
+| **`create_docket`** | write | make a docket |
+| **`update_docket`** | write | rename it, change its settings |
+| `set_docket_paused` | write | pause or resume it |
+| `sync_docket` | write | Sync now |
+| **`delete_docket`** | destructive | delete it with its items; refused while one has a session |
+| `list_workspaces` | read | every workspace |
+| **`create_workspace`** | write | make one for a folder you have |
+| **`update_workspace`** | write | rename it, change its folder or agent |
+| **`remove_workspace`** | destructive | delete it; refused while it has dockets |
+| `list_agents` | read | every agent |
+| **`create_agent`** | write | copy an agent |
+| **`remove_agent`** | destructive | delete one |
+| **`write_config_file`** | destructive | an agent's or workspace's `AGENTS.md`, `settings.json`, `rules/`, `skills/` |
+| `list_plugins` | read | installed plugins |
+| **`enable_plugin`** | write | turn one on, as its files are now. It writes the plugins themselves as files |
+| **`disable_plugin`** | write | turn one off |
+| `get_app_settings` | read | tool paths and extra `PATH` folders |
+| **`set_app_settings`** | write | change them |
+| `check_tools` | read | check the programs Docket needs |
+| `get_update` | read | whether an update is available |
+| **`install_update`** | write | install it; the app restarts |
+
+`approve_plan`, `accept_work` and `start_over` take the item's title as `item`, and are refused unless
+it matches, so the dialog that asks you names the item. Refusing in that dialog changes nothing.
+
+What stays in the app, and why:
+
+- What you've seen of a doc (`mark_seen`): it's what you read in the app's viewer.
+- Selections, terminals and views of sessions: they're the app's own screen.
+- The file viewer's and editor's access to folders: the orchestrator reads the files directly.
+- Opening the orchestrator: it's the session that would ask.
 
 ## What a plugin provides
 

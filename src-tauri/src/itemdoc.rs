@@ -309,6 +309,13 @@ pub fn edit_file(tools: &Tools, store: &Store, slug: &str, file: &str, old: &str
     let _g = lock();
     ensure_locked(tools, store, slug)?;
     let text = read_file(store, slug, file).unwrap_or_default();
+    let next = replaced(&text, old, new, all)?;
+    write_atomic(&file_path(store, slug, file), next.as_bytes()).map_err(|e| e.to_string())?;
+    commit_file(tools, store, slug, file, Author::Claude, summary)
+}
+
+/// `text` with `old` replaced by `new`: `old` must appear exactly once unless `all`.
+pub fn replaced(text: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
     if old.is_empty() {
         return Err("`old` is empty: use write_doc to replace the whole doc".into());
     }
@@ -319,9 +326,7 @@ pub fn edit_file(tools: &Tools, store: &Store, slug: &str, file: &str, old: &str
     if n > 1 && !all {
         return Err(format!("`old` is in the doc {n} times; give more context, or set `all`"));
     }
-    let next = if all { text.replace(old, new) } else { text.replacen(old, new, 1) };
-    write_atomic(&file_path(store, slug, file), next.as_bytes()).map_err(|e| e.to_string())?;
-    commit_file(tools, store, slug, file, Author::Claude, summary)
+    Ok(if all { text.replace(old, new) } else { text.replacen(old, new, 1) })
 }
 
 /// The file changed on disk: if it isn't the latest version, it was someone outside Docket's own

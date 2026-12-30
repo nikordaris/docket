@@ -22,7 +22,7 @@ let alive = false;
 let closing: Promise<string[]> = Promise.resolve([]);
 const termMounts = vi.hoisted(() => [] as string[]);
 /** Each `setFocus` the app sent, and how often it opened the orchestrator. */
-const focus = vi.hoisted(() => [] as [string | null, string | null][]);
+const focus = vi.hoisted(() => [] as { view: string; docket: string | null; item: string | null; section: string | null }[]);
 const opened = vi.hoisted(() => ({ orchestrator: 0 }));
 vi.mock("./lib/api", () => ({
   api: new Proxy(
@@ -38,7 +38,7 @@ vi.mock("./lib/api", () => ({
             : k === "openOrchestrator"
               ? async () => (opened.orchestrator++, "dk-orchestrator")
             : k === "setFocus"
-              ? async (d: string | null, i: string | null) => void focus.push([d, i])
+              ? async (f: (typeof focus)[number]) => void focus.push(f)
               : k === "readFlow"
                 ? async () => flow
                 : k === "sessionAlive"
@@ -518,15 +518,19 @@ describe("the orchestrator", () => {
     expect(chatPanel()).not.toBeNull();
   });
 
-  it("is told what's shown: the docket, then the item and its docket", async () => {
+  it("is told what's shown: the docket, then the item and its docket, then Settings and its section", async () => {
     item.docket = { name: "ops", cwd: "/o", dirs: [] };
     render(<App />);
     await screen.findByText("docket page web");
-    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["web", null]));
+    const last = () => focus[focus.length - 1];
+    await waitFor(() => expect(last()).toEqual({ view: "docket", docket: "web", item: null, section: null }));
     await openItem();
-    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["ops", "a"]));
+    await waitFor(() => expect(last()).toEqual({ view: "item", docket: "ops", item: "a", section: null }));
     fireEvent.click(screen.getByText("Open docket web"));
-    await waitFor(() => expect(focus[focus.length - 1]).toEqual(["web", null]));
+    await waitFor(() => expect(last()).toEqual({ view: "docket", docket: "web", item: null, section: null }));
+    localStorage.setItem("docket.settings.section", "plugins");
+    fireEvent.click(screen.getByRole("button", { name: "⚙ Settings" }));
+    await waitFor(() => expect(last()).toEqual({ view: "settings", docket: null, item: null, section: "plugins" }));
   });
 });
 

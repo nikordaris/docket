@@ -34,9 +34,19 @@
 //!   dockets themselves (`list_`, `create_`, `update_`, `delete_` and `set_docket_paused`); workspaces and agents (`list_`, `create_` and
 //!   `remove_`, `update_workspace`, and `write_config_file` for their files, see `configfile.rs`);
 //!   `list_plugins`, `enable_plugin` and `disable_plugin` (it writes plugins as files); the app's settings;
-//!   `get_focus` (the docket shown and the item selected, which the app reports with `set_focus`);
-//!   and `message_item`, which types a message into the item's session. It has no item doc or
-//!   comment tools: item work isn't its job.
+//!   `get_focus` (the view, docket, item and Settings section shown, which the app reports with
+//!   `set_focus`); `message_item`, which types a message into the item's session; and every button
+//!   of an item's flow (`submit_brief` … `start_over`), its docs, versions and threads, `sync_docket`,
+//!   `check_tools` and the update. These run through the same `Inner` methods as the Tauri commands,
+//!   and write docs and comments as the user (`Author::You`): the user approved each call. The item's
+//!   work itself stays with its session. Item tools also report the item's step and attention
+//!   status (`flow::step`, `flow::attention`).
+//!
+//!   Each orchestrator tool has a [`Kind`] (read, write or destructive) in one list, [`kind`]. It
+//!   sets the tool's MCP annotations, which Claude Code's plan mode goes by, and which tools ask
+//!   ([`asks`]: every write but `NO_ASK`). Reads are named with a [`READ_PREFIXES`] prefix and nothing
+//!   else is, so users' glob rules can tell them apart. Approving the plan, accepting the work and
+//!   starting over take the item's title as `item` ([`check_title`]), so Claude Code's dialog names it.
 //! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
 //!   `edit_doc` and `write_doc` for its item doc and, with `doc: "plan"`, its plan (`plan.md`), each
 //!   change a version by Claude (see `itemdoc.rs`); and `reply_comment` and `add_comment` on their
@@ -46,8 +56,9 @@
 //!   tool, and neither an allow rule nor a hook overrides that. They change only Docket's records,
 //!   never the workspace.
 //!
-//! The ones in [`ask_rules`] ask first: they delete, run new code, or change what sessions may do. If
-//! the app isn't running, calls fail with a message saying so, and the session keeps going.
+//! The ones in [`ask_rules`] ask first, in the orchestrator's settings only. If the app isn't
+//! running, calls fail with a message saying so, and the session keeps going. After a call that
+//! changes something, the UI is told (`Inner::notify`) without waiting for the file watcher.
 //!
 //! # Testing
 //!
@@ -121,7 +132,9 @@ impl Caller {
                 "Change dockets and their items, workspaces, agents and the app's settings, and turn plugins \
                  on and off, with these tools, not by editing their files: the tools check each change, take the same locks as the app and sync, \
                  and the app shows the result right away. Tools on a docket take its name. Read the files freely. \
-                 get_focus says what the user is looking at."
+                 get_focus says what the user is looking at; list_attention, what needs them. You can take an item \
+                 through its brief, plan and review as the user's buttons do, but only as the user says: approving \
+                 the plan and accepting the work are their decisions, and the tools that change an item ask them."
             }
             Caller::Item(_) => {
                 "Tag this work item and keep its Docket status current with these tools, not by editing item.json. \
@@ -450,9 +463,252 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         &["tools", "extraPath"],
                     ),
                 ),
+                // ---- An item's flow, as the user's buttons do it ----
+                tool(
+                    "list_attention",
+                    "Every item, in every docket, that needs the user now, and why: a session waiting on a dialog \
+                     (with what it asks), a plan waiting for approval, an item doc ready to verify, or work that \
+                     started but has no session running.",
+                    obj(json!({}), &[]),
+                ),
+                tool(
+                    "submit_brief",
+                    "Submit the item's brief to its session, as the user's Submit does: the first time it starts the session \
+                     planning; after that a running session gets what changed. Without `text`, the brief as saved \
+                     (write it first with write_doc, doc \"brief\"). The user is asked.",
+                    on_docket(json!({ "slug": slug, "text": { "type": "string", "description": "The whole brief, if not as saved." } }), &["slug"]),
+                ),
+                tool(
+                    "start_item",
+                    "Open the item's session, starting it the first time, as Start does. If its workspace couldn't \
+                     prepare (say, a worktree), fix the cause and call it again: that's the retry. The user is asked.",
+                    on_docket(json!({ "slug": slug }), &["slug"]),
+                ),
+                tool(
+                    "approve_plan",
+                    "Approve the item's plan, so its session builds it. Only when the user says so. `approval` is Claude's own \
+                     choice: accept-edits (auto-accept edits), manual-edits (approve each edit) or clear-accept-edits \
+                     (clear context, then auto-accept). `item` must be the item's title, so the user's dialog names it. \
+                     Refused without a plan, or once approved.",
+                    on_docket(
+                        json!({
+                            "slug": slug,
+                            "item": item_title(),
+                            "approval": { "type": "string", "enum": ["accept-edits", "manual-edits", "clear-accept-edits"] },
+                        }),
+                        &["slug", "item", "approval"],
+                    ),
+                ),
+                tool(
+                    "keep_planning",
+                    "\"No, keep planning\": send the user's queued comments on the plan, with word to revise it. Refused \
+                     when none is queued (add_comment first). The user is asked.",
+                    on_docket(json!({ "slug": slug }), &["slug"]),
+                ),
+                tool(
+                    "accept_work",
+                    "Accept the work as the item doc says it is now; the session then publishes it (by default, its pull \
+                     request). Only when the user says so. `item` must be the item's title, so the user's dialog names it. \
+                     Refused before the plan is approved, without an item doc, or while Claude is still at work.",
+                    on_docket(json!({ "slug": slug, "item": item_title() }), &["slug", "item"]),
+                ),
+                tool(
+                    "keep_building",
+                    "\"No, keep building\": send the user's queued comments on the item doc and their edits to it, for the \
+                     session to change the work to match. Refused when there's neither. The user is asked.",
+                    on_docket(json!({ "slug": slug }), &["slug"]),
+                ),
+                tool(
+                    "end_session",
+                    "End the item's session and delete its working folders (uncommitted changes there are lost; commits \
+                     stay). Returns why folders couldn't be deleted; they then stay on record, and calling again with \
+                     `force` ends it anyway, leaving them on disk. The user is asked.",
+                    on_docket(json!({ "slug": slug, "force": { "type": "boolean" } }), &["slug"]),
+                ),
+                tool(
+                    "start_over",
+                    "End the item's session and forget its work: the approval, the plan and item doc (their history keeps \
+                     them), notes and threads, and its working folders. The brief stays. `item` must be the item's title, \
+                     so the user's dialog names it. `force` as for end_session.",
+                    on_docket(json!({ "slug": slug, "item": item_title(), "force": { "type": "boolean" } }), &["slug", "item"]),
+                ),
+                // ---- An item's docs and threads, as the user ----
+                tool(
+                    "read_doc",
+                    "One of the item's docs as it is now: the brief, the plan or the item doc (the default), with the id of \
+                     its latest version and its comment threads.",
+                    on_docket(json!({ "slug": slug, "doc": user_doc_prop() }), &["slug"]),
+                ),
+                tool(
+                    "edit_doc",
+                    "Replace a passage of one of the item's docs, as the user. `old` must be the exact text, found once \
+                     unless `all`. Read it again first: the session writes the plan and the item doc too. The brief is \
+                     read-only once there's a plan, the plan once approved. The user is asked.",
+                    on_docket(
+                        json!({
+                            "slug": slug,
+                            "doc": user_doc_prop(),
+                            "old": { "type": "string" },
+                            "new": { "type": "string" },
+                            "all": { "type": "boolean" },
+                            "summary": { "type": "string", "description": "What changed, in a few words." },
+                        }),
+                        &["slug", "old", "new"],
+                    ),
+                ),
+                tool(
+                    "write_doc",
+                    "Replace one of the item's docs with `text`, as the user. Prefer edit_doc for part of it. The user is asked.",
+                    on_docket(
+                        json!({ "slug": slug, "doc": user_doc_prop(), "text": { "type": "string" }, "summary": { "type": "string" } }),
+                        &["slug", "text"],
+                    ),
+                ),
+                tool(
+                    "list_versions",
+                    "Every version of one of the item's docs, newest first: id, who wrote it, when, and what changed.",
+                    on_docket(json!({ "slug": slug, "doc": user_doc_prop() }), &["slug"]),
+                ),
+                tool(
+                    "read_version",
+                    "One of the item's docs at a version, from list_versions.",
+                    on_docket(json!({ "slug": slug, "doc": user_doc_prop(), "id": { "type": "string" } }), &["slug", "id"]),
+                ),
+                tool(
+                    "restore_version",
+                    "Bring back an earlier version of one of the item's docs, as a new version by the user. The user is asked.",
+                    on_docket(json!({ "slug": slug, "doc": user_doc_prop(), "id": { "type": "string" } }), &["slug", "id"]),
+                ),
+                tool(
+                    "add_comment",
+                    "Comment on a passage of the plan or the item doc, as the user. It waits, queued, until submit_comments, \
+                     keep_planning or keep_building sends it. The user is asked.",
+                    on_docket(
+                        json!({
+                            "slug": slug,
+                            "doc": { "type": "string", "enum": ["item", "plan"], "description": "The item doc (the default) or the plan." },
+                            "quote": { "type": "string", "description": "The exact text of the passage, as it is in the doc." },
+                            "heading": { "type": "string", "description": "The heading above the passage." },
+                            "body": { "type": "string" },
+                        }),
+                        &["slug", "quote", "body"],
+                    ),
+                ),
+                tool(
+                    "reply_comment",
+                    "Reply in one of the item's threads, as the user; queued like add_comment. The user is asked.",
+                    on_docket(json!({ "slug": slug, "thread": { "type": "string" }, "body": { "type": "string" } }), &["slug", "thread", "body"]),
+                ),
+                tool(
+                    "resolve_thread",
+                    "Resolve one of the item's threads, as the user: on Claude's last word (a question's pick too) that's \
+                     the user's answer, and the session is told. The user is asked.",
+                    on_docket(json!({ "slug": slug, "thread": { "type": "string" } }), &["slug", "thread"]),
+                ),
+                tool(
+                    "discard_comment",
+                    "Throw away one of the user's comments or replies that hasn't been sent yet, by its message id from read_doc. The user is asked.",
+                    on_docket(json!({ "slug": slug, "message": { "type": "string" } }), &["slug", "message"]),
+                ),
+                tool(
+                    "submit_comments",
+                    "Send the user's queued comments and replies on the item to its session. Returns how many went. The user is asked.",
+                    on_docket(json!({ "slug": slug }), &["slug"]),
+                ),
+                // ---- Dockets and the app ----
+                tool(
+                    "sync_docket",
+                    "Sync a docket from its source now, whatever its interval. Returns the docket with how the sync went.",
+                    on_docket(json!({}), &[]),
+                ),
+                tool(
+                    "check_tools",
+                    "Check every program Docket needs: found or not, its version, and the GitHub login. Reuses results \
+                     still good unless `force`.",
+                    obj(json!({ "force": { "type": "boolean" } }), &[]),
+                ),
+                tool(
+                    "get_update",
+                    "Whether an update of the installed app is available, being installed, or failed.",
+                    obj(json!({}), &[]),
+                ),
+                tool(
+                    "install_update",
+                    "Install the update get_update found. The app restarts when it's done; tool calls fail until it's back, \
+                     and this chat stays. The user is asked.",
+                    obj(json!({}), &[]),
+                ),
             ]
+            .into_iter()
+            .map(annotate)
+            .collect()
         }
     }
+}
+
+fn item_title() -> Value {
+    json!({ "type": "string", "description": "The item's title, exactly as get_item says it." })
+}
+
+/// The `doc` the orchestrator's doc tools take: the user's three docs.
+fn user_doc_prop() -> Value {
+    json!({ "type": "string", "enum": ["item", "plan", "brief"], "description": "The item doc (the default), the plan or the brief." })
+}
+
+/// What an orchestrator tool does, for the user's permission rules and Claude Code's plan mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Changes nothing.
+    Read,
+    /// Changes something that can be changed back (a version, a setting) or sends something on.
+    Write,
+    /// Deletes or replaces what can't simply be had back: a docket and its items, a workspace's or an
+    /// agent's files, a session's working folders, an item's work.
+    Destructive,
+}
+
+/// Each orchestrator tool's [`Kind`]: one list, so annotations and ask rules can't drift apart.
+/// Read tools are named `list_`, `get_`, `read_` or `check_`, and nothing else is, so a glob
+/// permission rule on a prefix catches only reads.
+pub fn kind(name: &str) -> Option<Kind> {
+    use Kind::*;
+    Some(match name {
+        "get_focus" | "list_dockets" | "list_items" | "get_item" | "list_plugins" | "list_workspaces" | "list_agents"
+        | "get_app_settings" | "list_attention" | "read_doc" | "list_versions" | "read_version" | "check_tools" | "get_update" => Read,
+        "delete_docket" | "remove_workspace" | "remove_agent" | "write_config_file" | "end_session" | "start_over" | "restore_version" => {
+            Destructive
+        }
+        "create_docket" | "update_docket" | "set_docket_paused" | "tag_item" | "set_item_status" | "message_item" | "enable_plugin"
+        | "disable_plugin" | "create_workspace" | "update_workspace" | "create_agent" | "set_app_settings" | "submit_brief"
+        | "start_item" | "approve_plan" | "keep_planning" | "accept_work" | "keep_building" | "edit_doc" | "write_doc" | "add_comment"
+        | "reply_comment" | "resolve_thread" | "discard_comment" | "submit_comments" | "sync_docket" | "install_update" => Write,
+        _ => return None,
+    })
+}
+
+/// The name prefixes of read tools.
+pub const READ_PREFIXES: [&str; 4] = ["list_", "get_", "read_", "check_"];
+
+/// Writes that run without asking: the user's triage (tags, status), chores (pausing, syncing), and
+/// messages the user asked to send. They change no setup and no item's flow or docs. Every other
+/// write asks, setting up dockets, plugins and agents included.
+const NO_ASK: [&str; 5] = ["tag_item", "set_item_status", "set_docket_paused", "sync_docket", "message_item"];
+
+/// Whether the orchestrator's tool `name` asks the user every time.
+pub fn asks(name: &str) -> bool {
+    kind(name).is_some_and(|k| k != Kind::Read) && !NO_ASK.contains(&name)
+}
+
+/// Set an orchestrator tool's MCP annotations from its [`Kind`]. MCP takes a tool that says nothing
+/// as destructive, so writes say they aren't.
+fn annotate(mut t: Value) -> Value {
+    let k = kind(t["name"].as_str().unwrap_or_default());
+    t["annotations"] = match k {
+        Some(Kind::Read) => json!({ "readOnlyHint": true }),
+        Some(Kind::Write) => json!({ "readOnlyHint": false, "destructiveHint": false }),
+        Some(Kind::Destructive) | None => json!({ "readOnlyHint": false, "destructiveHint": true }),
+    };
+    t
 }
 
 // ---- Running tools (in the app) ------------------------------------------
@@ -544,7 +800,8 @@ fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String
         Some((k, v)) => (k.to_string(), Some(v.to_string())),
         None => (t, None),
     });
-    let items: Vec<ItemSummary> = inner
+    let states = crate::app::agent_statuses();
+    let items: Vec<Value> = inner
         .store
         .list_items()
         .map_err(|e| e.to_string())?
@@ -558,9 +815,9 @@ fn list_items(inner: &Inner, docket: &str, args: &Value) -> Result<Value, String
                 t.get(k).is_some_and(|have| v.as_ref().is_none_or(|v| have == v))
             })
         })
-        .map(ItemSummary::from)
-        .collect();
-    to_value(items)
+        .map(|r| with_state(inner, r, &states, to_value(ItemSummary::from(r))?))
+        .collect::<Result<_, String>>()?;
+    Ok(Value::Array(items))
 }
 
 /// What the user is looking at, as the app last reported it.
@@ -570,7 +827,7 @@ fn get_focus(inner: &Inner) -> Result<Value, String> {
         Some(s) => inner.store.read_item(s).map_err(|e| e.to_string())?.as_ref().map(ItemSummary::from),
         None => None,
     };
-    Ok(json!({ "docket": f.docket, "item": item }))
+    Ok(json!({ "view": f.view, "docket": f.docket, "item": item, "section": f.section }))
 }
 
 /// Type `text` into item `slug`'s session, if it's running.
@@ -625,11 +882,147 @@ fn in_docket(r: &ItemRecord, docket: &str) -> bool {
     r.docket.as_ref().is_some_and(|b| b.name == docket)
 }
 
-/// Run one tool for `caller`.
+/// Where an item stands, for the orchestrator: its step, attention status (`flow::attention`), the
+/// sessions waiting on a dialog, and why it needs the user.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemState {
+    step: crate::flow::Step,
+    attention: Option<crate::flow::Attention>,
+    waiting: Vec<Waiting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+/// A session waiting on a dialog: its Herdr agent, and what it asks when Claude said.
+#[derive(Serialize)]
+struct Waiting {
+    agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    msg: Option<String>,
+}
+
+fn item_state(inner: &Inner, r: &ItemRecord, states: &[crate::delivery::AgentState]) -> ItemState {
+    use crate::flow::Attention::*;
+    let p = crate::flow::progress(&inner.store, &r.slug);
+    let mine: Vec<_> = states.iter().filter(|s| s.slug.as_deref() == Some(r.slug.as_str())).cloned().collect();
+    let attention = crate::flow::attention(r.status, &p, &mine);
+    let waiting: Vec<Waiting> = mine
+        .iter()
+        .filter(|s| s.status == "blocked")
+        .map(|s| Waiting { agent: s.agent.clone(), kind: s.kind.clone(), msg: s.msg.clone() })
+        .collect();
+    let why = match attention {
+        Some(NeedsYou) if !waiting.is_empty() => {
+            let what: Vec<String> = waiting.iter().map(|w| w.msg.clone().or_else(|| w.kind.clone()).unwrap_or_else(|| "a dialog".into())).collect();
+            Some(format!("its session waits on you: {}. The user answers in the item's session.", what.join("; ")))
+        }
+        Some(NeedsYou) if p.plan && !p.approved => Some("the plan waits for the user's approval".into()),
+        Some(NeedsYou) => Some("the work started, but no session runs and nothing waits for review: start the item again, or submit the brief again".into()),
+        Some(Verify) => Some("Claude stopped building: the item doc waits for the user's review (accept_work or keep_building)".into()),
+        Some(Blocked) => Some("the user accepted the work: it waits on what's outside Docket, such as its pull request, until they set the item done".into()),
+        Some(Running) => Some("Claude is at work".into()),
+        Some(Done) | None => None,
+    };
+    ItemState { step: crate::flow::step(&p), attention, waiting, why }
+}
+
+/// `v` (an item as JSON) with its [`ItemState`]'s fields.
+fn with_state(inner: &Inner, r: &ItemRecord, states: &[crate::delivery::AgentState], v: Value) -> Result<Value, String> {
+    let mut v = v;
+    if let (Some(o), Value::Object(s)) = (v.as_object_mut(), to_value(item_state(inner, r, states))?) {
+        o.extend(s);
+    }
+    Ok(v)
+}
+
+/// Items that need the user, in every docket.
+fn list_attention(inner: &Inner) -> Result<Value, String> {
+    use crate::flow::Attention::*;
+    let states = crate::app::agent_statuses();
+    let mut out = vec![];
+    for r in inner.store.list_items().map_err(|e| e.to_string())? {
+        if r.docket.is_none() {
+            continue;
+        }
+        let s = item_state(inner, &r, &states);
+        if matches!(s.attention, Some(NeedsYou | Verify)) {
+            out.push(with_state(inner, &r, &states, to_value(ItemSummary::from(&r))?)?);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+/// The `doc` an orchestrator doc tool works on: the item doc (the default), the plan or the brief.
+fn user_doc_arg(args: &Value) -> Result<&'static str, String> {
+    match args.get("doc").and_then(Value::as_str) {
+        None | Some("item") => Ok(crate::itemdoc::DOC),
+        Some("plan") => Ok(crate::itemdoc::PLAN),
+        Some("brief") => Ok(crate::itemdoc::BRIEF),
+        Some(d) => Err(format!("no doc `{d}`: \"item\", \"plan\" or \"brief\"")),
+    }
+}
+
+/// The steps the user approves name the item in `item`, so Claude Code's dialog, which shows the
+/// arguments, says which item it is. It has to be the item's own title.
+fn check_title(inner: &Inner, slug: &str, args: &Value) -> Result<(), String> {
+    let r = inner.store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    if opt_str(args, "item").as_deref().map(str::trim) != Some(r.title.trim()) {
+        return Err(format!(
+            "`item` must be the item's title, so the user's dialog says which item this is: call again with `item` set to {:?}",
+            r.title
+        ));
+    }
+    Ok(())
+}
+
+/// Read one of the item's docs for the orchestrator, with its threads.
+fn read_user_doc(inner: &Inner, slug: &str, doc: &str) -> Result<Value, String> {
+    let tools = inner.tools();
+    crate::itemdoc::ensure(&tools, &inner.store, slug)?;
+    crate::itemdoc::ensure_brief(&tools, &inner.store, slug)?;
+    let version = crate::itemdoc::versions(&tools, &inner.store, slug, doc)?.into_iter().next().map(|v| v.id);
+    let threads: Vec<_> = crate::flow::read_comments(&inner.store, slug).threads.into_iter().filter(|t| t.doc == doc).collect();
+    let mut v = json!({ "text": crate::itemdoc::read_file(&inner.store, slug, doc).unwrap_or_default(), "version": version, "threads": threads });
+    if doc == crate::itemdoc::BRIEF {
+        v["submitted"] = json!(crate::flow::read(&inner.store, slug).brief);
+    }
+    Ok(v)
+}
+
+/// Write one of the item's docs as the user, as the app's editor saves it.
+fn write_user_doc(inner: &Inner, slug: &str, doc: &str, text: &str, summary: Option<String>) -> Result<Value, String> {
+    let tools = inner.tools();
+    let v = if doc == crate::itemdoc::BRIEF {
+        crate::itemdoc::write_brief(&tools, &inner.store, slug, text)?
+    } else {
+        let summary = summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+            if doc == crate::itemdoc::PLAN { "Edited the plan" } else { "Edited the doc" }.into()
+        });
+        let v = crate::itemdoc::write_file(&tools, &inner.store, slug, doc, text, crate::flow::Author::You, &summary)?;
+        crate::flow::mark_seen_doc(&inner.store, slug, doc, text)?;
+        v
+    };
+    Ok(json!({ "version": v }))
+}
+
+/// Run one tool for `caller`, then tell the UI if it changed something.
 pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Result<Value, String> {
+    let r = run(inner, caller, name, args);
+    if r.is_ok() && !READ_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        inner.notify("items-changed");
+        inner.notify("dockets-changed");
+    }
+    r
+}
+
+fn run(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Result<Value, String> {
     if !tools(caller).iter().any(|t| t["name"] == name) {
         return Err(format!("no tool `{name}` for this session"));
     }
+    let orchestrator = *caller == Caller::Orchestrator;
     let args = if args.is_null() { &json!({}) } else { args };
     // The orchestrator names the docket a tool acts on; it must exist. Item sessions have no
     // docket tools, so they never reach this.
@@ -657,7 +1050,106 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         }
     };
     match name {
-        "get_item" => get_item(inner, &slug()?),
+        "get_item" => {
+            let slug = slug()?;
+            let r = inner.store.read_item(&slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+            with_state(inner, &r, &crate::app::agent_statuses(), get_item(inner, &slug)?)
+        }
+        "list_attention" => list_attention(inner),
+        "submit_brief" => {
+            let slug = slug()?;
+            let text = match opt_str(args, "text") {
+                Some(t) => t,
+                None => {
+                    crate::itemdoc::ensure_brief(&inner.tools(), &inner.store, &slug)?;
+                    crate::itemdoc::read_brief(&inner.store, &slug).unwrap_or_default()
+                }
+            };
+            to_value(inner.submit_brief(&slug, &text)?)
+        }
+        "start_item" => to_value(inner.start_item(&slug()?)?),
+        "approve_plan" => {
+            let slug = slug()?;
+            check_title(inner, &slug, args)?;
+            let approval: crate::flow::Approval = serde_json::from_value(json!(str_arg(args, "approval")?))
+                .map_err(|_| "`approval` must be accept-edits, manual-edits or clear-accept-edits".to_string())?;
+            let restarted = inner.approve_plan(&slug, approval)?;
+            Ok(json!({ "approved": slug, "mode": approval.mode(), "newSession": restarted }))
+        }
+        "keep_planning" => Ok(json!({ "sent": inner.keep_planning(&slug()?)? })),
+        "accept_work" => {
+            let slug = slug()?;
+            check_title(inner, &slug, args)?;
+            inner.accept_work(&slug)?;
+            Ok(json!({ "accepted": slug }))
+        }
+        "keep_building" => Ok(json!({ "sent": inner.keep_building(&slug()?)? })),
+        "end_session" => {
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!({ "notDeleted": inner.end_session(&slug()?, force)? }))
+        }
+        "start_over" => {
+            let slug = slug()?;
+            check_title(inner, &slug, args)?;
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!({ "notDeleted": inner.start_over(&slug, force)? }))
+        }
+        "read_doc" if orchestrator => read_user_doc(inner, &slug()?, user_doc_arg(args)?),
+        "write_doc" if orchestrator => write_user_doc(inner, &slug()?, user_doc_arg(args)?, &str_arg(args, "text")?, opt_str(args, "summary")),
+        "edit_doc" if orchestrator => {
+            let (slug, doc) = (slug()?, user_doc_arg(args)?);
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let now = crate::itemdoc::read_file(&inner.store, &slug, doc).unwrap_or_default();
+            let next = crate::itemdoc::replaced(&now, &str_arg(args, "old")?, &str_arg(args, "new")?, all)?;
+            write_user_doc(inner, &slug, doc, &next, opt_str(args, "summary"))
+        }
+        "list_versions" => to_value(crate::itemdoc::versions(&inner.tools(), &inner.store, &slug()?, user_doc_arg(args)?)?),
+        "read_version" => {
+            let text = crate::itemdoc::file_at(&inner.tools(), &inner.store, &slug()?, user_doc_arg(args)?, &str_arg(args, "id")?)?;
+            Ok(json!({ "text": text }))
+        }
+        "restore_version" => {
+            let (slug, doc) = (slug()?, user_doc_arg(args)?);
+            crate::app::restore_version(&inner.tools(), &inner.store, &slug, doc, &str_arg(args, "id")?)?;
+            Ok(json!({ "restored": str_arg(args, "id")? }))
+        }
+        "add_comment" if orchestrator => {
+            let slug = slug()?;
+            let c = crate::flow::NewComment {
+                doc: doc_arg(args)?.into(),
+                quote: str_arg(args, "quote")?,
+                heading: opt_str(args, "heading"),
+                body: str_arg(args, "body")?,
+                ..Default::default()
+            };
+            to_value(crate::flow::add_comment(&inner.store, &slug, c, crate::flow::Author::You)?)
+        }
+        "reply_comment" if orchestrator => {
+            let slug = slug()?;
+            to_value(crate::flow::reply(&inner.store, &slug, &str_arg(args, "thread")?, &str_arg(args, "body")?, crate::flow::Author::You)?)
+        }
+        "resolve_thread" => {
+            let slug = slug()?;
+            to_value(crate::flow::resolve(&inner.store, &slug, &str_arg(args, "thread")?)?)
+        }
+        "discard_comment" => {
+            let slug = slug()?;
+            crate::flow::discard(&inner.store, &slug, &str_arg(args, "message")?)?;
+            Ok(json!({ "discarded": str_arg(args, "message")? }))
+        }
+        "submit_comments" => Ok(json!({ "sent": crate::flow::submit(&inner.store, &slug()?)? })),
+        "sync_docket" => {
+            let d = docket()?;
+            inner.sync_now(&d)?;
+            let info = inner.docket_infos()?.into_iter().find(|i| i.record.name == d);
+            to_value(info)
+        }
+        "check_tools" => to_value(inner.check_tools(args.get("force").and_then(Value::as_bool).unwrap_or(false))),
+        "get_update" => to_value(inner.update_status()),
+        "install_update" => {
+            inner.install_update()?;
+            Ok(json!({ "installing": true }))
+        }
         "get_focus" => get_focus(inner),
         "list_dockets" => to_value(inner.docket_infos()?),
         "create_docket" => to_value(inner.create_docket(&str_arg(args, "workspace")?, &str_arg(args, "title")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?),
@@ -880,15 +1372,20 @@ pub fn write_config(store: &Store, path: &Path, caller: &Caller) -> io::Result<(
     crate::store::write_atomic(path, &serde_json::to_vec_pretty(&v).expect("serializable"))
 }
 
-/// Permission rules a session's settings need: every Docket tool runs without asking, except
-/// the ones that run new code (enabling a plugin), delete something, or change the app's settings or
-/// what item sessions may do (an agent, a workspace). Claude Code asks for those
-/// every time: an ask rule beats an allow rule, a saved "don't ask again" included.
+/// Permission rules a session's settings need: every Docket tool runs without asking, except the
+/// orchestrator's that [`asks`]: every write but the few in `NO_ASK`. Claude Code asks for those
+/// every time: an ask rule beats an allow rule, a saved "don't ask again" included. Only the
+/// orchestrator's settings take the ask rules, so item sessions' tools of the same name don't ask.
 pub fn allow_rules() -> Vec<String> {
     vec![format!("mcp__{SERVER}")]
 }
 pub fn ask_rules() -> Vec<String> {
-    ["enable_plugin", "delete_docket", "set_app_settings", "create_workspace", "update_workspace", "remove_workspace", "remove_agent", "write_config_file"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
+    tools(&Caller::Orchestrator)
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| asks(n))
+        .map(|n| format!("mcp__{SERVER}__{n}"))
+        .collect()
 }
 
 // ---- Whether a session's tools are connected ------------------------------
@@ -1163,14 +1660,17 @@ mod tests {
     #[test]
     fn the_lifecycle_doc_lists_every_tool_and_event() {
         let doc = include_str!("../../docs/lifecycle.md");
-        let asks = ask_rules();
-        for caller in [Caller::Orchestrator, Caller::Item("manual-aaaaaaaaaaaa".into())] {
-            for t in tools(&caller) {
-                let name = t["name"].as_str().unwrap();
-                assert!(doc.contains(&format!("`{name}`")), "{name}");
-                let bold = doc.contains(&format!("**`{name}`**"));
-                assert_eq!(bold, asks.contains(&format!("mcp__{SERVER}__{name}")), "{name}: bold means it asks");
-            }
+        for t in tools(&Caller::Item("manual-aaaaaaaaaaaa".into())) {
+            let name = t["name"].as_str().unwrap();
+            assert!(doc.contains(&format!("`{name}`")), "{name}");
+        }
+        // The orchestrator's table: each tool once, bold when it asks, with its kind.
+        let kinds = [(Kind::Read, "read"), (Kind::Write, "write"), (Kind::Destructive, "destructive")];
+        for t in tools(&Caller::Orchestrator) {
+            let name = t["name"].as_str().unwrap();
+            let cell = if asks(name) { format!("**`{name}`**") } else { format!("`{name}`") };
+            let k = kinds.iter().find(|(k, _)| Some(*k) == kind(name)).unwrap().1;
+            assert!(doc.contains(&format!("| {cell} | {k} |")), "{name}: the doc's row should be `| {cell} | {k} |`");
         }
         for (event, _) in crate::events::DEFAULT_SKILLS {
             assert!(doc.contains(&format!("| `{event}` | `on-{}` |", event.replace(['.', '_'], "-"))), "{event}");
@@ -1235,17 +1735,16 @@ mod tests {
     }
 
     #[test]
-    fn the_orchestrator_names_the_docket_and_does_no_item_work() {
+    fn the_orchestrator_names_the_docket_of_what_it_acts_on() {
         let all = tools(&Caller::Orchestrator);
         let names: Vec<&str> = all.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for want in ["get_focus", "list_dockets", "create_docket", "update_docket", "delete_docket", "create_workspace", "update_workspace", "write_config_file", "message_item", "enable_plugin", "disable_plugin", "set_app_settings"] {
+        for want in ["get_focus", "list_dockets", "create_docket", "update_docket", "delete_docket", "create_workspace", "update_workspace", "write_config_file", "message_item", "enable_plugin", "disable_plugin", "set_app_settings",
+            "submit_brief", "approve_plan", "accept_work", "start_over", "read_doc", "edit_doc", "resolve_thread", "sync_docket", "check_tools", "install_update"] {
             assert!(names.contains(&want), "missing {want}: {names:?}");
         }
-        for not in ["read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"] {
-            assert!(!names.contains(&not), "item work isn't the orchestrator's: {not}");
-        }
         let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "enable_plugin", "disable_plugin", "get_app_settings", "set_app_settings",
-            "list_workspaces", "create_workspace", "update_workspace", "remove_workspace", "list_agents", "create_agent", "remove_agent", "write_config_file"];
+            "list_workspaces", "create_workspace", "update_workspace", "remove_workspace", "list_agents", "create_agent", "remove_agent", "write_config_file",
+            "list_attention", "check_tools", "get_update", "install_update"];
         for t in &all {
             let n = t["name"].as_str().unwrap();
             let takes = t["inputSchema"]["required"].as_array().unwrap().contains(&json!("docket"));
@@ -1365,6 +1864,185 @@ mod tests {
     }
 
     #[test]
+    fn every_orchestrator_tool_says_whether_it_reads_or_writes() {
+        for t in tools(&Caller::Orchestrator) {
+            let n = t["name"].as_str().unwrap();
+            let k = kind(n).unwrap_or_else(|| panic!("{n} has no kind"));
+            let a = &t["annotations"];
+            assert_eq!(a["readOnlyHint"], k == Kind::Read, "{n}: plan mode goes by this");
+            if k != Kind::Read {
+                assert_eq!(a["destructiveHint"], k == Kind::Destructive, "{n}: MCP takes a silent write as destructive");
+            }
+            assert_eq!(READ_PREFIXES.iter().any(|p| n.starts_with(p)), k == Kind::Read, "{n}: a read's name says so, and only a read's");
+            if k == Kind::Read {
+                assert!(!asks(n), "{n}: reading never asks");
+            }
+            if k == Kind::Destructive {
+                assert!(asks(n), "{n}: destructive tools always ask");
+            }
+        }
+        for n in NO_ASK {
+            assert_eq!(kind(n), Some(Kind::Write), "{n} is a write that doesn't ask");
+        }
+    }
+
+    #[test]
+    fn these_orchestrator_tools_ask_and_no_others() {
+        let mut want = vec![
+            // An item's flow and docs.
+            "submit_brief", "start_item", "approve_plan", "keep_planning", "accept_work", "keep_building", "end_session", "start_over",
+            "edit_doc", "write_doc", "restore_version", "add_comment", "reply_comment", "resolve_thread", "discard_comment", "submit_comments",
+            // Deleting, running new code, and what sessions may do.
+            "delete_docket", "enable_plugin", "create_workspace", "update_workspace", "remove_workspace", "remove_agent", "write_config_file",
+            // Setting up dockets, plugins and agents.
+            "create_docket", "update_docket", "disable_plugin", "create_agent",
+            // The app.
+            "set_app_settings", "install_update",
+        ];
+        let mut got: Vec<String> = ask_rules().into_iter().map(|r| r.trim_start_matches("mcp__docket__").to_string()).collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    /// An item with a plan, in docket `web`.
+    fn planned(inner: &Inner) -> &'static str {
+        let slug = "manual-aaaaaaaaaaaa";
+        let tools = inner.tools();
+        crate::itemdoc::write_file(&tools, &inner.store, slug, crate::itemdoc::PLAN, "# Plan\n\nUse a queue.\n", crate::flow::Author::Claude, "Plan").unwrap();
+        slug
+    }
+
+    #[test]
+    fn the_orchestrator_works_an_items_docs_as_the_user() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        let run = |tool: &str, mut args: Value| {
+            args["docket"] = json!("web");
+            args["slug"] = json!("manual-aaaaaaaaaaaa");
+            call(&inner, &o, tool, &args)
+        };
+        let b = run("read_doc", json!({ "doc": "brief" })).unwrap();
+        assert!(b["text"].as_str().unwrap().starts_with("# "), "the brief starts from the item: {b}");
+        assert_eq!(b["submitted"], Value::Null);
+        run("write_doc", json!({ "doc": "brief", "text": "# Login\n\nKeep sessions.\n" })).unwrap();
+        run("edit_doc", json!({ "doc": "brief", "old": "Keep sessions.", "new": "Keep sessions a week." })).unwrap();
+        assert_eq!(crate::itemdoc::read_brief(&inner.store, "manual-aaaaaaaaaaaa").unwrap(), "# Login\n\nKeep sessions a week.\n");
+        let v = run("list_versions", json!({ "doc": "brief" })).unwrap();
+        assert_eq!(v[0]["author"], "you");
+
+        planned(&inner);
+        assert!(run("write_doc", json!({ "doc": "brief", "text": "x" })).unwrap_err().contains("read-only"), "the same rule as the editor");
+        let t = run("add_comment", json!({ "doc": "plan", "quote": "a queue", "body": "Why a queue?" })).unwrap();
+        assert_eq!((t["by"].as_str(), t["messages"][0]["state"].as_str()), (Some("you"), Some("queued")), "queued until sent, as in the app");
+        let p = run("read_doc", json!({ "doc": "plan" })).unwrap();
+        assert_eq!(p["threads"][0]["id"], t["id"]);
+        run("reply_comment", json!({ "thread": t["id"], "body": "And how big?" })).unwrap();
+        let m = crate::flow::read_comments(&inner.store, "manual-aaaaaaaaaaaa").threads[0].messages[1].id.clone();
+        run("discard_comment", json!({ "message": m })).unwrap();
+        assert_eq!(run("keep_planning", json!({})).unwrap()["sent"], 1);
+        assert!(run("keep_planning", json!({})).unwrap_err().contains("comment on the plan first"));
+        run("resolve_thread", json!({ "thread": t["id"] })).unwrap();
+
+        run("edit_doc", json!({ "doc": "plan", "old": "a queue", "new": "a bounded queue" })).unwrap();
+        let v = run("list_versions", json!({ "doc": "plan" })).unwrap();
+        assert_eq!((v[0]["author"].as_str(), v[0]["summary"].as_str()), (Some("you"), Some("Edited the plan")));
+        assert_eq!(run("read_version", json!({ "doc": "plan", "id": v[1]["id"] })).unwrap()["text"], "# Plan\n\nUse a queue.\n");
+        run("restore_version", json!({ "doc": "plan", "id": v[1]["id"] })).unwrap();
+        assert_eq!(crate::itemdoc::read_file(&inner.store, "manual-aaaaaaaaaaaa", crate::itemdoc::PLAN).unwrap(), "# Plan\n\nUse a queue.\n");
+        assert!(run("read_doc", json!({ "doc": "notes" })).unwrap_err().contains("no doc"));
+        // Only for items of the docket named.
+        let other = json!({ "docket": "web", "slug": "manual-cccccccccccc" });
+        assert!(call(&inner, &o, "read_doc", &other).unwrap_err().contains("no item `manual-cccccccccccc` in docket `web`"));
+    }
+
+    #[test]
+    fn approving_and_accepting_name_the_item_and_refusing_changes_nothing() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        let slug = "manual-aaaaaaaaaaaa";
+        let title = inner.store.read_item(slug).unwrap().unwrap().title;
+        let run = |tool: &str, mut args: Value| {
+            args["docket"] = json!("web");
+            args["slug"] = json!(slug);
+            call(&inner, &o, tool, &args)
+        };
+        let approve = |item: &str| run("approve_plan", json!({ "item": item, "approval": "accept-edits" }));
+        assert!(approve(&title).unwrap_err().contains("no plan"), "nothing to approve yet");
+        planned(&inner);
+        let e = approve("Some other item").unwrap_err();
+        assert!(e.contains("`item` must be the item's title") && e.contains(&title), "{e}");
+        assert!(run("approve_plan", json!({ "approval": "accept-edits" })).is_err());
+        assert!(run("approve_plan", json!({ "item": title, "approval": "yes" })).unwrap_err().contains("accept-edits"));
+        assert_eq!(crate::flow::read(&inner.store, slug).mode, None, "refused: still planning");
+        assert!(run("accept_work", json!({ "item": title })).unwrap_err().contains("nothing built"));
+
+        let r = approve(&title).unwrap();
+        assert_eq!((r["mode"].as_str(), r["newSession"].as_bool()), (Some("acceptEdits"), Some(false)));
+        assert!(approve(&title).unwrap_err().contains("already approved"));
+        assert!(run("accept_work", json!({ "item": title })).unwrap_err().contains("nothing built"));
+        crate::itemdoc::write(&inner.tools(), &inner.store, slug, "# Built\n", crate::flow::Author::Claude, "Built").unwrap();
+        assert!(run("keep_building", json!({})).unwrap_err().contains("comment on the doc or edit it"));
+        run("edit_doc", json!({ "old": "Built", "new": "Built, with retries" })).unwrap();
+        assert_eq!(run("keep_building", json!({})).unwrap()["sent"], 0, "the user's edits went, as a prompt");
+        assert!(run("accept_work", json!({ "item": "x" })).unwrap_err().contains("title"));
+        assert!(!crate::flow::progress(&inner.store, slug).accepted);
+        run("accept_work", json!({ "item": title })).unwrap();
+        assert!(crate::flow::progress(&inner.store, slug).accepted);
+        let it = run("get_item", json!({})).unwrap();
+        assert_eq!((it["step"].as_str(), it["attention"].as_str()), (Some("review"), Some("blocked")));
+
+        assert!(run("start_over", json!({ "item": "x" })).unwrap_err().contains("title"));
+        assert!(crate::flow::progress(&inner.store, slug).accepted, "refused: nothing forgotten");
+    }
+
+    #[test]
+    fn accepting_waits_for_claude_to_stop() {
+        let (_t, inner) = setup();
+        let slug = "manual-dddddddddddd";
+        let mut i = sample_item(slug);
+        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd: inner.store.docket_item_dir("web", slug), dirs: vec![] });
+        inner.store.write_item(&i).unwrap();
+        let tools = inner.tools();
+        crate::itemdoc::write_file(&tools, &inner.store, slug, crate::itemdoc::PLAN, "# Plan\n", crate::flow::Author::Claude, "").unwrap();
+        crate::flow::approve(&inner.store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        crate::itemdoc::write(&tools, &inner.store, slug, "# Built\n", crate::flow::Author::Claude, "").unwrap();
+        let state = |status: &str| crate::delivery::AgentState {
+            agent: crate::session::agent_name(slug),
+            slug: Some(slug.into()),
+            status: status.into(),
+            kind: Some("permission".into()),
+            msg: Some("Allow Bash(npm test)?".into()),
+            ..Default::default()
+        };
+        let args = json!({ "docket": "web", "slug": slug, "item": i.title });
+        crate::app::report_agent_state(state("blocked"));
+        let att = call(&inner, &Caller::Orchestrator, "list_attention", &json!({})).unwrap();
+        let mine = att.as_array().unwrap().iter().find(|a| a["slug"] == slug).unwrap().clone();
+        assert_eq!((mine["attention"].as_str(), mine["waiting"][0]["msg"].as_str()), (Some("needs_you"), Some("Allow Bash(npm test)?")));
+        assert!(mine["why"].as_str().unwrap().contains("Allow Bash(npm test)?"));
+        crate::app::report_agent_state(state("working"));
+        assert!(call(&inner, &Caller::Orchestrator, "accept_work", &args).unwrap_err().contains("still at work"));
+        crate::app::report_agent_state(state("idle"));
+        let att = call(&inner, &Caller::Orchestrator, "list_attention", &json!({})).unwrap();
+        assert_eq!(att.as_array().unwrap().iter().find(|a| a["slug"] == slug).unwrap()["attention"], "verify");
+        call(&inner, &Caller::Orchestrator, "accept_work", &args).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_docket_is_refused_while_an_item_has_a_session() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        let mut i = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
+        i.session = Some("dk-x".into());
+        inner.store.write_item(&i).unwrap();
+        let e = call(&inner, &o, "delete_docket", &json!({ "docket": "web" })).unwrap_err();
+        assert!(e.contains("end the Claude sessions") && e.contains(&i.title), "{e}");
+        assert!(inner.store.read_docket("web").unwrap().is_some(), "refused: nothing deleted");
+        call(&inner, &o, "delete_docket", &json!({ "docket": "ops" })).unwrap();
+    }
+
+    #[test]
     fn concurrent_tagging_keeps_every_tag() {
         let (_t, inner) = setup();
         let threads: Vec<_> = (0..4)
@@ -1424,13 +2102,17 @@ mod tests {
     fn focus_is_what_the_app_last_reported() {
         let (_t, inner) = setup();
         let o = Caller::Orchestrator;
-        assert_eq!(call(&inner, &o, "get_focus", &json!({})).unwrap(), json!({ "docket": null, "item": null }));
-        inner.set_focus(crate::app::Focus { docket: Some("web".into()), item: Some("manual-aaaaaaaaaaaa".into()) });
+        assert_eq!(call(&inner, &o, "get_focus", &json!({})).unwrap(), json!({ "view": null, "docket": null, "item": null, "section": null }));
+        let item = |s: &str| crate::app::Focus { view: Some("item".into()), docket: Some("web".into()), item: Some(s.into()), section: None };
+        inner.set_focus(item("manual-aaaaaaaaaaaa"));
         let f = call(&inner, &o, "get_focus", &json!({})).unwrap();
-        assert_eq!((f["docket"].as_str(), f["item"]["slug"].as_str()), (Some("web"), Some("manual-aaaaaaaaaaaa")));
+        assert_eq!((f["view"].as_str(), f["docket"].as_str(), f["item"]["slug"].as_str()), (Some("item"), Some("web"), Some("manual-aaaaaaaaaaaa")));
         assert!(f["item"].get("payload").is_none());
-        inner.set_focus(crate::app::Focus { docket: None, item: Some("gone-aaaaaaaaaaaa".into()) });
+        inner.set_focus(item("gone-aaaaaaaaaaaa"));
         assert_eq!(call(&inner, &o, "get_focus", &json!({})).unwrap()["item"], Value::Null, "an item that's gone is none");
+        inner.set_focus(crate::app::Focus { view: Some("settings".into()), section: Some("plugins".into()), ..Default::default() });
+        let f = call(&inner, &o, "get_focus", &json!({})).unwrap();
+        assert_eq!((f["view"].as_str(), f["section"].as_str()), (Some("settings"), Some("plugins")), "it knows the user is on Settings");
     }
 
     #[test]
@@ -1601,7 +2283,7 @@ mod tests {
         let (cfg, settings) = (inner.store.root.join("mcp.json"), inner.store.root.join("orchestrator.json"));
         std::fs::write(&cfg, serde_json::to_vec(&config(&exe, &socket_path(&inner.store), &me)).unwrap()).unwrap();
         std::fs::write(&settings, serde_json::to_vec(&crate::orchestrator::files(&inner.store, &exe).1).unwrap()).unwrap();
-        let ask = "Call the docket create_docket tool with name `made`. Then call the docket enable_plugin tool with id fake, \
+        let ask = "Call the docket set_docket_paused tool with docket `web` and paused true. Then call the docket enable_plugin tool with id fake, \
                    summary `Test plugin`, env []. Don't retry if a call is refused. Then reply DONE.";
         let out = std::process::Command::new("claude")
             .current_dir(&inner.store.root)
@@ -1610,7 +2292,7 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(inner.store.read_docket("made").unwrap().is_some(), "other tools run without asking: {text}");
+        assert!(inner.store.read_docket("web").unwrap().unwrap().paused, "a chore runs without asking: {text}");
         assert!(text.contains("permission_denials") && text.contains("mcp__docket__enable_plugin"), "it tried, and Claude Code stopped it: {text}");
         assert!(!inner.store.is_enabled("fake").unwrap(), "refused: it stays off");
     }

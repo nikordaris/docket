@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type AgentState, type Docket, type Flow, type Item, type Page, type Progress, type Workspace } from "./lib/api";
+import { api, isActive, type AgentState, type Docket, type Flow, type Focus, type Item, type Page, type Progress, type Workspace } from "./lib/api";
 import { type View } from "./lib/flow";
 import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
 import { closeTab as closeTabIn, docketTab, isTab, itemTab, pageTab, SETTINGS, tabLabel, tabPage, withTab } from "./lib/tabs";
@@ -311,12 +311,16 @@ export default function App() {
   useEffect(loadDockets, [loadDockets]);
   useEvent("dockets-changed", loadDockets);
 
-  // Tell the orchestrator what's shown: on an item, its docket and the item; else the docket shown.
-  const focusDocket = inItem ? (item?.docket?.name ?? null) : tabDocket;
+  // Tell the orchestrator what's shown: on an item, its docket and the item; on Settings, its
+  // section; else the docket shown, or all of them.
+  const [settingsSection, setSettingsSection] = useState<string | null>(null);
+  const focusView: Focus["view"] = onSettings ? "settings" : inItem ? "item" : tabDocket ? "docket" : "all";
+  const focusDocket = inItem ? (item?.docket?.name ?? null) : onSettings ? null : tabDocket;
   const focusItem = inItem ? slug : null;
+  const focusSection = onSettings ? settingsSection : null;
   useEffect(() => {
-    api.setFocus(focusDocket, focusItem).catch(() => {});
-  }, [focusDocket, focusItem]);
+    api.setFocus({ view: focusView, docket: focusDocket, item: focusItem, section: focusSection }).catch(() => {});
+  }, [focusView, focusDocket, focusItem, focusSection]);
 
   // The Claude panel follows the active tab: an item's tab shows its session, anything else
   // (Settings too) the orchestrator.
@@ -607,7 +611,7 @@ export default function App() {
     return (
       <div className="page-area">
         {p.kind === "settings" ? (
-          <SettingsPage onOpen={setPage} onFile={openFile} />
+          <SettingsPage onOpen={setPage} onFile={openFile} onSection={setSettingsSection} />
         ) : p.kind === "new-workspace" ? (
           <NewWorkspacePage
             onCreated={async (n) => {

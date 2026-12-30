@@ -723,6 +723,7 @@ pub(crate) mod tests {
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         std::fs::write(store.docket_item_dir("docket", slug).join("notes/a.md"), "kept").unwrap();
         crate::flow::submit_brief(&store, slug, "# Do it\n").unwrap();
+        std::fs::write(crate::flow::doc_dir(&store, slug).join(crate::itemdoc::PLAN), "# Plan\n").unwrap();
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
 
         assert_eq!(store.read_item(slug).unwrap().unwrap().status, Status::InProgress, "opening starts work");
@@ -888,6 +889,7 @@ pub(crate) mod tests {
         assert!(calls.iter().any(|c| c.starts_with(&format!("start {}", agent_name(slug))) && c.contains("--agent build --permission-mode plan")), "the build agent, planning: {calls:?}");
         assert!(!v["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("Bash")), "a terminal of its own");
 
+        std::fs::write(crate::flow::doc_dir(&store, slug).join(crate::itemdoc::PLAN), "# Plan\n").unwrap();
         crate::flow::approve(&store, slug, crate::flow::Approval::AcceptEdits).unwrap();
         // Clearing context: a new conversation, in the approved mode, with the prompt first.
         restart_item(&store, &Tools::current(), &herdr, slug, "Fresh.".into()).unwrap();
@@ -916,6 +918,7 @@ pub(crate) mod tests {
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         assert!(started()[0].contains("--agent careful --permission-mode plan"), "{:?}", started());
         assert!(herdr.agent_labels.lock().unwrap()[&agent_name(slug)].contains(&("docket.task".into(), "careful".into())));
+        std::fs::write(crate::flow::doc_dir(&store, slug).join(crate::itemdoc::PLAN), "# Plan\n").unwrap();
         assert!(!approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).unwrap());
         assert_eq!(started().len(), 1, "the session that planned builds");
         assert!(approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).is_err(), "once");
@@ -926,7 +929,11 @@ pub(crate) mod tests {
         let (_t, store, herdr, slug) = docket_item();
         let tools = Tools::current();
         crate::flow::start(&store, slug).unwrap();
+        let plan = crate::flow::doc_dir(&store, slug).join(crate::itemdoc::PLAN);
+        std::fs::write(&plan, "# Plan\n").unwrap();
         crate::flow::approve(&store, slug, crate::flow::Approval::ManualEdits).unwrap();
+        // Only the item doc in its history, for the count below.
+        std::fs::remove_file(&plan).unwrap();
         crate::itemdoc::write(&tools, &store, slug, "# Built\n", crate::flow::Author::Claude, "").unwrap();
         let notes = crate::flow::doc_dir(&store, slug).join("notes");
         std::fs::create_dir_all(&notes).unwrap();

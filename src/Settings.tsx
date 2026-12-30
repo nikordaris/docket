@@ -23,11 +23,21 @@ export const pickSection = (section: Section) => localStorage.setItem(STORE, sec
 
 /** Settings: the workspaces, agents and plugins, and the tools Docket runs, one at a time. The
  * orchestrator, in the Claude panel, can change all of it too. `onFile` opens a file in the editor. */
-export function SettingsPage({ onOpen, onFile }: { onOpen: (p: Page) => void; onFile: (path: string) => void }) {
+export function SettingsPage({
+  onOpen,
+  onFile,
+  onSection,
+}: {
+  onOpen: (p: Page) => void;
+  onFile: (path: string) => void;
+  /** Told the section shown, as it changes (the app reports it to the orchestrator). */
+  onSection?: (section: Section) => void;
+}) {
   const [section, setSection] = useState<Section>(() => {
     const s = localStorage.getItem(STORE);
     return s && s in SECTIONS ? (s as Section) : "workspaces";
   });
+  useEffect(() => onSection?.(section), [section, onSection]);
   return (
     <div className="page">
       <h2>Settings</h2>
@@ -55,7 +65,7 @@ export function SettingsPage({ onOpen, onFile }: { onOpen: (p: Page) => void; on
           <ToolsSection />
         </>
       )}
-      <p className="muted">Claude, in the panel, can do all of this for you. It asks before it turns a plugin on or changes what sessions may do.</p>
+      <p className="muted">Claude, in the panel, can do all of this for you. It asks you before it changes any of it.</p>
     </div>
   );
 }

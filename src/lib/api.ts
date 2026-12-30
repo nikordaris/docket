@@ -18,6 +18,15 @@ export const isActive = (s: Status) => s !== "done" && s !== "declined";
 /** What the source says. It never changes `status`; you decide what a closed item means. */
 export type SourceState = "open" | "closed";
 
+/** What the user is looking at, for the orchestrator's `get_focus`: the view, the docket shown, the
+ * item selected and, on Settings, its section. */
+export interface Focus {
+  view: "item" | "docket" | "all" | "settings";
+  docket: string | null;
+  item: string | null;
+  section: string | null;
+}
+
 export interface Item {
   slug: string;
   source: string;
@@ -454,8 +463,8 @@ export const api = {
   configFile: (owner: ConfigOwner, name: string, path: string) => invoke<string>("config_file", { owner, name, path }),
   /** Start the orchestrator, the app-wide Claude session, or reuse the live one. Resolves to its agent name. */
   openOrchestrator: () => invoke<string>("open_orchestrator"),
-  /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */
-  setFocus: (docket: string | null, item: string | null) => invoke<void>("set_focus", { docket, item }),
+  /** Tell the orchestrator what the user is looking at. */
+  setFocus: (focus: Focus) => invoke<void>("set_focus", { ...focus }),
   /** Each tool Docket needs, as found on disk. Instant: runs nothing. Tools whose last results are
    * still good come back complete (`checked`). */
   locateTools: () => invoke<ToolCheck[]>("locate_tools"),

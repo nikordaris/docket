@@ -13,7 +13,8 @@ export const VIEWS: View[] = ["brief", "plan", "review"];
 export const STEP_LABEL: Record<View, string> = { brief: "Brief", plan: "Plan", review: "Review" };
 
 /** The step the item is at, from its docs: Review once you've approved the plan (or for an item
- * whose session kept the item doc before there were plans), Plan once there's a plan, else Brief. */
+ * whose session kept the item doc before there were plans), Plan once there's a plan, else Brief.
+ * `flow::step` in Rust is the same, for the orchestrator's tools: keep them in step. */
 export function stage(flow: Flow | null): View {
   if (!flow) return "brief";
   if (reviewOpen(flow)) return "review";
