@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { removeSource } from "./lib/removeSource";
 import { api, type Page, type Docket, type PluginInfo, type SourceInfo } from "./lib/api";
 import { sourceDot } from "./lib/dots";
-import { titleOf, workspaceOf } from "./lib/names";
+import { docketTitle, titleOf, workspaceOf } from "./lib/names";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 import { WorkspacePicker } from "./Workspaces";
 
@@ -25,6 +25,7 @@ export function SourcePage({
 }) {
   const [sources, setSources] = useState<SourceInfo[] | null>(null);
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [dockets, setDockets] = useState<Docket[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   /** The workspace picked in the form that's open. */
@@ -32,11 +33,12 @@ export function SourcePage({
 
   const load = useCallback(() => {
     api.listSources().then(setSources);
+    api.listDockets().then(setDockets);
     api.listPlugins("source").then(setPlugins);
   }, []);
   useEffect(() => {
     load();
-    // A workspace can be renamed.
+    // Dockets and workspaces can be renamed.
     const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
     return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
@@ -47,21 +49,22 @@ export function SourcePage({
   }, [docket, name]);
 
   const fail = (e: unknown) => setError(String(e));
+  const docketName = docketTitle(dockets, docket);
   const hasEnabled = plugins.some((p) => p.enabled);
 
   if (name === null) {
     return (
       <div className="page">
-        <h2>New source in {docket}</h2>
+        <h2>New source in {docketName}</h2>
         <p className="muted">
-          A source fills docket {docket} with work items: for example, the GitHub plugin pointed at one repo, turning pull requests waiting for
+          A source fills docket {docketName} with work items: for example, the GitHub plugin pointed at one repo, turning pull requests waiting for
           your review and issues assigned to you into items. They are worked on in the workspace you pick, such as that repo. Nothing is prepared
           (no worktree, no session) until you open an item.
         </p>
         {error && <p className="error">{error}</p>}
         {hasEnabled ? (
           <NewFromPlugin
-            title={`New source in ${docket}`}
+            title={`New source in ${docketName}`}
             plugins={plugins}
             namePlaceholder="e.g. My GitHub PRs"
             onCreate={(title, plugin, config) =>
@@ -147,7 +150,7 @@ export function SourcePage({
         <dt>Docket</dt>
         <dd>
           <button className="link" onClick={() => onDocket(docket)}>
-            {docket}
+            {docketName}
           </button>
         </dd>
         <dt>Plugin</dt>
@@ -229,7 +232,7 @@ export function SourcesTable({
                   <strong>{titleOf(s)}</strong>
                 </button>
                 <div className="muted">
-                  {showDocket && `in ${s.docket} · `}
+                  {showDocket && `in ${s.docketTitle ?? s.docket} · `}
                   {plugin?.name ?? s.plugin}
                   {!showDocket && s.intervalSeconds ? ` · every ${Math.round(s.intervalSeconds / 60)} min` : ""}
                 </div>
@@ -310,7 +313,9 @@ export function SourcesSection({ onOpen }: { onOpen: (p: Page) => void }) {
                 Add source to…
               </option>
               {dockets.map((d) => (
-                <option key={d.name}>{d.name}</option>
+                <option key={d.name} value={d.name}>
+                  {titleOf(d)}
+                </option>
               ))}
             </select>
           ) : (

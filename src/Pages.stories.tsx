@@ -19,6 +19,15 @@ const items = defaultState().items;
 
 export const Docket: Story = { render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} /> };
 export const DocketSettingUp: Story = { render: () => <DocketPage name="api" items={items} onOpen={fn()} onGone={fn()} /> };
+/** A docket shown by the name you typed, being renamed. */
+export const DocketRename: Story = {
+  render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} />,
+  parameters: { demo: { state: (s: State) => void (s.dockets.find((d) => d.name === "web-app")!.title = "Web app & design") } },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByRole("button", { name: "Rename" }));
+  },
+};
 export const NewDocket: Story = { render: () => <NewDocketPage onCreated={fn()} onCancel={fn()} /> };
 export const Source: Story = {
   render: () => <SourcePage docket="web-app" name="web-app" onOpen={fn()} onDocket={fn()} onGone={fn()} />,

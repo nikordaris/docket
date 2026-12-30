@@ -13,7 +13,7 @@ export function removalOf(items: Item[], docket: string, name: string) {
 const n = (k: number, what: string) => `${k} ${what}${k === 1 ? "" : "s"}`;
 
 /** Ask before removing a source, saying what happens to its items; then remove it. False if you cancelled. */
-export async function removeSource(source: Pick<SourceInfo, "docket" | "name" | "title">): Promise<boolean> {
+export async function removeSource(source: Pick<SourceInfo, "docket" | "docketTitle" | "name" | "title">): Promise<boolean> {
   const { docket, name } = source;
   const { removed, kept } = removalOf(await api.listItems(), docket, name);
   const parts = [
@@ -23,7 +23,7 @@ export async function removeSource(source: Pick<SourceInfo, "docket" | "name" | 
         `${kept === 1 ? "it" : "they"} no longer sync${kept === 1 ? "s" : ""}.`
       : "",
   ].filter(Boolean);
-  const msg = `Remove source ${titleOf(source)} from ${docket}?` + (parts.length ? `\n\n${parts.join("\n")}` : "\n\nIt has no items.");
+  const msg = `Remove source ${titleOf(source)} from ${source.docketTitle ?? docket}?` + (parts.length ? `\n\n${parts.join("\n")}` : "\n\nIt has no items.");
   if (!(await ask(msg, "Remove"))) return false;
   await api.deleteSource(docket, name);
   return true;

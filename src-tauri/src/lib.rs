@@ -10,7 +10,7 @@
 //! - [`orchestrator`]: the app-wide chat, the one app-level session.
 //! - [`agent`]: the agents item sessions run.
 //! - [`workspace`]: a repo and how items are worked in it; [`migrate`] moves older dockets to it.
-//! - [`names`]: what people call workspaces and sources, and the ids made from that.
+//! - [`names`]: what people call dockets, workspaces and sources, and the ids made from that.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`update`]: updating an installed app from `main`.
@@ -173,6 +173,7 @@ pub fn run() {
             app::sync_now,
             app::list_dockets,
             app::create_docket,
+            app::rename_docket,
             app::delete_docket,
             app::list_workspaces,
             app::create_workspace,

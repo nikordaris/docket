@@ -86,7 +86,7 @@ fn docket(store: &Store, d: &str) -> Result<(), DocketError> {
     for old in [agent::AGENTS, ".claude"] {
         set_aside(store, d, old)?;
     }
-    Ok(store.write_docket(&DocketRecord { name: d.into() })?)
+    Ok(store.write_docket(&DocketRecord { name: d.into(), title: None })?)
 }
 
 /// Move docket `d`'s `rel` to `legacy/dockets/<d>/`.

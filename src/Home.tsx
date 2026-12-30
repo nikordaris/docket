@@ -48,7 +48,7 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
           <section key={d.name} className="docket-summary">
             <h3 className="link-head" onClick={() => onDocket(d.name)}>
               <span className={`dot ${docketDot(d.name, sources, workspaces)}`} />
-              {d.name}
+              {titleOf(d)}
               <span className="muted">
                 {" "}
                 · {count((i) => i.docket?.name === d.name && i.status === "triage")} to triage ·{" "}

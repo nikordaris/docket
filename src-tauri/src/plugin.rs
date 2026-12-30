@@ -131,7 +131,7 @@ pub fn bundled(kind: PluginKind, id: &str) -> bool {
 pub fn used_by(store: &Store, kind: PluginKind, id: &str) -> std::io::Result<Vec<String>> {
     Ok(match kind {
         PluginKind::Source => {
-            store.list_sources()?.into_iter().filter(|(_, s)| s.plugin == id).map(|(d, s)| format!("source {d}/{}", s.label())).collect()
+            store.list_sources()?.into_iter().filter(|(_, s)| s.plugin == id).map(|(d, s)| format!("source {}/{}", store.docket_label(&d), s.label())).collect()
         }
         PluginKind::Workspace => {
             store.list_workspaces()?.into_iter().filter(|w| w.plugin.as_deref() == Some(id)).map(|w| format!("workspace {}", w.label())).collect()

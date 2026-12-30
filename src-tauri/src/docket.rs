@@ -1,6 +1,6 @@
 //! Dockets: a queue of work items filled by its sources.
 //!
-//! A docket is `dockets/<name>/`. Docket keeps `docket.json` there, `sources.json` (the sources that
+//! A docket is `dockets/<name>/`, `name` being an id made from what the user calls it (`names.rs`). Docket keeps `docket.json` there, `sources.json` (the sources that
 //! fill it) and each item's data folder, `items/<slug>/` (a copy of the item kept in step with its
 //! source, plus notes), made when the item is synced. Each source names the workspace its items are
 //! worked in (`workspace.rs`), which sources in other dockets can share. The workspace prepares an
@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+static DOCKETS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, thiserror::Error)]
@@ -57,17 +58,32 @@ pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, DocketError> {
     plugin::load_manifest(dir).map_err(DocketError::Manifest)
 }
 
-/// Make an empty docket.
-pub fn create(store: &Store, name: &str) -> Result<DocketRecord, DocketError> {
-    if !valid_name(name) {
-        return Err(DocketError::BadName(name.into()));
-    }
-    if store.docket_dir(name).exists() {
-        return Err(DocketError::Exists(format!("docket {name}")));
-    }
-    let rec = DocketRecord { name: name.into() };
+/// Make an empty docket called `title`, its id made from the title.
+pub fn create(store: &Store, title: &str) -> Result<DocketRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
+    let _g = DOCKETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_title(store, &title, None)?;
+    let name = names::id_for(&title, "docket", |id| store.docket_dir(id).exists());
+    let rec = DocketRecord { title: names::title_for(&title, &name), name };
     store.write_docket(&rec)?;
     Ok(rec)
+}
+
+/// Call a docket something else. Its id and folder stay, so its items and sessions do too.
+pub fn rename(store: &Store, name: &str, title: &str) -> Result<DocketRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
+    let _g = DOCKETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rec = store.read_docket(name)?.ok_or_else(|| DocketError::NoDocket(name.into()))?;
+    check_title(store, &title, Some(name))?;
+    rec.title = names::title_for(&title, name);
+    store.write_docket(&rec)?;
+    Ok(rec)
+}
+
+/// No docket but `own` may be called `title`.
+fn check_title(store: &Store, title: &str, own: Option<&str>) -> Result<(), DocketError> {
+    let clash = store.list_dockets()?.iter().any(|d| own != Some(d.name.as_str()) && names::same(d.label(), title));
+    if clash { Err(DocketError::Exists(format!("docket {title}"))) } else { Ok(()) }
 }
 
 /// Read-modify-write a docket's `sources.json` under a lock. The docket must exist. The file
@@ -104,7 +120,7 @@ pub fn add_source(
     workspace.map(|w| workspace::read(store, w)).transpose()?;
     update_sources(store, ws, |list| {
         if list.iter().any(|s| names::same(s.label(), &title)) {
-            return Err(DocketError::Exists(format!("source {title} in docket {ws}")));
+            return Err(DocketError::Exists(format!("source {title} in docket {}", store.docket_label(ws))));
         }
         let name = names::id_for(&title, "source", |id| list.iter().any(|s| s.name == id));
         let title = names::title_for(&title, &name);
@@ -119,7 +135,7 @@ pub fn rename_source(store: &Store, ws: &str, name: &str, title: &str) -> Result
     let title = names::clean(title).map_err(DocketError::Config)?;
     update_sources(store, ws, |list| {
         if list.iter().any(|s| s.name != name && names::same(s.label(), &title)) {
-            return Err(DocketError::Exists(format!("source {title} in docket {ws}")));
+            return Err(DocketError::Exists(format!("source {title} in docket {}", store.docket_label(ws))));
         }
         let s = list.iter_mut().find(|s| s.name == name).ok_or_else(|| DocketError::NoSource(ws.into(), name.into()))?;
         s.title = names::title_for(&title, name);
@@ -392,7 +408,19 @@ esac
         let t = tempfile::tempdir().unwrap();
         let store = Store::new(t.path());
         fake_plugin(&store);
-        assert!(matches!(create(&store, "Bad/Name"), Err(DocketError::BadName(_))));
+        assert!(matches!(create(&store, " "), Err(DocketError::Config(_))));
+        let d = create(&store, "Q1: Bugs/Fixes").unwrap();
+        assert_eq!((d.name.as_str(), d.label()), ("q1-bugs-fixes", "Q1: Bugs/Fixes"));
+        assert_eq!(store.read_docket("q1-bugs-fixes").unwrap(), Some(d));
+        assert!(matches!(create(&store, "q1: bugs/fixes"), Err(DocketError::Exists(_))), "looks the same");
+        assert_eq!(create(&store, "Q1 bugs fixes").unwrap().name, "q1-bugs-fixes-2");
+        assert!(matches!(rename(&store, "q1-bugs-fixes", "Q1 Bugs Fixes"), Err(DocketError::Exists(_))));
+        let d = rename(&store, "q1-bugs-fixes", "Bugs").unwrap();
+        assert_eq!((d.name.as_str(), store.docket_label("q1-bugs-fixes").as_str()), ("q1-bugs-fixes", "Bugs"));
+        assert!(matches!(rename(&store, "gone", "X"), Err(DocketError::NoDocket(_))));
+        for n in ["q1-bugs-fixes", "q1-bugs-fixes-2"] {
+            delete(&store, n).unwrap();
+        }
         create(&store, "w").unwrap();
         assert!(matches!(create(&store, "w"), Err(DocketError::Exists(_))));
     }

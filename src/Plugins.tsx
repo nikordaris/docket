@@ -6,7 +6,7 @@ import { PluginReview } from "./PluginReview";
 import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
 
-/** Ids you type yourself: dockets, agents and plugins. */
+/** Ids you type yourself: agents and plugins. */
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The plugins of one kind: status and what uses them, with Review & enable, Disable, Edit (its folder's

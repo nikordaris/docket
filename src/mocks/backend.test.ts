@@ -100,6 +100,7 @@ describe("mock backend", () => {
       configFile: () => api.configFile("workspace", "web-app", "settings.json"),
       listDockets: () => api.listDockets(),
       createDocket: () => api.createDocket("new"),
+      renameDocket: () => api.renameDocket("new", "New work"),
       deleteDocket: () => api.deleteDocket("new"),
       openOrchestrator: () => api.openOrchestrator(),
       setFocus: () => api.setFocus("web-app", null),

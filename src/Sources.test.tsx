@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 const api = vi.hoisted(() => ({
   listSources: vi.fn(),
   listPlugins: vi.fn(),
+  listDockets: vi.fn(async () => [{ name: "docket", title: "My docket" }]),
   listWorkspaces: vi.fn(async () => []),
   createSource: vi.fn(async () => "my-prs"),
   renameSource: vi.fn(async () => {}),
@@ -60,6 +61,7 @@ describe("SourcePage", () => {
     api.listPlugins.mockResolvedValue([github]);
     const onOpen = vi.fn();
     render(<SourcePage docket="docket" name={null} onOpen={onOpen} onDocket={vi.fn()} onGone={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "New source in My docket", level: 2 })).toBeTruthy();
     const name = await screen.findByLabelText("Name");
     fireEvent.change(name, { target: { value: "  " } });
     expect((screen.getByText("Create") as HTMLButtonElement).disabled).toBe(true);

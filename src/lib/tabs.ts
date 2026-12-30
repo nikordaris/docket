@@ -9,7 +9,7 @@
  * File tabs are paths, opened in one of these as their context (`Viewer.tsx`). The active tab
  * decides the Claude panel's session (`panel.ts`) and the terminal (`shells.ts`). */
 import type { Item, Page } from "./api";
-import { sourceTitle, workspaceTitle, type Named } from "./names";
+import { docketTitle, sourceTitle, workspaceTitle, type Named } from "./names";
 
 export const itemTab = (slug: string) => `item:${slug}`;
 export const docketTab = (name: string) => `docket:${name}`;
@@ -43,8 +43,8 @@ export function pageTab(p: Page, docket: string | null = null): string {
 }
 
 /** A tab's label in the strip. `noDocket` is the queue's id for items in no docket, and
- * `named` says what sources and workspaces are called. */
-export function tabLabel(id: string, items: Item[], noDocket: string, named: Named = { sources: [], workspaces: [] }): string {
+ * `named` says what dockets, sources and workspaces are called. */
+export function tabLabel(id: string, items: Item[], noDocket: string, named: Named = { dockets: [], sources: [], workspaces: [] }): string {
   const { page, slug, docket } = tabPage(id);
   if (slug !== null) return items.find((i) => i.slug === slug)?.title ?? slug;
   if (page.kind === "settings") return "Settings";
@@ -52,7 +52,7 @@ export function tabLabel(id: string, items: Item[], noDocket: string, named: Nam
   if (page.kind === "source") return page.name ? `Source · ${sourceTitle(named.sources, page.docket, page.name)}` : "New source";
   if (page.kind === "workspace") return `Workspace · ${workspaceTitle(named.workspaces, page.name)}`;
   if (docket === noDocket) return "No docket";
-  return docket ?? "All dockets";
+  return docket ? docketTitle(named.dockets, docket) : "All dockets";
 }
 
 /** `open` with `id` added at the end, if it isn't there yet. */

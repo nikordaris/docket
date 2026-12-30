@@ -10,7 +10,7 @@ configured, each as a folder of files in `~/.docket`:
 | **Agent** | what a session is for and what it may do | `agents/<name>/` | [`agent.rs`](../src-tauri/src/agent.rs) |
 | **Plugin** | how to read a service (source plugin) or set up a place to work (workspace plugin) | `source-plugins/<id>/`, `workspace-plugins/<id>/` | the `README.md` in each folder |
 
-A workspace's folder and a source's `name` are ids Docket makes from what you call them: "Web app" is
+A docket's and a workspace's folder, and a source's `name`, are ids Docket makes from what you call them: "Web app" is
 `web-app`. The record keeps your name as `title`, which you can change; the id stays.
 
 Docket's own code does what must always happen: versions of the docs, comments, permission modes, the
@@ -102,7 +102,7 @@ checks as the app. **Bold** ones ask you every time.
 | --- | --- |
 | An item's session, about its own item | `get_item`, `tag_item`, `set_item_status`, `read_doc`, `edit_doc`, `write_doc`, `reply_comment`, `add_comment` |
 | The orchestrator: items | `get_focus`, `list_items`, `get_item`, `tag_item`, `set_item_status`, `message_item` |
-| The orchestrator: dockets and sources | `list_dockets`, `create_docket`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, **`delete_source`** |
+| The orchestrator: dockets and sources | `list_dockets`, `create_docket`, `rename_docket`, `list_sources`, `create_source`, `update_source`, `set_source_paused`, **`delete_source`** |
 | The orchestrator: workspaces | `list_workspaces`, `create_workspace`, **`update_workspace`**, **`remove_workspace`** |
 | The orchestrator: agents | `list_agents`, `create_agent`, **`remove_agent`** |
 | The orchestrator: files of an agent or workspace | **`write_config_file`** (`AGENTS.md`, `settings.json`, `rules/`, `skills/`) |
