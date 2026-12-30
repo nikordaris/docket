@@ -73,7 +73,6 @@ vi.mock("./Term", async () => {
   return {
     Term: ({ spec, watch, onExit }: { spec: { kind: string; agent?: string | null }; watch?: boolean; onExit?: () => void }) => {
       const name = `term:${spec.kind}`;
-      // By agent: the Settings page mounts its own session's terminal too.
       useEffect(() => void termMounts.push(`${name}:${spec.agent ?? ""}`), [name, spec.agent]);
       return (
         <div>
@@ -459,8 +458,7 @@ describe("the orchestrator", () => {
   };
   const chatPanel = () => document.querySelector("section.chat") as HTMLElement | null;
 
-  // The orchestrator's pane comes first; on Settings the Settings session's is there too.
-  const orchestratorPane = () => screen.getAllByText("term:agent")[0].closest(".chat-pane") as HTMLElement;
+  const orchestratorPane = () => screen.getByText("term:agent").closest(".chat-pane") as HTMLElement;
   const crumb = (name: string) => screen.getByRole("button", { name });
 
   it("stays mounted while an item's worker is shown, and is started once", async () => {
@@ -473,10 +471,12 @@ describe("the orchestrator", () => {
     expect(orchestratorPane().hidden).toBe(true);
     fireEvent.click(crumb("Docket chat"));
     expect(orchestratorPane().hidden).toBe(false);
-    // Settings switches the panel to the Settings session; the orchestrator stays mounted.
+    // Settings has no session of its own: the panel stays on the same conversation.
     fireEvent.click(screen.getByRole("button", { name: "⚙ Settings" }));
-    await waitFor(() => expect(crumb("Settings chat").getAttribute("aria-current")).toBe("page"));
-    expect(orchestratorPane().hidden).toBe(true);
+    await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
+    expect(crumb("Docket chat").getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByRole("button", { name: "Settings chat" })).toBeNull();
+    expect(orchestratorPane().hidden).toBe(false);
     fireEvent.click(screen.getByText("Open docket web"));
     await waitFor(() => expect(screen.queryByText("item tab")).toBeNull());
     expect(orchestratorPane().hidden).toBe(false);

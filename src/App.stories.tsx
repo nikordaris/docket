@@ -513,27 +513,18 @@ export const SetupNeeded: Story = {
   },
 };
 
-/** Settings: you ask the orchestrator for a plugin, it passes the request to the plugin-writing
- * session, and the Settings page shows that session read-only. */
+/** Settings, with the orchestrator still in the panel: it wrote a plugin and asks before enabling it. */
 export const Settings: Story = {
   parameters: demo({
     storage: WEB,
     transcripts: {
       "agent:dk-orchestrator": [
         welcome(HOME),
-        you("Write a source plugin for Linear issues assigned to me."),
-        toolCall("docket - ask_settings_session", 'text: "Write a source plugin for Linear issues assigned to me."'),
-        result('sent: "dk-settings"'),
-        say("The Settings session is writing it; follow along on the Settings page, then review and enable it there."),
-        prompt(),
-      ],
-      "agent:dk-settings": [
-        welcome("~/.docket"),
-        you("Write a source plugin for Linear issues assigned to me."),
-        toolCall("Write", "source-plugins/linear/plugin.py"),
+        you("Write a source plugin for Linear issues assigned to me, and turn it on."),
+        toolCall("Write", "~/.docket/source-plugins/linear/plugin.py"),
         result("Wrote 64 lines"),
-        say("The Linear plugin is ready to review in Settings. It needs `LINEAR_API_KEY`."),
-        prompt(),
+        say("It lists your open Linear issues every 5 minutes. It only reads, reaches api.linear.app, and gets `LINEAR_API_KEY`."),
+        approval("docket - enable_plugin", 'source "linear", LINEAR_API_KEY'),
       ],
     },
   }),

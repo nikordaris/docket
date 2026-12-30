@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, type AgentState, type Docket, type Flow, type Item, type Page, type Progress } from "./lib/api";
 import { type View } from "./lib/flow";
-import { crumbs, ORCHESTRATOR, SETTINGS_SESSION, shownTarget, type PanelTarget } from "./lib/panel";
+import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
 import { closeTab as closeTabIn, docketTab, itemTab, pageTab, SETTINGS, tabLabel, tabPage, withTab } from "./lib/tabs";
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
@@ -14,7 +14,7 @@ import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
 import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
-import { AgentChat, SettingsPage, useAgentSession, useSettingsSession } from "./Settings";
+import { AgentChat, SettingsPage, useAgentSession } from "./Settings";
 import { SetupBanner } from "./Setup";
 import { UpdateButton, UpdatePopup, useUpdate } from "./Update";
 import { AllDocketsPage } from "./Home";
@@ -172,7 +172,6 @@ export default function App() {
   /** The docket the active tab is about (its overview, a source or workspace page), if any. */
   const tabDocket = shownTab.docket === NO_DOCKET ? null : shownTab.docket;
   const onSettings = nav.ctx === SETTINGS;
-  const settings = useSettingsSession(onSettings);
   const update = useUpdate();
   const [queueOpen, toggleQueue] = useStoredFlag("docket.queue", true);
   const [filtersOpen, toggleFilters] = useStoredFlag("docket.filters", true);
@@ -314,11 +313,11 @@ export default function App() {
     api.setFocus(focusDocket, focusItem).catch(() => {});
   }, [focusDocket, focusItem]);
 
-  // The Claude panel follows the active tab: an item's tab shows its session, Settings the
-  // Settings session, anything else the orchestrator.
-  const panelFor = inItem ? `item:${slug}` : onSettings ? "settings" : "";
+  // The Claude panel follows the active tab: an item's tab shows its session, anything else
+  // (Settings too) the orchestrator.
+  const panelFor = inItem ? `item:${slug}` : "";
   useEffect(() => {
-    setPanel(inItem && slug ? { kind: "worker", slug } : onSettings ? SETTINGS_SESSION : ORCHESTRATOR);
+    setPanel(inItem && slug ? { kind: "worker", slug } : ORCHESTRATOR);
     setWatching(true);
   }, [panelFor]);
 
@@ -479,7 +478,7 @@ export default function App() {
   const panelHead = (
     <div className="chat-head">
       <nav className="crumbs" aria-label="Claude sessions">
-        {crumbs(shown, panelItem, onSettings).map((c, i) => (
+        {crumbs(shown, panelItem).map((c, i) => (
           <Fragment key={i}>
             {i > 0 && <span className="crumb-sep">›</span>}
             <button className={`link crumb ${c.current ? "on" : ""}`} aria-current={c.current ? "page" : undefined} aria-label={c.aria} title={c.title} onClick={() => setPanel(c.target)}>
@@ -709,11 +708,6 @@ export default function App() {
                 <OrchestratorChat />
               </div>
               {shown.kind === "worker" && workerPane}
-              {shown.kind === "settings" && (
-                <div className="chat-pane">
-                  <AgentChat session={settings.session} onRetry={settings.open} onExit={settings.ended} />
-                </div>
-              )}
               {shown.kind === "task" && (
                 <div className="chat-pane">
                   <Term

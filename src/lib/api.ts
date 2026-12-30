@@ -405,8 +405,6 @@ export const api = {
     invoke<void>("add_workspace_plugin", { docket, name, plugin, config }),
   retryWorkspacePlugin: (docket: string, name: string) => invoke<void>("retry_workspace_plugin", { docket, name }),
   removeWorkspacePlugin: (docket: string, name: string) => invoke<void>("remove_workspace_plugin", { docket, name }),
-  /** Start the Settings Claude session (plugin writing), or reuse the live one. Resolves to its agent name. */
-  openSettingsSession: () => invoke<string>("open_settings_session"),
   /** Start the orchestrator, the app-wide Claude session, or reuse the live one. Resolves to its agent name. */
   openOrchestrator: () => invoke<string>("open_orchestrator"),
   /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */

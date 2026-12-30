@@ -5,18 +5,16 @@ import { PluginsTable } from "./Plugins";
 import { ToolsSection } from "./Setup";
 import { Term } from "./Term";
 
-export type SettingsSession =
+/** A Docket-owned Claude session, as the panel shows it (see `useAgentSession`). */
+export type AgentSessionState =
   | { state: "idle" }
   | { state: "opening" }
   | { state: "live"; agent: string }
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-/** The Settings session as App keeps it (see `useSettingsSession`). */
-export type AgentSession = ReturnType<typeof useAgentSession>;
-
-/** Global settings page: the tools Docket runs, and the source and workspace plugins. Its Claude
- * session, which writes plugins and changes settings, is in the Claude panel while this tab shows. */
+/** Global settings page: the tools Docket runs, and the source and workspace plugins. The
+ * orchestrator, in the Claude panel, can write plugins and change all of this too. */
 export function SettingsPage() {
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
@@ -36,7 +34,7 @@ export function SettingsPage() {
     <div className="page">
       <h2>Settings</h2>
       {error && <p className="error">{error}</p>}
-      <p className="muted">Ask Claude in the panel to write a plugin or change a setting: on this tab, the panel is the Settings session.</p>
+      <p className="muted">Claude, in the panel, can do all of this for you: write a plugin, turn one on once you approve, and change these settings.</p>
       <h3>Tools</h3>
       <ToolsSection />
       <h3>Source plugins</h3>
@@ -61,15 +59,9 @@ export function SettingsPage() {
   );
 }
 
-/** The Settings Claude session, shown in the Claude panel on the Settings tab. It starts when
- * Settings is shown (or when the orchestrator asks); after it ends, a new one starts the next time
- * Settings is shown. Lives in App so it survives leaving Settings. */
-export const useSettingsSession = (active: boolean) => useAgentSession(active, api.openSettingsSession);
-
-/** A Docket-owned Claude session (the orchestrator, Settings) that starts when it's shown and,
- * after it ends, starts again the next time it's shown or on Start again. */
+/** A Docket-owned Claude session (the orchestrator) that starts when it's shown and, after it ends, starts again the next time it's shown or on Start again. */
 export function useAgentSession(active: boolean, start: () => Promise<string>) {
-  const [session, setSession] = useState<SettingsSession>({ state: "idle" });
+  const [session, setSession] = useState<AgentSessionState>({ state: "idle" });
   const opening = useRef(false);
 
   const open = useCallback(() => {
@@ -100,7 +92,7 @@ export function AgentChat({
   onExit,
   watch = false,
 }: {
-  session: SettingsSession;
+  session: AgentSessionState;
   onRetry: () => void;
   onExit: () => void;
   /** Read-only: no typing, no resizing it. */

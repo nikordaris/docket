@@ -36,8 +36,8 @@ npm run tauri build      # src-tauri/target/release/bundle/macos/Docket.app
 
 `npm run dev` keeps dev data in `.docket-dev/` in the repo (gitignored) and runs Claude sessions in an hc session
 of the checkout's own (`docket-dev-<hash>`, printed at the start; list with `HC_SESSION=<name> hc ls`), so it never
-touches the installed app's `~/.docket` or its agents, or another checkout's. When it ends, so do its orchestrator and
-Settings sessions; item sessions keep running until you end them, or `npm run dev:stop` ends them all. Delete
+touches the installed app's `~/.docket` or its agents, or another checkout's. When it ends, so does its orchestrator;
+item sessions keep running until you end them, or `npm run dev:stop` ends them all. Delete
 `.docket-dev/` to start fresh. [`dev.sh`](scripts/dev.sh) also puts Homebrew's rustup on PATH for you.
 A dev build opens its window without taking focus, so a restart after a Rust change doesn't interrupt typing
 elsewhere; click the window to use it. A built app comes to the front as usual.
@@ -62,13 +62,14 @@ fails, the app you have stays. It all happens in a checkout of its own, so your 
 - A **docket** is a queue of work items, and the folder they're worked in (`~/.docket/dockets/<name>/`).
 - **Sources** fill a docket: a source plugin plus settings, such as the GitHub plugin with `repo=owner/name` and
   "issues assigned to me". **Workspace plugins** give an item a place to work, such as a git worktree.
-- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs. Settings shows the
-  Claude session that writes plugins.
+- Plugins are reviewed and enabled in **Settings**, which also checks the tools Docket needs, or by approving it when
+  the orchestrator asks.
 - Each **item** has Docket's own status (triage, todo, in progress, done, declined), kept apart from the source's.
   Opening an item starts its Claude sessions in Herdr, which run in Claude Code's sandbox.
-- The **orchestrator** is the app-wide chat in the Claude panel. It sees every docket, knows what's shown, and
-  hands item work to the item's session and plugin writing to the Settings session
-  ([`orchestrator.rs`](src-tauri/src/orchestrator.rs)). Selecting an item switches the panel to the item's
+- The **orchestrator** is the app-wide chat in the Claude panel. It sees every docket, knows what's shown, changes
+  Docket for you, writes plugins, and hands item work to the item's session
+  ([`orchestrator.rs`](src-tauri/src/orchestrator.rs)). You can also reach it from claude.ai or the Claude app, while
+  Docket is running. Selecting an item switches the panel to the item's
   **session**, a chat about that item; the panel's breadcrumb goes back to Docket, and Sessions in the panel header
   lists the item's sessions as a tree ([`lib/panel.ts`](src/lib/panel.ts)). Sessions change Docket through its MCP tools,
   not by editing its files.

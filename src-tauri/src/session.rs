@@ -7,8 +7,8 @@
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses one per checkout, so dev never touches the installed app's agents or another
-//! checkout's: agent names don't say which store they belong to). Agents are named `dk-<hash>` for items, `dk-orchestrator` for the orchestrator, and `dk-settings` for
-//! Settings. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
+//! checkout's: agent names don't say which store they belong to). Agents are named `dk-<hash>` for items and `dk-orchestrator` for
+//! the orchestrator. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
 //! the item is in (`flow.rs`), given as `--permission-mode` as well as in the settings. Approving
 //! the plan keeps the same session, which leaves plan mode itself (`plan_hook.py`), unless you
 //! clear context: then [`restart_item`] starts a new one in the mode you chose.
@@ -188,13 +188,15 @@ pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str,
 ///   and End session reaches it. Its status is left alone.
 /// - Claude is running, no item has it and its folder is gone (its docket was deleted): closed.
 ///
+/// The sessions the orchestrator replaced end too ([`crate::orchestrator::close_replaced`]).
+///
 /// A running agent counts only if it was started inside this store: another checkout's dev build, or
 /// another store on the same hc session, has items this one doesn't know.
 pub fn sweep(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
     herdr.ensure_server()?;
+    crate::orchestrator::close_replaced(store, herdr)?;
     let items = store.list_items().map_err(|e| e.to_string())?;
     let mut keep: std::collections::HashSet<String> = items.iter().flat_map(|i| item_agents(store, &i.slug)).collect();
-    keep.insert(crate::settings_session::AGENT.to_string());
     keep.insert(crate::orchestrator::AGENT.to_string());
     // Agents start in canonical folders, which can't be worked out again once a folder is gone.
     let root = store.root.canonicalize().unwrap_or_else(|_| store.root.clone());
@@ -547,10 +549,10 @@ pub(crate) mod tests {
         item(&store, slug, None);
         let herdr = FakeHerdr::default();
         let mine = agent_name(slug);
-        herdr.dead.lock().unwrap().extend([mine.clone(), "dk-orphan".into(), "other".into(), "dk-settings".into()]);
+        herdr.dead.lock().unwrap().extend([mine.clone(), "dk-orphan".into(), "other".into(), "dk-orchestrator".into()]);
         herdr.agents.lock().unwrap().push("dk-live-orphan".into());
         assert_eq!(sweep(&store, &herdr).unwrap(), vec!["dk-orphan".to_string()]);
-        assert_eq!(*herdr.dead.lock().unwrap(), vec![mine, "other".to_string(), "dk-settings".to_string()]);
+        assert_eq!(*herdr.dead.lock().unwrap(), vec![mine, "other".to_string(), "dk-orchestrator".to_string()]);
         assert_eq!(*herdr.agents.lock().unwrap(), vec!["dk-live-orphan".to_string()]);
     }
 

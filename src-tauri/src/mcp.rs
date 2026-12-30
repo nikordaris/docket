@@ -29,10 +29,11 @@
 //! # Tools by caller
 //!
 //! - `orchestrator` (see `orchestrator.rs`): every docket's items, sources and workspace plugins,
-//!   each tool naming its `docket`; `list_dockets` and `create_docket`; the app's settings;
+//!   each tool naming its `docket`; `list_dockets` and `create_docket`; `list_plugins`,
+//!   `enable_plugin` and `disable_plugin` (it writes plugins as files); the app's settings;
 //!   `get_focus` (the docket shown and the item selected, which the app reports with `set_focus`);
-//!   and `message_item` and `ask_settings_session`, which type a message into the item's session
-//!   or the Settings session. It has no item doc or comment tools: item work isn't its job.
+//!   and `message_item`, which types a message into the item's session. It has no item doc or
+//!   comment tools: item work isn't its job.
 //! - `item:<slug>`: `get_item`, `tag_item` and `set_item_status` for its own item; `read_doc`,
 //!   `edit_doc` and `write_doc` for its item doc and, with `doc: "plan"`, its plan (`plan.md`), each
 //!   change a version by Claude (see `itemdoc.rs`); and `reply_comment` and `add_comment` on their
@@ -42,7 +43,7 @@
 //!   tool, and neither an allow rule nor a hook overrides that. They change only Docket's records,
 //!   never the workspace.
 //!
-//! `delete_source` and `set_app_settings` ask first. If the app isn't running, calls fail with a message saying so, and
+//! `enable_plugin`, `delete_source` and `set_app_settings` ask first ([`ask_rules`]). If the app isn't running, calls fail with a message saying so, and
 //! the session keeps going.
 //!
 //! # Testing
@@ -114,8 +115,8 @@ impl Caller {
     fn instructions(&self) -> &'static str {
         match self {
             Caller::Orchestrator => {
-                "Change dockets, their items, sources and workspace plugins, and the app's settings with these tools, \
-                 not by editing their JSON files: the tools check each change, take the same locks as the app and sync, \
+                "Change dockets, their items, sources and workspace plugins, and the app's settings, and turn plugins \
+                 on and off, with these tools, not by editing their JSON files: the tools check each change, take the same locks as the app and sync, \
                  and the app shows the result right away. Tools on a docket take its name. Read the files freely. \
                  get_focus says what the user is looking at."
             }
@@ -313,6 +314,30 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     obj(json!({ "kind": kind }), &["kind"]),
                 ),
                 tool(
+                    "enable_plugin",
+                    "Turn on a plugin, as its files are now. The user is asked every time, and sees these arguments: first \
+                     tell them what the plugin does and reaches. An enabled plugin runs as the user, with no sandbox; a \
+                     change to its files turns it off again.",
+                    obj(
+                        json!({
+                            "kind": kind,
+                            "id": { "type": "string", "description": "The plugin's folder name, from list_plugins." },
+                            "summary": { "type": "string", "description": "What it does and what it reaches, in a sentence, for the user to approve." },
+                            "env": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Every environment variable its manifest asks for ([] for none). Refused if this doesn't match the manifest.",
+                            },
+                        }),
+                        &["kind", "id", "summary", "env"],
+                    ),
+                ),
+                tool(
+                    "disable_plugin",
+                    "Turn a plugin off: its sources stop syncing and its workspace setups stop working until it's enabled again.",
+                    obj(json!({ "kind": kind, "id": { "type": "string" } }), &["kind", "id"]),
+                ),
+                tool(
                     "create_source",
                     "Add a source to a docket from an enabled source plugin; it syncs right away. Names are unique \
                      within the docket. Config keys come from list_plugins.",
@@ -365,12 +390,6 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         }),
                         &["tools", "extraPath"],
                     ),
-                ),
-                tool(
-                    "ask_settings_session",
-                    "Pass a request to write or change a plugin to Docket's Settings session, starting it if needed. The \
-                     user follows it on the Settings page and enables the plugin there.",
-                    obj(json!({ "text": { "type": "string" } }), &["text"]),
                 ),
             ]
         }
@@ -520,11 +539,28 @@ fn doc_prop() -> Value {
     json!({ "type": "string", "enum": ["item", "plan"], "description": "The item doc (the default) or the plan." })
 }
 
-/// Type `text` into the Settings session, starting it if it isn't running.
-pub fn ask_settings_session(store: &Store, herdr: &dyn crate::session::Herdr, text: &str) -> Result<String, String> {
-    let agent = crate::settings_session::open_locked(store, herdr)?;
-    herdr.prompt(&agent, text).map_err(|e| refused(&e, "the Settings session is waiting on a dialog; ask the user to answer it on the Settings page"))?;
-    Ok(agent)
+fn kind_arg(args: &Value) -> Result<PluginKind, String> {
+    serde_json::from_value(json!(str_arg(args, "kind")?)).map_err(|_| "kind must be `source` or `workspace`".into())
+}
+
+/// Enable a plugin the user has just approved in Claude Code's dialog. What the dialog showed must be
+/// true, so the variables named have to be the manifest's.
+fn enable_plugin(inner: &Arc<Inner>, args: &Value) -> Result<Value, String> {
+    let (kind, id) = (kind_arg(args)?, str_arg(args, "id")?);
+    if str_arg(args, "summary")?.trim().is_empty() {
+        return Err("`summary` must say what the plugin does".into());
+    }
+    let sorted = |mut v: Vec<String>| (v.sort(), v.dedup(), v).2;
+    let p = inner.plugin_infos(kind)?.into_iter().find(|p| p.id == id).ok_or_else(|| format!("no {} plugin `{id}`", str_arg(args, "kind").unwrap_or_default()))?;
+    if let Some(e) = p.manifest_error {
+        return Err(e);
+    }
+    let (told, wants) = (sorted(list_arg(args, "env")?), sorted(p.env));
+    if args.get("env").is_none() || told != wants {
+        return Err(format!("the plugin asks for these environment variables: [{}]. Tell the user, then call again with exactly those in `env`", wants.join(", ")));
+    }
+    inner.enable_plugin(kind, &id)?;
+    Ok(json!({ "enabled": id }))
 }
 
 /// Herdr's refusal to type into a session on a dialog, said for the orchestrator.
@@ -577,10 +613,6 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             message_item(&inner.herdr(), &slug, &str_arg(args, "text")?)?;
             Ok(json!({ "sent": slug }))
         }
-        "ask_settings_session" => {
-            let agent = ask_settings_session(&inner.store, &inner.herdr(), &str_arg(args, "text")?)?;
-            Ok(json!({ "sent": agent }))
-        }
         "get_app_settings" => to_value(crate::toolconfig::read(&inner.store).map(crate::toolconfig::normalize)?),
         "set_app_settings" => {
             let mut s = crate::toolconfig::read(&inner.store)?;
@@ -602,9 +634,12 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
             let d = docket()?;
             to_value(inner.source_infos()?.into_iter().filter(|s| s.docket == d).collect::<Vec<_>>())
         }
-        "list_plugins" => {
-            let kind: PluginKind = serde_json::from_value(json!(str_arg(args, "kind")?)).map_err(|_| "kind must be `source` or `workspace`")?;
-            to_value(inner.plugin_infos(kind)?)
+        "list_plugins" => to_value(inner.plugin_infos(kind_arg(args)?)?),
+        "enable_plugin" => enable_plugin(inner, args),
+        "disable_plugin" => {
+            let id = str_arg(args, "id")?;
+            inner.disable_plugin(kind_arg(args)?, &id)?;
+            Ok(json!({ "disabled": id }))
         }
         "create_source" => {
             to_value(inner.create_source(&docket()?, &str_arg(args, "name")?, &str_arg(args, "plugin")?, &map_arg(args, "config")?)?)
@@ -771,12 +806,13 @@ pub fn write_config(store: &Store, path: &Path, caller: &Caller) -> io::Result<(
 }
 
 /// Permission rules a session's settings need: every Docket tool runs without asking, except
-/// deleting a source and changing the app's settings (Claude Code asks).
+/// enabling a plugin, deleting a source and changing the app's settings. Claude Code asks for those
+/// every time: an ask rule beats an allow rule, a saved "don't ask again" included.
 pub fn allow_rules() -> Vec<String> {
     vec![format!("mcp__{SERVER}")]
 }
 pub fn ask_rules() -> Vec<String> {
-    ["delete_source", "set_app_settings"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
+    ["enable_plugin", "delete_source", "set_app_settings"].map(|t| format!("mcp__{SERVER}__{t}")).to_vec()
 }
 
 // ---- Whether a session's tools are connected ------------------------------
@@ -1109,13 +1145,13 @@ mod tests {
     fn the_orchestrator_names_the_docket_and_does_no_item_work() {
         let all = tools(&Caller::Orchestrator);
         let names: Vec<&str> = all.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for want in ["get_focus", "list_dockets", "create_docket", "create_source", "add_workspace_plugin", "message_item", "ask_settings_session", "set_app_settings"] {
+        for want in ["get_focus", "list_dockets", "create_docket", "create_source", "add_workspace_plugin", "message_item", "enable_plugin", "disable_plugin", "set_app_settings"] {
             assert!(names.contains(&want), "missing {want}: {names:?}");
         }
         for not in ["read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"] {
             assert!(!names.contains(&not), "item work isn't the orchestrator's: {not}");
         }
-        let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "get_app_settings", "set_app_settings", "ask_settings_session"];
+        let global = ["get_focus", "list_dockets", "create_docket", "list_plugins", "enable_plugin", "disable_plugin", "get_app_settings", "set_app_settings"];
         for t in &all {
             let n = t["name"].as_str().unwrap();
             let takes = t["inputSchema"]["required"].as_array().unwrap().contains(&json!("docket"));
@@ -1280,8 +1316,7 @@ mod tests {
     #[test]
     fn messages_reach_running_sessions_only() {
         use crate::session::tests::FakeHerdr;
-        let (_t, inner) = setup();
-        let h = FakeHerdr::default();
+                let h = FakeHerdr::default();
         let slug = "manual-aaaaaaaaaaaa";
         let e = message_item(&h, slug, "hi").unwrap_err();
         assert!(e.contains("no running session"), "{e}");
@@ -1291,14 +1326,32 @@ mod tests {
         assert!(h.calls.lock().unwrap().contains(&format!("prompt {agent}: look at the tests")));
         h.statuses.lock().unwrap().insert(agent, "blocked".into());
         assert!(message_item(&h, slug, "hi").unwrap_err().contains("waiting on a dialog"));
+    }
 
-        // The Settings session starts if needed, then gets the request.
-        let a = ask_settings_session(&inner.store, &h, "write a Linear source plugin").unwrap();
-        assert_eq!(a, crate::settings_session::AGENT);
-        let calls = h.calls.lock().unwrap().clone();
-        let start = calls.iter().position(|c| c.starts_with("start dk-settings")).unwrap();
-        let prompt = calls.iter().position(|c| c == "prompt dk-settings: write a Linear source plugin").unwrap();
-        assert!(start < prompt, "{calls:?}");
+    #[test]
+    fn enabling_a_plugin_says_what_it_gets_and_a_change_turns_it_off() {
+        let (_t, inner) = setup();
+        let o = Caller::Orchestrator;
+        let dir = inner.store.source_plugin_dir("linear");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"apiVersion":1,"id":"linear","name":"Linear","exec":"./missing","intervalSeconds":300,"env":["LINEAR_API_KEY"]}"#).unwrap();
+        let on = || inner.store.is_enabled_of(PluginKind::Source, "linear").unwrap();
+        let args = |env: Value| json!({ "kind": "source", "id": "linear", "summary": "Reads your Linear issues", "env": env });
+
+        let e = call(&inner, &o, "enable_plugin", &args(json!([]))).unwrap_err();
+        assert!(e.contains("LINEAR_API_KEY") && !on(), "the dialog must have named it: {e}");
+        assert!(call(&inner, &o, "enable_plugin", &json!({ "kind": "source", "id": "linear", "env": ["LINEAR_API_KEY"] })).is_err() && !on());
+        call(&inner, &o, "enable_plugin", &args(json!(["LINEAR_API_KEY"]))).unwrap();
+        assert!(on());
+        // The session may edit the plugin, and that turns it off.
+        std::fs::write(dir.join("extra.py"), "x").unwrap();
+        assert!(!on());
+        call(&inner, &o, "enable_plugin", &args(json!(["LINEAR_API_KEY"]))).unwrap();
+        call(&inner, &o, "disable_plugin", &json!({ "kind": "source", "id": "linear" })).unwrap();
+        assert!(!on());
+        assert!(call(&inner, &o, "enable_plugin", &json!({ "kind": "workspace", "id": "linear", "summary": "x", "env": [] })).unwrap_err().contains("no workspace plugin"));
+        // Item sessions can't.
+        assert!(call(&inner, &Caller::Item("manual-aaaaaaaaaaaa".into()), "enable_plugin", &args(json!(["LINEAR_API_KEY"]))).unwrap_err().contains("no tool"));
     }
 
     #[test]
@@ -1409,6 +1462,34 @@ mod tests {
         assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
         let r = inner.store.read_item("manual-aaaaaaaaaaaa").unwrap().unwrap();
         assert_eq!(r.user_tags.get("reviewed").map(String::as_str), Some("yes"), "claude said: {text}");
+    }
+
+    /// Live: the orchestrator's own settings make the real `claude` CLI ask before `enable_plugin`,
+    /// though every other Docket tool is allowed. Nobody can answer in `-p` mode, so it's refused.
+    /// Same needs as [`live_claude_uses_the_tools`].
+    #[test]
+    #[ignore]
+    fn live_claude_asks_before_enabling_a_plugin() {
+        let (_t, inner) = setup();
+        serve(inner.clone()).unwrap();
+        let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/docket");
+        assert!(exe.exists(), "run `cargo build` first");
+        let me = Caller::Orchestrator;
+        let (cfg, settings) = (inner.store.root.join("mcp.json"), inner.store.root.join("orchestrator.json"));
+        std::fs::write(&cfg, serde_json::to_vec(&config(&exe, &socket_path(&inner.store), &me)).unwrap()).unwrap();
+        std::fs::write(&settings, serde_json::to_vec(&crate::orchestrator::files(&inner.store, &exe).1).unwrap()).unwrap();
+        let ask = "Call the docket create_docket tool with name `made`. Then call the docket enable_plugin tool with kind source, id fake, \
+                   summary `Test plugin`, env []. Don't retry if a call is refused. Then reply DONE.";
+        let out = std::process::Command::new("claude")
+            .current_dir(&inner.store.root)
+            .args(["-p", ask, "--output-format", "json"])
+            .args(["--mcp-config", cfg.to_str().unwrap(), "--strict-mcp-config", "--settings", settings.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(inner.store.read_docket("made").unwrap().is_some(), "other tools run without asking: {text}");
+        assert!(text.contains("permission_denials") && text.contains("mcp__docket__enable_plugin"), "it tried, and Claude Code stopped it: {text}");
+        assert!(!inner.store.is_enabled_of(PluginKind::Source, "fake").unwrap(), "refused: it stays off");
     }
 
     #[test]

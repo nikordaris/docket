@@ -57,7 +57,6 @@
 //!
 //! Gotcha: the session can still use the user's GitHub login, and the default agents have GitHub on
 //! their network list, so a hijacked session could send data out through GitHub.
-use crate::settings_session::rule_path;
 use crate::store::{Store, DocketBinding, write_atomic};
 use crate::docket::Prepared;
 use crate::tools::Tools;
@@ -129,6 +128,11 @@ pub fn git_env(tools: &Tools) -> Vec<(String, String)> {
 
 /// Secrets kept from the session's own Read tool (the sandbox already hides them from commands).
 pub const SECRET_READS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.aws/**)"];
+
+/// Claude Code's form for an absolute path in a permission rule: `//abs/path`.
+pub fn rule_path(p: &Path) -> String {
+    format!("/{}", p.display())
+}
 
 /// Single-quote for a POSIX shell.
 pub fn sh_quote(s: &str) -> String {
