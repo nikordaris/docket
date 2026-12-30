@@ -35,6 +35,8 @@ vi.mock("./lib/api", () => ({
             ? async () => (await docketsGate, dockets)
             : k === "docketRoots"
               ? async (name: string | null) => (rootsAsked.push(name), [])
+            : k === "claudeTrust"
+              ? async () => ({ path: "/h/.docket", state: "trusted", by: "/h/.docket" })
             : k === "openOrchestrator"
               ? async () => (opened.orchestrator++, "dk-orchestrator")
             : k === "setFocus"

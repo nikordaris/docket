@@ -19,6 +19,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod claude_trust;
 pub mod delivery;
 pub mod flow;
 pub mod hc;
@@ -189,6 +190,7 @@ pub fn run() {
             app::check_setup,
             app::get_tool_settings,
             app::save_tool_settings,
+            app::claude_trust,
             app::update_status,
             app::install_update,
         ])

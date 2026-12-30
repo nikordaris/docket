@@ -28,7 +28,8 @@ export type Transcript = Step[];
 /** Transcripts by terminal: see `termKey`. Unlisted terminals get `idleShell`, or Claude's welcome. */
 export type Transcripts = Record<string, Transcript>;
 
-/** `agent:<name>`, `chat:<slug>`, `shell:<slug>`, `home`, `settings-shell` or `docket-shell:<name>`. */
+/** `agent:<name>`, `chat:<slug>`, `shell:<slug>`, `home`, `settings-shell`, `docket-shell:<name>` or
+ * `trust` (Claude in the Docket folder, for its trust dialog). */
 export function termKey(t: TermSpec): string {
   switch (t.kind) {
     case "agent":
@@ -97,6 +98,26 @@ export const approval = (tool: string, args: string, delay = 400): Step => {
         row(`${orange("❯")} 1. Yes`) +
         row("  2. Yes, and don't ask again for this tool") +
         row(`  3. No, and tell Claude what to do differently`) +
+        orange(`╰${"─".repeat(w - 2)}╯`) +
+        "\n",
+    ),
+    delay,
+  };
+};
+/** Claude Code's dialog asking whether to trust the folder it opened in. */
+export const trustDialog = (folder: string, delay = 400): Step => {
+  const w = 60;
+  const row = (s: string) => boxRow(w, s);
+  return {
+    out: nl(
+      orange(`╭${"─".repeat(w - 2)}╮`) +
+        "\n" +
+        row(bold("Do you trust the files in this folder?")) +
+        row("") +
+        row(folder) +
+        row("") +
+        row(`${orange("❯")} 1. Yes, proceed`) +
+        row("  2. No, exit") +
         orange(`╰${"─".repeat(w - 2)}╯`) +
         "\n",
     ),

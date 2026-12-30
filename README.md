@@ -100,22 +100,25 @@ Some topics:
 - Workspaces and how their rules layer: [`workspace.rs`](src-tauri/src/workspace.rs). Items' worktrees:
   [`worktree.rs`](src-tauri/src/worktree.rs).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
-- Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs).
+- Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs). Whether Claude trusts the Docket
+  folder: [`claude_trust.rs`](src-tauri/src/claude_trust.rs), and the step that asks: [`Trust.tsx`](src/Trust.tsx).
 
 ## First run
 
-1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
+1. The Claude panel asks you to trust `~/.docket` in Claude once: Open Claude in ~/.docket, and answer Claude's own
+   question there. Docket runs Claude in a new folder under `~/.docket` for each item, and Claude asks about each new
+   folder unless a folder above it is trusted. Not now skips it; Settings → Tools offers it again.
+2. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
    enable the GitHub plugin under Settings → Plugins.
-2. `+` at the top of the queue: choose a folder you have, such as your clone of `owner/docket`, and give the workspace
+3. `+` at the top of the queue: choose a folder you have, such as your clone of `owner/docket`, and give the workspace
    any name, e.g. "Docket code".
-3. `+` next to the workspace: any name for the docket (e.g. "My PRs"), the plugin, `owner/name`, and what becomes a work
+4. `+` next to the workspace: any name for the docket (e.g. "My PRs"), the plugin, `owner/name`, and what becomes a work
    item (PRs waiting for your review, your PRs, all PRs, issues assigned to you, all issues). Items appear within a
-   minute. The orchestrator, in the Claude panel, can do steps 2 and 3 for you.
-4. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
+   minute. The orchestrator, in the Claude panel, can do steps 3 and 4 for you.
+5. Pick an item. It opens on its brief, which starts as the item's description: edit it to say what you want,
    then Submit brief to start the item's Claude session in plan mode. Its plan shows in the Plan view; approve it
    with one of Claude's own choices ("Yes, auto-accept edits" by default), and the session builds it. PR items get a worktree on the PR branch, and
-   Claude is told where it is. The first time, Claude asks whether to trust the folder; answer it in the Claude
-   panel, which shows the item's session.
+   Claude is told where it is. The Claude panel shows the item's session.
 
 ## License
 

@@ -292,7 +292,9 @@ export interface AgentState {
 export type TermSpec = { kind: "chat"; slug: string } | { kind: "shell"; slug: string } | { kind: "agent"; agent: string }
   | { kind: "home" }
   | { kind: "settings-shell" }
-  | { kind: "docket-shell"; name: string };
+  | { kind: "docket-shell"; name: string }
+  /** Claude itself in the Docket folder, to answer its trust dialog there once (`claude_trust.rs`). */
+  | { kind: "trust" };
 
 /** What a watched Claude session sends (see `observeStart`). */
 export type ObserveEvent =
@@ -326,6 +328,14 @@ export interface ToolCheck {
 }
 
 /** `~/.docket/settings.json`: tool name → program path, and folders put before the login shell's PATH. */
+/** Whether Claude Code trusts the Docket folder, so item sessions start without its trust dialog.
+ * `unknown`: Claude's config couldn't be read. `by` is the trusted folder that covers it. */
+export interface ClaudeTrust {
+  path: string;
+  state: "trusted" | "untrusted" | "unknown";
+  by: string | null;
+}
+
 export interface ToolSettings {
   tools: Record<string, string>;
   extraPath: string[];
@@ -482,6 +492,8 @@ export const api = {
    * failure come as `update-status` events. */
   installUpdate: () => invoke<void>("install_update"),
   getToolSettings: () => invoke<ToolSettings>("get_tool_settings"),
+  /** Whether Claude trusts the Docket folder. Read-only: only Claude's own dialog records trust. */
+  claudeTrust: () => invoke<ClaudeTrust>("claude_trust"),
   /** Save and apply to everything started from now on. Resolves to where each tool is now (from disk). */
   saveToolSettings: (settings: ToolSettings) => invoke<ToolCheck[]>("save_tool_settings", { settings }),
 };

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ToolCheck, type ToolSettings } from "./lib/api";
+import { TrustLine } from "./Trust";
 
 // ---- Tool checks, shared by the banner and Settings → Tools ----
 //
@@ -238,9 +239,7 @@ export function ToolsSection() {
         </button>
         {running && rows && <Checking />}
       </div>
-      <p className="muted">
-        The first time Claude opens in a folder, it asks whether to trust it. Answer in the Claude panel; it asks once per folder.
-      </p>
+      <TrustLine />
     </section>
   );
 }

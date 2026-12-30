@@ -206,6 +206,12 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .chip button { border: none; background: none; font-size: 16px; line-height: 1; padding: 0 4px; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: var(--text); padding: 20px; text-align: center; }
 .chat-empty .hint { color: var(--muted); font-size: 12px; }
+.trust-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.trust-pane[hidden] { display: none; }
+.trust-step .actions { display: flex; gap: 8px; }
+.trust-step.open { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.trust-step.open .hint { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+.trust-line button { margin-left: 4px; }
 .shell[hidden] { display: none; }
 .shell { grid-area: shell; min-height: 0; background: var(--term); border-top: 1px solid var(--line); }
 .term { width: 100%; height: 100%; min-height: 0; flex: 1; padding: 4px; }
