@@ -7,7 +7,7 @@
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
 //!   comments, comment delivery, and each session's Claude settings and sandbox.
-//! - [`orchestrator`], [`settings_session`]: the app-wide chat, and the plugin-writing session.
+//! - [`orchestrator`]: the app-wide chat, the one app-level session.
 //! - [`agent`]: a docket's agents; the item session runs its `build` agent.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
@@ -26,7 +26,6 @@ pub mod mcp;
 pub mod orchestrator;
 pub mod pty;
 pub mod session;
-pub mod settings_session;
 pub mod shellenv;
 pub mod source;
 pub mod store;
@@ -171,7 +170,6 @@ pub fn run() {
             app::add_workspace_plugin,
             app::retry_workspace_plugin,
             app::remove_workspace_plugin,
-            app::open_settings_session,
             app::open_orchestrator,
             app::set_focus,
             app::docket_roots,

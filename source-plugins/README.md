@@ -82,7 +82,8 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 
 ## Enabling
 
-A new or changed plugin stays off until the user clicks Enable in Docket's Settings, after reviewing its
+A new or changed plugin stays off until the user enables it, in Docket's Settings or by approving the
+orchestrator's request (its `enable_plugin` tool always asks), after reviewing its
 files and requested variables. Editing any file in the folder turns it off again, and its sources stop syncing
 until it is enabled again. Sources of enabled plugins run on the plugin's interval with no rebuild of the app.
 

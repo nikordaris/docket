@@ -152,9 +152,8 @@ pub struct Rules {
     pub deny: Vec<String>,
 }
 
-/// The rules for a session that produces no outputs and runs no agent: the orchestrator and
-/// Settings sessions. They manage Docket, so every output is denied, and `gh api`, which can do any
-/// of them, asks.
+/// The rules for a session that produces no outputs and runs no agent: the orchestrator. It manages
+/// Docket, so every output is denied, and `gh api`, which can do any of them, asks.
 pub fn no_outputs() -> Rules {
     let deny = Output::ALL.iter().flat_map(|o| o.rules()).map(|r| r.to_string()).collect();
     Rules { allow: vec![], ask: vec!["Bash(gh api:*)".into()], deny }

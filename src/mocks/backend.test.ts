@@ -90,7 +90,6 @@ describe("mock backend", () => {
       listDockets: () => api.listDockets(),
       createDocket: () => api.createDocket("new"),
       deleteDocket: () => api.deleteDocket("new"),
-      openSettingsSession: () => api.openSettingsSession(),
       openOrchestrator: () => api.openOrchestrator(),
       setFocus: () => api.setFocus("web-app", null),
       locateTools: () => api.locateTools(),

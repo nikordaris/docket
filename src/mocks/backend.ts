@@ -409,7 +409,6 @@ export const handlers = {
     k.plugins = k.plugins.filter((x) => x.name !== name);
     changed("dockets-changed");
   },
-  openSettingsSession: () => "dk-settings",
   openOrchestrator: () => "dk-orchestrator",
   setFocus: () => {},
   // Pending tools come back as found but not yet run.

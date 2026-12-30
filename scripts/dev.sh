@@ -28,10 +28,8 @@ fi
 finish() {
   trap - EXIT
   command -v hc >/dev/null || return
-  for name in dk-orchestrator dk-settings; do
-    hc kill "$name" >/dev/null 2>&1
-    hc rm "$name" >/dev/null 2>&1
-  done
+  hc kill dk-orchestrator >/dev/null 2>&1
+  hc rm dk-orchestrator >/dev/null 2>&1
   local left
   left="$(hc ls --json 2>/dev/null)" || return
   if printf %s "$left" | grep -q '"terminals":\[\]'; then

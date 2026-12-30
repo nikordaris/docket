@@ -4,8 +4,9 @@
 //! The top of the root holds what's the user's: `dockets/`, `items/`, `source-plugins/`,
 //! `workspace-plugins/` and `settings.json`. Docket's own files go in `.internal/`:
 //! - `bin/`: the hook scripts item sessions run, rewritten when a session opens.
-//! - `sessions/`: the orchestrator's and the Settings session's folders and Claude settings.
-//! - `enabled-*.json`: plugin enable records, changed only by enabling a plugin in Settings.
+//! - `sessions/`: the orchestrator's folder and Claude settings.
+//! - `enabled-*.json`: plugin enable records, changed only by enabling a plugin, in Settings or by
+//!   approving the orchestrator's `enable_plugin`.
 //! - `tools/`: links to the programs set in `settings.json` (see `toolconfig.rs`).
 //!
 //! # Item status
@@ -717,7 +718,7 @@ impl Store {
     pub fn bin_dir(&self) -> PathBuf {
         self.internal_dir().join("bin")
     }
-    /// The orchestrator's and the Settings session's folders and Claude settings.
+    /// The orchestrator's folder and Claude settings.
     pub fn sessions_dir(&self) -> PathBuf {
         self.internal_dir().join("sessions")
     }

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
-  openSettingsSession: vi.fn(),
+  openOrchestrator: vi.fn(),
   listPlugins: vi.fn(async () => []),
 }));
 vi.mock("./lib/api", () => ({ api }));
@@ -21,77 +21,74 @@ vi.mock("./Term", () => ({
 vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
 vi.mock("./Setup", () => ({ ToolsSection: () => null }));
 
-import { AgentChat, SettingsPage, useSettingsSession } from "./Settings";
+import { AgentChat, SettingsPage, useAgentSession } from "./Settings";
 
-/** What App does: the session hook, kept while Settings is hidden; the page, and the session in
- * the Claude panel. */
-function Settings({ active }: { active: boolean }) {
-  const s = useSettingsSession(active);
-  return active ? (
-    <>
-      <SettingsPage />
-      <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} />
-    </>
-  ) : null;
+/** A Docket-owned session in the panel, as App shows the orchestrator. */
+function Panel({ active }: { active: boolean }) {
+  const s = useAgentSession(active, api.openOrchestrator);
+  return active ? <AgentChat session={s.session} onRetry={s.open} onExit={s.ended} /> : null;
 }
 
-describe("Settings", () => {
+describe("a Docket-owned session", () => {
   beforeEach(() => {
-    api.openSettingsSession.mockReset();
+    api.openOrchestrator.mockReset();
     api.listPlugins.mockClear();
   });
   afterEach(cleanup);
 
   it("starts the session once per mount", async () => {
-    api.openSettingsSession.mockResolvedValue("dk-settings");
+    api.openOrchestrator.mockResolvedValue("dk-orchestrator");
     render(
       <StrictMode>
-        <Settings active />
+        <Panel active />
       </StrictMode>,
     );
-    await screen.findByText("term:dk-settings (typing)");
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(1);
+    await screen.findByText("term:dk-orchestrator (typing)");
+    expect(api.openOrchestrator).toHaveBeenCalledTimes(1);
   });
 
   it("starts again on request after the session ends", async () => {
-    api.openSettingsSession.mockResolvedValue("dk-settings");
-    render(<Settings active />);
+    api.openOrchestrator.mockResolvedValue("dk-orchestrator");
+    render(<Panel active />);
     fireEvent.click(await screen.findByText("exit"));
     fireEvent.click(await screen.findByText("Start again"));
-    await screen.findByText(/term:dk-settings/);
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(2);
+    await screen.findByText(/term:dk-orchestrator/);
+    expect(api.openOrchestrator).toHaveBeenCalledTimes(2);
   });
 
   it("does not start while hidden", async () => {
-    render(<Settings active={false} />);
+    render(<Panel active={false} />);
     await new Promise((r) => setTimeout(r, 10));
-    expect(api.openSettingsSession).not.toHaveBeenCalled();
+    expect(api.openOrchestrator).not.toHaveBeenCalled();
   });
 
   it("shows the error and retries", async () => {
-    api.openSettingsSession.mockRejectedValueOnce("herdr not found").mockResolvedValue("dk-settings");
-    render(<Settings active />);
+    api.openOrchestrator.mockRejectedValueOnce("herdr not found").mockResolvedValue("dk-orchestrator");
+    render(<Panel active />);
     await screen.findByText("herdr not found");
     fireEvent.click(screen.getByText("Try again"));
-    await screen.findByText(/term:dk-settings/);
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(2);
+    await screen.findByText(/term:dk-orchestrator/);
+    expect(api.openOrchestrator).toHaveBeenCalledTimes(2);
   });
 
   it("starts a new session the next time it is shown after the session ends", async () => {
-    api.openSettingsSession.mockResolvedValue("dk-settings");
-    const { rerender } = render(<Settings active />);
+    api.openOrchestrator.mockResolvedValue("dk-orchestrator");
+    const { rerender } = render(<Panel active />);
     fireEvent.click(await screen.findByText("exit"));
     await screen.findByText(/The session ended/);
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(1);
-    rerender(<Settings active={false} />);
-    rerender(<Settings active />);
-    await screen.findByText(/term:dk-settings/);
-    expect(api.openSettingsSession).toHaveBeenCalledTimes(2);
+    expect(api.openOrchestrator).toHaveBeenCalledTimes(1);
+    rerender(<Panel active={false} />);
+    rerender(<Panel active />);
+    await screen.findByText(/term:dk-orchestrator/);
+    expect(api.openOrchestrator).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("Settings", () => {
+  afterEach(cleanup);
 
   it("lists both plugin kinds", async () => {
-    api.openSettingsSession.mockResolvedValue("dk-settings");
-    render(<Settings active />);
+    render(<SettingsPage />);
     expect(screen.getByText("Source plugins")).toBeTruthy();
     expect(screen.getByText("Workspace plugins")).toBeTruthy();
     await waitFor(() => {

@@ -88,5 +88,6 @@ Plugins write only inside their own folder.
 
 ## Enabling
 
-A new or changed plugin stays off until the user clicks Enable in Docket's Settings, after reviewing its
+A new or changed plugin stays off until the user enables it, in Docket's Settings or by approving the
+orchestrator's request (its `enable_plugin` tool always asks), after reviewing its
 files. Editing any file in the folder turns it off again.

@@ -506,6 +506,31 @@ impl Inner {
         Ok(out)
     }
 
+    /// Turn a plugin on, as its files are now: any change to them turns it off again. The caller has
+    /// the user's approval (Enable in Settings, or Claude Code's dialog for the orchestrator).
+    pub fn enable_plugin(self: &Arc<Self>, kind: PluginKind, id: &str) -> Result<(), String> {
+        check_id(id)?;
+        load_kind_manifest(&self.store, kind, id)?;
+        self.store.enable(kind, id).map_err(err)?;
+        if kind == PluginKind::Source {
+            // Sources waiting on this plugin can run now.
+            let (s, id) = (self.clone(), id.to_string());
+            std::thread::spawn(move || {
+                for (ws, r) in s.store.list_sources().unwrap_or_default() {
+                    if r.plugin == id && !r.paused {
+                        s.sync_one(&ws, &r.name);
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    pub fn disable_plugin(&self, kind: PluginKind, id: &str) -> Result<(), String> {
+        check_id(id)?;
+        self.store.disable(kind, id).map_err(err)
+    }
+
     /// Check and record a plugin instance, then run its (slow) `add` in the background. Progress
     /// shows up in `docket.json` and the `dockets-changed` event.
     pub fn add_workspace_plugin(
@@ -960,7 +985,7 @@ pub enum TermKind {
     /// A plain login shell in the item's worktree (the first directory its docket's workspaces
     /// prepared), or its folder before it has one.
     Shell { slug: String },
-    /// Attach to any named Herdr agent (the Settings session).
+    /// Attach to any named Herdr agent (the orchestrator).
     Agent { agent: String },
     /// A plain login shell in the Docket folder: the all-dockets view, when no item is selected.
     Home,
@@ -1166,27 +1191,12 @@ pub fn read_plugin_files(state: State<AppState>, kind: PluginKind, id: String) -
 
 #[tauri::command]
 pub fn enable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Result<(), String> {
-    check_id(&id)?;
-    load_kind_manifest(&state.0.store, kind, &id)?;
-    state.0.store.enable(kind, &id).map_err(err)?;
-    if kind == PluginKind::Source {
-        // Sources waiting on this plugin can run now.
-        let s = state.0.clone();
-        std::thread::spawn(move || {
-            for (ws, r) in s.store.list_sources().unwrap_or_default() {
-                if r.plugin == id && !r.paused {
-                    s.sync_one(&ws, &r.name);
-                }
-            }
-        });
-    }
-    Ok(())
+    state.0.enable_plugin(kind, &id)
 }
 
 #[tauri::command]
 pub fn disable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Result<(), String> {
-    check_id(&id)?;
-    state.0.store.disable(kind, &id).map_err(err)
+    state.0.disable_plugin(kind, &id)
 }
 
 // ---- Sources ----------------------------------------------------------------
@@ -1335,15 +1345,6 @@ pub fn update_source_config(
 pub fn remove_workspace_plugin(state: State<AppState>, docket: String, name: String) -> Result<(), String> {
     check_names(&docket, &name)?;
     docket::remove_plugin(&state.0.store, &docket, &name).map_err(err)
-}
-
-/// The Settings Claude session (plugin writing). Starts it, or reuses the live one.
-#[tauri::command]
-pub async fn open_settings_session(state: State<'_, AppState>) -> Result<String, String> {
-    let s = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::settings_session::open_locked(&s.store, &s.herdr()))
-        .await
-        .map_err(err)?
 }
 
 /// The orchestrator, the app-wide Claude session. Starts it, or reuses the live one.
