@@ -12,8 +12,8 @@
  * hit a deleted `transformCallback` and throw, leaving the preview stuck. */
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { api, type DocTab, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, findItem, itemDir, workspace, type State } from "./fixtures";
+import { api, type DocTab, type PluginKind, type Root } from "../lib/api";
+import { HOME, defaultState, emptyFlow, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
 import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
@@ -47,6 +47,13 @@ const workspaceOf = (s: State, name: string) => {
   if (!w) throw new Error(`no workspace ${name}`);
   return w;
 };
+/** The workspaces that run an agent, as `workspace::using_agent`. */
+const agentUses = (s: State, name: string) => s.workspaces.filter((w) => Object.values(w.agents).includes(name)).map((w) => w.name);
+/** What's made from a plugin, as `plugin::used_by`. */
+const pluginUses = (s: State, kind: PluginKind, id: string) =>
+  kind === "source"
+    ? s.sources.filter((x) => x.plugin === id).map((x) => `source ${x.docket}/${x.name}`)
+    : s.workspaces.filter((w) => w.plugin === id).map((w) => `workspace ${w.name}`);
 /** What uses a workspace, as `workspace::used_by`. */
 const usesOf = (s: State, name: string) => s.sources.filter((x) => x.workspace === name).map((x) => `source ${x.docket}/${x.name}`);
 const sourceOf = (s: State, docket: string, name: string) => {
@@ -328,7 +335,7 @@ export const handlers = {
   ptyKill: ({ id }, _s, ctx) => {
     ctx.ptys.delete(id);
   },
-  listPlugins: ({ kind }, s) => structuredClone(s.plugins[kind as "source" | "workspace"]),
+  listPlugins: ({ kind }, s) => structuredClone(s.plugins[kind as PluginKind].map((p) => ({ ...p, usedBy: pluginUses(s, kind as PluginKind, p.id) }))),
   pluginFiles: ({ kind, id }, s) => structuredClone(s.pluginFiles[`${kind}:${id}`] ?? ([] as DocTab[])),
   enablePlugin: ({ kind, id }, s) => {
     const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
@@ -338,6 +345,20 @@ export const handlers = {
   disablePlugin: ({ kind, id }, s) => {
     const p = s.plugins[kind as "source" | "workspace"].find((x) => x.id === id);
     if (p) p.enabled = false;
+    changed("sources-changed");
+  },
+  createPlugin: ({ kind, id }, s) => {
+    const list = s.plugins[kind as PluginKind];
+    if (list.some((p) => p.id === id)) throw new Error(`plugin \`${id}\` already exists`);
+    const p = pluginInfo(kind as PluginKind, id, { name: id });
+    list.push(p);
+    Object.assign(s.files, { [`${p.dir}/plugin.json`]: `{ "id": "${id}" }\n`, [`${p.dir}/plugin.py`]: "#!/usr/bin/env python3\n" });
+    changed("sources-changed");
+  },
+  removePlugin: ({ kind, id }, s) => {
+    const uses = pluginUses(s, kind as PluginKind, id);
+    if (uses.length) throw new Error(`plugin \`${id}\` is in use by ${uses.join(", ")}`);
+    s.plugins[kind as PluginKind] = s.plugins[kind as PluginKind].filter((p) => p.id !== id);
     changed("sources-changed");
   },
   listSources: (_a, s) => structuredClone(s.sources),
@@ -408,6 +429,28 @@ export const handlers = {
   updateWorkspaceConfig: ({ name, config }, s) => {
     workspaceOf(s, name).config = config;
     changed("dockets-changed");
+  },
+  setWorkspaceAgents: ({ name, agents }, s) => {
+    Object.assign(workspaceOf(s, name).agents, agents);
+    changed("dockets-changed");
+  },
+  listAgents: (_a, s) => structuredClone(s.agentList.map((a) => ({ ...a, usedBy: agentUses(s, a.name) }))),
+  createAgent: ({ name, from }, s) => {
+    if (s.agentList.some((a) => a.name === name)) throw new Error(`agent \`${name}\` already exists`);
+    s.agentList.push({ ...s.agentList.find((a) => a.name === from)!, name, dir: `${HOME}/agents/${name}`, builtin: false });
+    for (const f of ["AGENTS.md", "settings.json"]) s.files[`${HOME}/agents/${name}/${f}`] = s.files[`${HOME}/agents/${from}/${f}`] ?? "";
+    changed("dockets-changed");
+  },
+  removeAgent: ({ name }, s) => {
+    const uses = agentUses(s, name);
+    if (uses.length) throw new Error(`agent \`${name}\` is in use by workspace ${uses.join(", ")}`);
+    s.agentList = s.agentList.filter((a) => a.name !== name);
+    changed("dockets-changed");
+  },
+  configFile: ({ owner, name, path }, s) => {
+    const p = `${HOME}/${owner}s/${name}/${path}`;
+    s.files[p] ??= path === "settings.json" ? "{}\n" : "";
+    return p;
   },
   removeWorkspace: ({ name }, s) => {
     const uses = usesOf(s, name);

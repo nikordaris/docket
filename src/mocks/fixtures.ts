@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
+import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // Docket's own agents, as a new install gets them.
@@ -20,6 +20,8 @@ export interface State {
   dockets: Docket[];
   /** `usedBy` is worked out from the sources when listed. */
   workspaces: Workspace[];
+  /** The agents to pick from; `usedBy` is worked out from the workspaces when listed. */
+  agentList: AgentInfo[];
   sources: SourceInfo[];
   plugins: Record<PluginKind, PluginInfo[]>;
   pluginFiles: Record<string, DocTab[]>;
@@ -110,6 +112,30 @@ const agentFiles = {
   [`${HOME}/agents/plan/settings.json`]: PLAN_SETTINGS,
   [`${HOME}/agents/build/settings.json`]: BUILD_SETTINGS,
 };
+const agent = (name: string, description: string, o: Partial<AgentInfo> = {}): AgentInfo => ({
+  name,
+  description,
+  model: null,
+  dir: `${HOME}/agents/${name}`,
+  builtin: false,
+  usedBy: [],
+  error: null,
+  ...o,
+});
+export const pluginInfo = (kind: PluginKind, id: string, o: Partial<PluginInfo> = {}): PluginInfo => ({
+  id,
+  name: null,
+  enabled: false,
+  changed: false,
+  env: [],
+  config: [],
+  intervalSeconds: null,
+  manifestError: null,
+  dir: `${HOME}/${kind}-plugins/${id}`,
+  bundled: false,
+  usedBy: [],
+  ...o,
+});
 export const workspace = (name: string, plugin: string | null, config: Record<string, string>, o: Partial<Workspace> = {}): Workspace => ({
   name,
   plugin,
@@ -274,7 +300,13 @@ export function defaultState(): State {
         status: "error",
         error: "git clone failed: Repository not found (acme/design-system)",
       }),
-      workspace("web-app", "git", { repo: "acme/web-app" }),
+      workspace("web-app", "git", { repo: "acme/web-app" }, { agents: { plan: "plan", build: "careful-build" } }),
+    ],
+    agentList: [
+      agent("build", "Works on the item from start to finish: plans, builds and tests.", { builtin: true }),
+      agent("careful-build", "Builds with tests first, and asks before every push.", { model: "opus" }),
+      agent("plan", "Researches the item for its worker and reports what it found. Changes no code.", { builtin: true }),
+      agent("reviewer", "Checks the work against each criterion."),
     ],
     sources: [
       source(web, "web-app", { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { lastSync: NOW - 4 * 60_000, report: { added: 2, updated: 3, closed: 1 } }),
@@ -283,10 +315,10 @@ export function defaultState(): State {
     ],
     plugins: {
       source: [
-        { id: "github", name: githubManifest.name, enabled: true, changed: false, env: [], config: fields(githubManifest.config), intervalSeconds: 300, manifestError: null },
-        { id: "linear", name: "Linear", enabled: false, changed: true, env: ["LINEAR_API_KEY"], config: [], intervalSeconds: 600, manifestError: null },
+        pluginInfo("source", "github", { name: githubManifest.name, enabled: true, config: fields(githubManifest.config), intervalSeconds: 300, bundled: true }),
+        pluginInfo("source", "linear", { name: "Linear", changed: true, env: ["LINEAR_API_KEY"], intervalSeconds: 600 }),
       ],
-      workspace: [{ id: "git", name: gitManifest.name, enabled: true, changed: false, env: [], config: fields(gitManifest.config), intervalSeconds: null, manifestError: null }],
+      workspace: [pluginInfo("workspace", "git", { name: gitManifest.name, enabled: true, config: fields(gitManifest.config), bundled: true })],
     },
     pluginFiles: {
       "source:linear": [

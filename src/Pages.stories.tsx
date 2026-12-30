@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { fn } from "storybook/test";
+import { fn, userEvent, within } from "storybook/test";
 import type { ReactNode } from "react";
 import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
@@ -25,19 +25,50 @@ export const Source: Story = {
 };
 export const SourceSyncError: Story = { render: () => <SourcePage docket="api" name="api" onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
 export const NewSource: Story = { render: () => <SourcePage docket="web-app" name={null} onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
-export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onGone={fn()} /> };
-export const WorkspaceFailed: Story = {
-  render: () => <WorkspacePage name="design-system" onGone={fn()} />,
+/** Editing a source, with the workspace its items are worked in. */
+export const SourceEdit: Story = {
+  render: () => <SourcePage docket="web-app" name="web-app" onOpen={fn()} onDocket={fn()} onGone={fn()} />,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
+    await c.findByRole("option", { name: "design-system" });
+  },
 };
-export const WorkspaceCreating: Story = { render: () => <WorkspacePage name="api" onGone={fn()} /> };
-export const Settings: Story = { render: () => <SettingsPage onOpen={fn()} /> };
+export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onFile={fn()} onGone={fn()} /> };
+export const WorkspaceFailed: Story = {
+  render: () => <WorkspacePage name="design-system" onFile={fn()} onGone={fn()} />,
+};
+export const WorkspaceCreating: Story = { render: () => <WorkspacePage name="api" onFile={fn()} onGone={fn()} /> };
+
+/** Settings, one section at a time. */
+const settings = (section: string, state?: (s: State) => void): Story => ({
+  render: () => <SettingsPage onOpen={fn()} onFile={fn()} />,
+  parameters: { demo: { storage: { "docket.settings.section": section }, state } },
+});
+export const SettingsSources: Story = settings("sources");
+export const SettingsWorkspaces: Story = settings("workspaces");
+export const SettingsAgents: Story = settings("agents");
+export const SettingsPlugins: Story = settings("plugins");
+export const SettingsTools: Story = settings("tools");
+
+/** Removing a workspace that a source uses is refused, and says which. */
+export const SettingsWorkspaceInUse: Story = {
+  ...settings("workspaces"),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const row = (await c.findByRole("button", { name: "web-app" })).closest("tr") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Remove" }));
+    await c.findByText(/web-app is in use by source web-app\/web-app/);
+  },
+};
 
 /** Settings → Tools on a Mac that isn't set up: hc missing, gh not logged in, git and an extra
  * PATH folder set by hand. */
 export const SettingsToolProblems: Story = {
-  render: () => <SettingsPage onOpen={fn()} />,
+  render: () => <SettingsPage onOpen={fn()} onFile={fn()} />,
   parameters: {
     demo: {
+      storage: { "docket.settings.section": "tools" },
       state: (s: State) => {
         const t = (n: string) => s.tools.find((x) => x.name === n)!;
         Object.assign(t("hc"), { path: null, version: null, problem: "Not found on PATH" });
@@ -52,6 +83,6 @@ export const SettingsToolProblems: Story = {
 /** Settings → Tools mid-check: every row is listed, and gh's GitHub login check (a network call) is
  * still running. */
 export const SettingsToolsChecking: Story = {
-  render: () => <SettingsPage onOpen={fn()} />,
-  parameters: { demo: { state: (s: State) => void (s.toolsPending = ["gh"]) } },
+  render: () => <SettingsPage onOpen={fn()} onFile={fn()} />,
+  parameters: { demo: { storage: { "docket.settings.section": "tools" }, state: (s: State) => void (s.toolsPending = ["gh"]) } },
 };

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ask } from "./lib/ask";
 import { api, type Page, type PluginInfo, type Workspace } from "./lib/api";
 import { workspaceDot } from "./lib/dots";
+import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
+import { StageAgents } from "./Agents";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 
 /** The workspaces and the plugins they're made from, kept up to date. `null` until loaded. */
@@ -23,16 +24,17 @@ function useWorkspaces() {
   return { workspaces, plugins, load };
 }
 
-/** Remove a workspace after asking. One in use isn't: the error says what uses it. Resolves to whether
- * it's gone. */
-async function removeWorkspace(w: Workspace): Promise<boolean> {
-  if (w.usedBy.length) throw new Error(`${w.name} is in use by ${w.usedBy.join(", ")}. Point those elsewhere or end them first.`);
-  if (!(await ask(`Remove workspace ${w.name}? This deletes its folder: its rules and skills, and any clone in it.`, "Remove"))) return false;
-  await api.removeWorkspace(w.name);
-  return true;
-}
+const removeWorkspace = (w: Workspace) =>
+  removeUnused("workspace", w.name, w.usedBy, "This deletes its folder: its rules and skills, and any clone in it.", () => api.removeWorkspace(w.name));
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** The events a workspace can handle its own way, by skill (`docs/lifecycle.md`). */
+const EVENT_SKILLS = [
+  ["on-brief-submitted", "You submit the brief"],
+  ["on-plan-changes-requested", "You ask for changes to the plan"],
+  ["on-plan-approved", "You approve the plan"],
+  ["on-work-changes-requested", "You ask for changes to the work"],
+  ["on-work-accepted", "You accept the work"],
+];
 
 function Status({ w }: { w: Workspace }) {
   return (
@@ -78,7 +80,7 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
               onCancel={() => setAdding(false)}
             />
           ) : (
-            <p className="warn">No workspace plugin is enabled. Review and enable one below first.</p>
+            <p className="warn">No workspace plugin is enabled. Review and enable one under Plugins first.</p>
           )}
         </div>
       )}
@@ -129,8 +131,9 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
   );
 }
 
-/** One workspace: its plugin, settings, status and what uses it, with Edit, Retry and Remove. */
-export function WorkspacePage({ name, onGone }: { name: string; onGone: () => void }) {
+/** One workspace: its plugin, settings, status and what uses it, the agent for each stage, and its files,
+ * which open in the editor (`onFile`). */
+export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: (path: string) => void; onGone: () => void }) {
   const { workspaces, plugins, load } = useWorkspaces();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -143,6 +146,8 @@ export function WorkspacePage({ name, onGone }: { name: string; onGone: () => vo
     setError(null);
     return p.then(load).catch(fail);
   };
+
+  const open = (path: string) => run(api.configFile("workspace", name, path).then(onFile));
 
   if (workspaces === null) return <div className="page" />;
   const w = workspaces.find((x) => x.name === name);
@@ -204,31 +209,45 @@ export function WorkspacePage({ name, onGone }: { name: string; onGone: () => vo
         <dt>Used by</dt>
         <dd>{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "Nothing yet. Pick it in a source."}</dd>
       </dl>
-      <h3>Rules for Claude here</h3>
+      <h3>Agents</h3>
       <p className="muted">
-        In <code>{w.dir}</code>, which the Files tree shows. All optional.
+        Who handles each stage of an item. With one agent for both, the session that plans also builds. A change counts from the next session.
+      </p>
+      <StageAgents stages={w.agents} onChange={(stage, agent) => run(api.setWorkspaceAgents(w.name, { [stage]: agent }))} />
+      <h3>How Claude works here</h3>
+      <p className="muted">
+        For every session in this workspace, on top of its agent's own. Docket keeps these in <code>{w.dir}</code>, never in the repo. They can point to
+        the repo's own docs.
       </p>
       <dl className="facts">
         <dt>
-          <code>AGENTS.md</code>
-        </dt>
-        <dd>Instructions for every session in this workspace. Say here to follow the repo's own, such as its CLAUDE.md.</dd>
-        <dt>
-          <code>rules/</code>
-        </dt>
-        <dd>More instructions, one topic per file.</dd>
-        <dt>
-          <code>skills/</code>
+          <button className="link" onClick={() => open("AGENTS.md")}>
+            Instructions
+          </button>
         </dt>
         <dd>
-          Skills its sessions can use. One named <code>on-plan-approved</code>, <code>on-brief-submitted</code> or <code>on-work-accepted</code> replaces
-          what Docket does then.
+          What to know and follow here. More can go in <code>rules/</code>, one topic per file.
         </dd>
         <dt>
-          <code>settings.json</code>
+          <button className="link" onClick={() => open("settings.json")}>
+            Permissions
+          </button>
         </dt>
-        <dd>Claude Code settings, such as permission rules, on top of the agent's own.</dd>
+        <dd>Claude Code settings. A rule here wins over the same rule in the agent's.</dd>
       </dl>
+      <h3>What happens when…</h3>
+      <p className="muted">
+        Each opens the skill Claude gets then, starting from Docket's. Other skills can go in <code>skills/</code> too.
+      </p>
+      <ul>
+        {EVENT_SKILLS.map(([skill, when]) => (
+          <li key={skill}>
+            <button className="link" onClick={() => open(`skills/${skill}/SKILL.md`)}>
+              {when}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

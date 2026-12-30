@@ -90,6 +90,12 @@ export interface PluginInfo {
   config: ConfigField[];
   intervalSeconds: number | null;
   manifestError: string | null;
+  /** Its folder. */
+  dir: string;
+  /** It comes with Docket: it can be turned off, not removed. */
+  bundled: boolean;
+  /** The sources or workspaces made from it, in words. While there are any, it can't be removed. */
+  usedBy: string[];
 }
 
 /** A workspace: where items are worked on (a git repo, for example) and the rules Claude works under
@@ -108,6 +114,23 @@ export interface Workspace {
   /** The sources and open items using it, in words. While there are any, it can't be removed. */
   usedBy: string[];
 }
+
+/** An agent: what a session is for and what it may do. Its folder, `agents/<name>/`, is in Claude Code's formats. */
+export interface AgentInfo {
+  name: string;
+  description: string;
+  model: string | null;
+  dir: string;
+  /** One of Docket's own: it can be edited, not removed. */
+  builtin: boolean;
+  /** The workspaces that run it. While there are any, it can't be removed. */
+  usedBy: string[];
+  /** Why its files can't be used, if they can't. */
+  error: string | null;
+}
+
+/** Whose file `configFile` opens. */
+export type ConfigOwner = "agent" | "workspace";
 
 /** A docket: a queue of work items filled by its sources. */
 export interface Docket {
@@ -393,6 +416,10 @@ export const api = {
   pluginFiles: (kind: PluginKind, id: string) => invoke<DocTab[]>("read_plugin_files", { kind, id }),
   enablePlugin: (kind: PluginKind, id: string) => invoke<void>("enable_plugin", { kind, id }),
   disablePlugin: (kind: PluginKind, id: string) => invoke<void>("disable_plugin", { kind, id }),
+  /** Make a plugin from a starter, off until it's enabled. */
+  createPlugin: (kind: PluginKind, id: string) => invoke<void>("create_plugin", { kind, id }),
+  /** Refused while a source or workspace uses it. */
+  removePlugin: (kind: PluginKind, id: string) => invoke<void>("remove_plugin", { kind, id }),
   listSources: () => invoke<SourceInfo[]>("list_sources"),
   createSource: (docket: string, name: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
     invoke<void>("create_source", { docket, name, plugin, config, workspace }),
@@ -415,8 +442,17 @@ export const api = {
   createWorkspace: (name: string, plugin: string, config: Record<string, string>) => invoke<void>("create_workspace", { name, plugin, config }),
   retryWorkspace: (name: string) => invoke<void>("retry_workspace", { name }),
   updateWorkspaceConfig: (name: string, config: Record<string, string>) => invoke<void>("update_workspace_config", { name, config }),
+  /** Which agent handles each stage. Stages not named keep theirs. */
+  setWorkspaceAgents: (name: string, agents: Record<string, string>) => invoke<void>("set_workspace_agents", { name, agents }),
   /** Refused while a source or an open item uses it. */
   removeWorkspace: (name: string) => invoke<void>("remove_workspace", { name }),
+  listAgents: () => invoke<AgentInfo[]>("list_agents"),
+  /** Make agent `name`, a copy of `from`. */
+  createAgent: (name: string, from: string) => invoke<void>("create_agent", { name, from }),
+  /** Refused while a workspace runs it. */
+  removeAgent: (name: string) => invoke<void>("remove_agent", { name }),
+  /** The full path of an agent's or a workspace's file, made if it isn't there, to open in the editor. */
+  configFile: (owner: ConfigOwner, name: string, path: string) => invoke<string>("config_file", { owner, name, path }),
   /** Start the orchestrator, the app-wide Claude session, or reuse the live one. Resolves to its agent name. */
   openOrchestrator: () => invoke<string>("open_orchestrator"),
   /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */
