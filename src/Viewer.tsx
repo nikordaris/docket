@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdown } from "./lib/markdown";
 import { selectionIn, type Selection } from "./lib/selection";
 import type { DocTab, Root } from "./lib/api";
@@ -8,6 +7,7 @@ import { loadTab, readText, saveText } from "./lib/fsio";
 import { Explorer } from "./Explorer";
 import { ask } from "./lib/ask";
 import { FileEditor } from "./FileEditor";
+import { useDocLinks } from "./DocLinks";
 
 const STORE = "docket.files.open";
 
@@ -49,6 +49,8 @@ export function Viewer(props: {
   files: FileContext | null;
   /** The active tab: a content tab's id or a file's path; empty when nothing is open. */
   active: string;
+  /** The line a link to a file named: the file opens there. */
+  goto?: { path: string; line: number } | null;
   /** Show `tab` (a content tab's id, or a file's path) in context `ctx`. */
   onActivate: (ctx: string, tab: string) => void;
   onClose: (id: string) => void;
@@ -194,6 +196,7 @@ export function Viewer(props: {
           <FileEditor
             key={file.path}
             tab={file}
+            line={props.goto?.path === file.path ? props.goto.line : null}
             onEdit={(content) => dispatch({ type: "edit", path: file.path, content })}
             onSave={() => save(file.path)}
             onReload={() => dispatch({ type: "reload", path: file.path })}
@@ -213,20 +216,14 @@ export function Viewer(props: {
 /** A rendered Markdown document. Selecting text saves a highlight. */
 export function DocView({ doc, onSelect }: { doc: DocTab; onSelect: (s: Selection) => void }) {
   const body = useRef<HTMLDivElement>(null);
+  const followLink = useDocLinks(() => {});
   const html = useMemo(() => renderMarkdown(doc.content), [doc.content]);
   return (
     <div
       className="doc"
       ref={body}
       dangerouslySetInnerHTML={{ __html: html }}
-      onClick={(e) => {
-        const a = (e.target as HTMLElement).closest("a");
-        if (a) {
-          e.preventDefault();
-          const href = a.getAttribute("href");
-          if (href && /^(https?:|mailto:)/i.test(href)) openUrl(href);
-        }
-      }}
+      onClick={followLink}
       onMouseUp={() => {
         const s = body.current && selectionIn(body.current, doc.name);
         if (s) onSelect(s);

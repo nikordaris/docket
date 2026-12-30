@@ -35,6 +35,16 @@ describe("FileEditor", () => {
     expect(screen.getByText("Keep mine")).toBeTruthy();
   });
 
+  it("opens with the cursor on the line a link named, or the last one if the file got shorter", () => {
+    const at = (line: number) => {
+      const { container, unmount } = render(<FileEditor tab={tab({ content: "a\nb\nc", saved: "a\nb\nc" })} line={line} {...handlers} />);
+      const text = container.querySelector(".cm-activeLine")?.textContent;
+      unmount();
+      return text;
+    };
+    expect([at(2), at(99)]).toEqual(["b", "c"]);
+  });
+
   it("does not put binary files in the editor", () => {
     const { container } = render(<FileEditor tab={tab({ problem: "binary" })} {...handlers} />);
     expect(screen.getByText(/binary/)).toBeTruthy();

@@ -7,6 +7,7 @@ import { closeTab as closeTabIn, docketTab, isTab, itemTab, pageTab, SETTINGS, t
 import type { Selection } from "./lib/selection";
 import { ALL_DOCKETS, NO_DOCKET, Queue } from "./Queue";
 import { Viewer, type ContentTab, type FileContext } from "./Viewer";
+import { DocLinks } from "./DocLinks";
 import { ItemTab } from "./ItemTab";
 import { SessionsMenu } from "./SessionTree";
 import { Term } from "./Term";
@@ -187,8 +188,11 @@ export default function App() {
   const resize = (k: keyof Sizes) => (px: number) => setSizes((s) => ({ ...s, [k]: px }));
   const saveSizes = () => setSizes((s) => (localStorage.setItem("docket.layout", JSON.stringify(s)), s));
 
+  /** The line to open the shown file at, from a link in a doc; until you go somewhere else. */
+  const [goto, setGoto] = useState<{ path: string; line: number } | null>(null);
   /** Show `n`'s context and tab, opening the context's tab if it was closed. */
   const enter = (n: Nav) => {
+    setGoto(null);
     if (!n.ctx) return;
     setOpenTabs((open) => withTab(open, n.ctx));
     if (n.ctx.startsWith("docket:")) pickDocket(n.ctx.slice(7));
@@ -217,7 +221,10 @@ export default function App() {
     show(pageTab(p, docket));
   };
   /** Open a file in the editor, in the shown tab's context. */
-  const openFile = (path: string) => go({ ctx: nav.ctx, tab: path });
+  const openFile = (path: string, line: number | null = null) => {
+    go({ ctx: nav.ctx, tab: path });
+    if (line) setGoto({ path, line });
+  };
   /** Close a tab; if it was showing, show its neighbour. */
   const closeTab = (id: string) => {
     const { open, next } = closeTabIn(openTabs, id);
@@ -581,17 +588,19 @@ export default function App() {
       const it = items.find((i) => i.slug === s);
       if (!it) return <div className="placeholder">This item is no longer in the queue.</div>;
       return (
-        <ItemTab
-          item={it}
-          flow={flow}
-          view={views[it.slug]}
-          onView={(v) => setViews((all) => ({ ...all, [it.slug]: v }))}
-          states={agentStates}
-          shown={shown}
-          onShow={showInPanel}
-          onChanged={loadItem}
-          onRestarted={() => setChat({ state: "live", n: Date.now() })}
-        />
+        <DocLinks slug={it.slug} onFile={openFile}>
+          <ItemTab
+            item={it}
+            flow={flow}
+            view={views[it.slug]}
+            onView={(v) => setViews((all) => ({ ...all, [it.slug]: v }))}
+            states={agentStates}
+            shown={shown}
+            onShow={showInPanel}
+            onChanged={loadItem}
+            onRestarted={() => setChat({ state: "live", n: Date.now() })}
+          />
+        </DocLinks>
       );
     }
     const name = d === NO_DOCKET ? null : d;
@@ -691,6 +700,7 @@ export default function App() {
             ctx={nav.ctx || null}
             files={fileCtx}
             active={nav.tab}
+            goto={goto}
             onActivate={(ctx, tab) => go({ ctx, tab })}
             onClose={closeTab}
             onFileGone={fileGone}

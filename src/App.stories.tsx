@@ -440,6 +440,36 @@ export const ItemReview: Story = {
   },
 };
 
+/** Claude's doc cites code and its notes: a link to a file opens it in a tab, at its line. */
+export const ItemDocLinks: Story = {
+  parameters: demo({
+    storage: { ...WEB, "docket.views": JSON.stringify({ [CHECKOUT]: "review" }) },
+    state: (s) => {
+      const dir = s.items.find((i) => i.slug === CHECKOUT)!.docket!.dirs[0];
+      s.files[`${dir}/src/cart.ts`] = `${"// Saved carts.\n".repeat(80)}${s.files[`${dir}/src/cart.ts`]}`;
+      s.flows[CHECKOUT].doc += `\n## Evidence\n| Criterion | Where |\n| --- | --- |\n| The cart is restored | [\`cart.ts:81\`](${dir}/src/cart.ts#L81) |\n| The tests pass | [notes/test-runs.md](notes/test-runs.md) |\n`;
+    },
+  }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    // This demo has no such note: the doc says so and stays.
+    await userEvent.click(await c.findByRole("link", { name: "notes/test-runs.md" }));
+    await c.findByText(/Can't open notes\/test-runs\.md/);
+  },
+};
+
+/** The file a doc's link opened, at the line it named. */
+export const ItemDocLinkOpened: Story = {
+  parameters: ItemDocLinks.parameters,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByText("Checkout: keep the cart when the session expires"));
+    await userEvent.click(await c.findByRole("link", { name: "cart.ts:81" }));
+    await c.findByText(/restoreCart/);
+  },
+};
+
 /** The item doc's history, from History on the Review step: every version with who made it; an older
  * one shown against the current doc, ready to restore as a new version. */
 export const ItemDocHistory: Story = {
