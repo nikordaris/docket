@@ -157,10 +157,10 @@ describe("docketVisible", () => {
   });
   it("for every docket, shows plugins, agents, workspaces' rules and each docket's files", () => {
     const v = (rel: string) => docketVisible("/dk", `/dk/${rel}`, "all");
-    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "agents", "agents/plan/AGENTS.md", "agents/plan/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
+    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "dockets", "dockets/web", "dockets/web/sources.json", "agents", "agents/build/AGENTS.md", "agents/build/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
       expect(v(p), p).toBe(true);
     }
-    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/checkout", "workspaces/code/items", "workspaces/code/checkout/repo/a.ts"]) {
+    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/worktrees", "workspaces/code/items", "workspaces/code/worktrees/web-1/a.ts"]) {
       expect(v(p), p).toBe(false);
     }
     expect(docketVisible("/dk", "/other/sources", "all")).toBe(false);

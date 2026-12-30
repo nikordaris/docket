@@ -119,7 +119,7 @@ export const ItemSession: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`chat:${slug}`]: [
-          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/worktrees/${slug}`),
           you("Review this PR. Anything missing before it merges?"),
           toolCall("Read", "src/cart.ts"),
           result("Read 4 lines"),
@@ -161,7 +161,7 @@ export const ItemSessionDialog: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`chat:${slug}`]: [
-          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/worktrees/${slug}`),
           toolCall("Edit", "src/cart.ts"),
           result("Updated src/cart.ts with 6 additions"),
           say("Run the cart tests"),
@@ -214,7 +214,7 @@ export const ItemOldSession: Story = {
       return {
         "agent:dk-orchestrator": [welcome(HOME), prompt()],
         [`agent:dk-${slug}-build`]: [
-          welcome(`~/.docket/workspaces/web-app/checkout/worktrees/${slug}`),
+          welcome(`~/.docket/workspaces/web-app/worktrees/${slug}`),
           toolCall("Read", "src/cart.ts"),
           result(Array.from({ length: 90 }, (_, i) => `${String(i + 1).padStart(3)}  // cart.ts line ${i + 1}`).join("\n")),
           say("Look for existing PRs on the issue"),
@@ -487,13 +487,13 @@ export const AgentFiles: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByText("agents"));
-    await userEvent.click(await c.findByText("plan"));
+    await userEvent.click(await c.findByText("build"));
     await userEvent.click(await c.findByText("AGENTS.md"));
     // CodeMirror renders only the lines in view and splits each line into highlight spans, so match
     // whole lines near the top: the prompt body is out of view.
     const line = (re: RegExp) => c.findByText((_, el) => !!el?.classList.contains("cm-line") && re.test(el.textContent ?? ""));
-    await line(/^description: Researches the item for its worker/);
-    await line(/^disallowedTools: Edit, Write, NotebookEdit$/);
+    await line(/^name: build$/);
+    await line(/^description: Works on the item in its workspace with you/);
     await c.findByText("settings.json");
   },
 };
@@ -545,7 +545,7 @@ export const SourcePage: Story = {
   }),
 };
 
-/** A workspace that failed to set up, with its error and Retry. */
+/** A workspace whose folder is gone. */
 export const WorkspaceError: Story = {
   parameters: demo({
     storage: {

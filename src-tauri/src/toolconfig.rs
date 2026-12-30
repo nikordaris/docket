@@ -72,7 +72,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "git",
-        purpose: "Clones and worktrees for the Git repository plugin",
+        purpose: "Makes a worktree for each item",
         required: true,
         configurable: true,
         install: "xcode-select --install",

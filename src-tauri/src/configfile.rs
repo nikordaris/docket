@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn only_the_users_files_are_written_and_only_when_valid() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         crate::docket::tests::ready_docket(&store, "web");
         agent::ensure_defaults(&store).unwrap();
         let w = |rel: &str, text| write(&store, Owner::Workspace, "code", rel, text);
@@ -96,7 +96,7 @@ mod tests {
         w("settings.json", Some(r#"{"permissions":{"allow":["Bash(npm test:*)"]}}"#)).unwrap();
         assert!(store.workspace_dir("code").join("skills/on-work-accepted/SKILL.md").is_file());
         w("rules/style.md", None).unwrap();
-        for bad in ["workspace.json", "checkout/repo/x", "rules", "../code/AGENTS.md", "rules/../workspace.json", "/etc/passwd", "", "skills/./../../x"] {
+        for bad in ["workspace.json", "worktrees/x/a.rs", "rules", "../code/AGENTS.md", "rules/../workspace.json", "/etc/passwd", "", "skills/./../../x"] {
             assert!(w(bad, Some("x")).is_err(), "{bad}");
         }
         assert!(w("settings.json", Some("[1]")).unwrap_err().contains("JSON object"));

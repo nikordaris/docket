@@ -99,7 +99,7 @@ jobs:
           if [ -z "$PR" ]; then
             ui=true
           elif git diff --name-only "$BASE"...HEAD |
-            grep -qE '^(src/|\.storybook/|index\.html$|package(-lock)?\.json$|source-plugins/[^/]+/plugin\.json$|workspace-plugins/[^/]+/plugin\.json$|scripts/storybook-|\.github/workflows/ci\.yml$)'; then
+            grep -qE '^(src/|\.storybook/|index\.html$|package(-lock)?\.json$|source-plugins/[^/]+/plugin\.json$|scripts/storybook-|\.github/workflows/ci\.yml$)'; then
             ui=true
           else
             ui=false

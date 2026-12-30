@@ -13,7 +13,7 @@ open (`check`).
 
 Where an item is worked on is decided by the workspace the source names, not by the plugin. Every item a
 source lists goes in its docket. The plugin API is the same either way; a plugin never needs to know
-which workspace it serves (see `../workspace-plugins/README.md`).
+which workspace it serves.
 
 ## Manifest: `<id>/plugin.json`
 
@@ -67,8 +67,9 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 - `id` is stable and unique within the source. Docket's item slug is `<source name>-<hash>`, hashed over the
   docket, the source name and `id`, so two dockets listing the same item each get their own.
 - `updatedAt` is any string that changes when the item changes; Docket re-renders when it differs.
-- `tags` values are strings. They are context for Claude and for the item's workspace plugin: for example, the git
-  workspace plugin checks out `pr` when the item's `repo` (`owner/name`) matches its repo.
+- `tags` values are strings. They are context for Claude, and two of them decide what an item starts from:
+  when `repo` (`owner/name`) is one of the remotes of the workspace's folder, Docket checks out pull request `pr` (its
+  number) in the item's worktree.
 - `payload` is any JSON. Docket stores it and hands it back on `render` and `check`.
 
 ## Rules

@@ -192,7 +192,7 @@ esac
         let p = dir.join("run.sh");
         fs::write(&p, script).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        store.enable(crate::store::PluginKind::Source, "fake").unwrap();
+        store.enable("fake").unwrap();
     }
 
     pub fn ctl(store: &Store, name: &str, body: &str) {
@@ -369,8 +369,8 @@ esac
     #[test]
     fn new_items_join_the_docket_without_preparing() {
         let t = tempfile::tempdir().unwrap();
-        let s = Store::new(t.path());
-        // A docket with a real (fake) workspace whose `prepare` would make a worktree.
+        let s = Store::new(t.path().join("docket"));
+        // A docket and a workspace, in which opening the item would make a worktree.
         crate::docket::tests::ready_docket(&s, WS);
         fake_source(&s, "fake");
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
@@ -383,9 +383,8 @@ esac
         // It is in the docket's folder already...
         let data = s.docket_item_dir(WS, &slug);
         assert!(data.join("item.json").is_file() && data.join("item.md").is_file());
-        // ...but no plugin prepared anything, and no session was started.
-        assert!(!crate::workspace::checkout_dir(&s, "code").join("prepare.in").exists());
-        assert!(!crate::workspace::checkout_dir(&s, "code").join("wt").exists());
+        // ...but it has no worktree, and no session was started.
+        assert!(!crate::docket::tests::worktree(&s, &slug).exists());
         assert_eq!(a.session, None);
     }
 
@@ -412,25 +411,6 @@ esac
     }
 
     #[test]
-    fn items_synced_before_dockets_owned_sources_keep_their_slug() {
-        let (_t, s) = setup();
-        // An old-style slug (hash of the item id only), already in this docket.
-        let old = "fake-0123456789ab";
-        let mut rec = crate::docket::tests::sample_item(old);
-        rec.source = "fake".into();
-        rec.id = "a".into();
-        rec.updated_at = "2025-01-01".into();
-        rec.session = Some("dk-0123456789ab".into());
-        rec.docket = Some(crate::store::DocketBinding { name: WS.into(), cwd: s.docket_item_dir(WS, old), dirs: vec![], workspace: None });
-        s.write_item(&rec).unwrap();
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
-        assert_eq!((r.added, r.updated), (1, 1), "only b is new");
-        assert!(s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().is_none());
-        let a = s.read_item(old).unwrap().unwrap();
-        assert_eq!((a.updated_at.as_str(), a.session.as_deref()), ("2026-01-01", Some("dk-0123456789ab")));
-    }
-
-    #[test]
     fn user_tags_written_during_render_survive() {
         let (_t, s) = setup();
         sync_with(&s, WS, "fake", quick()).unwrap();
@@ -447,7 +427,7 @@ esac
         sync_with(&s, WS, "fake", quick()).unwrap();
         fs::write(s.source_plugin_dir("fake").join("notes.txt"), "edited").unwrap();
         assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Disabled(_))));
-        s.enable(crate::store::PluginKind::Source, "fake").unwrap();
+        s.enable("fake").unwrap();
         assert!(sync_with(&s, WS, "fake", quick()).is_ok());
     }
 
@@ -468,106 +448,10 @@ esac
     }
 
     #[test]
-    fn legacy_source_folders_are_moved_aside() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::new(t.path());
-        let old = s.root.join("sources/github-prs");
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("source.json"), r#"{"apiVersion":1,"id":"github-prs","exec":"./source.py"}"#).unwrap();
-        fs::write(s.root.join("sources/README.md"), "old").unwrap();
-        fake_source(&s, "mine"); // runs init
-        assert!(!old.exists());
-        assert!(t.path().join("legacy/sources/github-prs/source.json").exists());
-        assert!(!s.root.join("sources").exists());
-        s.init().unwrap();
-        assert_eq!(s.list_sources().unwrap().len(), 1, "records stay");
-    }
-
-    fn global_source(s: &Store, name: &str) {
-        let dir = s.root.join("sources").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("source.json"), format!(r#"{{"name":"{name}","plugin":"fake","config":{{"repo":"o/n"}},"paused":true}}"#)).unwrap();
-    }
-
-    fn old_item(s: &Store, slug: &str, source: &str, id: &str, ws: Option<&str>) {
-        let mut r = crate::docket::tests::sample_item(slug);
-        r.source = source.into();
-        r.id = id.into();
-        r.docket = ws.map(|w| crate::store::DocketBinding { name: w.into(), cwd: s.docket_item_dir(w, slug), dirs: vec![], workspace: None });
-        s.write_item(&r).unwrap();
-    }
-
-    #[test]
-    fn global_sources_move_into_the_docket_their_items_are_in() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::new(t.path());
-        s.init().unwrap();
-        crate::docket::create(&s, "web").unwrap();
-        crate::docket::create(&s, "ops").unwrap();
-        // prs: two items in web, one in ops, one unbound. issues: nothing bound anywhere.
-        global_source(&s, "prs");
-        global_source(&s, "issues");
-        old_item(&s, "prs-000000000001", "prs", "1", Some("web"));
-        old_item(&s, "prs-000000000002", "prs", "2", Some("web"));
-        old_item(&s, "prs-000000000003", "prs", "3", Some("ops"));
-        old_item(&s, "prs-000000000004", "prs", "4", None);
-        old_item(&s, "issues-000000000005", "issues", "5", None);
-        old_item(&s, "manual-000000000006", "gone", "6", None);
-        s.init().unwrap();
-
-        assert!(!s.root.join("sources").exists());
-        assert!(s.root.join("legacy/sources/prs/source.json").exists());
-        let names = |ws: &str| s.read_sources(ws).unwrap().sources.into_iter().map(|r| r.name).collect::<Vec<_>>();
-        // Mostly in web, so it moves there; ops keeps a copy for its item. Settings come along.
-        assert_eq!(names("web"), vec!["prs"]);
-        assert_eq!(names("ops"), vec!["prs"]);
-        let r = s.read_source("web", "prs").unwrap().unwrap();
-        assert!(r.paused && r.config["repo"] == "o/n");
-        // Nothing bound: the default docket, made for it.
-        assert_eq!(names(Store::DEFAULT_DOCKET), vec!["issues"]);
-        assert!(s.read_docket(Store::DEFAULT_DOCKET).unwrap().is_some());
-        // Sources stay out of workspace.json, which the app rewrites with plugin status.
-        let raw = fs::read_to_string(s.docket_dir("web").join("docket.json")).unwrap();
-        assert!(!raw.contains("prs"), "{raw}");
-        let ws_of = |slug: &str| s.read_item(slug).unwrap().unwrap().docket.map(|b| b.name);
-        assert_eq!(ws_of("prs-000000000003").as_deref(), Some("ops"));
-        assert_eq!(ws_of("prs-000000000004").as_deref(), Some("web"), "unbound items join the source's docket");
-        assert!(s.docket_item_dir("web", "prs-000000000004").join("item.json").exists());
-        assert_eq!(ws_of("issues-000000000005").as_deref(), Some(Store::DEFAULT_DOCKET));
-        assert_eq!(ws_of("manual-000000000006"), None, "no source to follow");
-        // Running again changes nothing.
-        s.init().unwrap();
-        assert_eq!(names("web"), vec!["prs"]);
-    }
-
-    #[test]
     fn slug_is_stable() {
         assert_eq!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("w", "github-prs", "o/n#1"));
         assert_ne!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("v", "github-prs", "o/n#1"));
         assert_ne!(source::item_slug("a", "b-c", "x"), source::item_slug("a-b", "c", "x"));
         assert_eq!(source::item_slug("w", "x", "y").len(), "x-".len() + 12);
     }
-    #[test]
-    fn old_records_get_a_status() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::new(t.path());
-        s.init().unwrap();
-        let base = r#""source":"s","id":"x","title":"T","updatedAt":"1""#;
-        for (slug, extra, want) in [
-            ("a-000000000001", r#""state":"open""#, (crate::store::Status::Triage, SourceState::Open)),
-            ("a-000000000002", r#""state":"open","session":"dk-2""#, (crate::store::Status::InProgress, SourceState::Open)),
-            ("a-000000000003", r#""state":"closed_at_source","session":"dk-3""#, (crate::store::Status::InProgress, SourceState::Closed)),
-            ("a-000000000004", r#""state":"done""#, (crate::store::Status::Done, SourceState::Open)),
-        ] {
-            std::fs::create_dir_all(s.item_dir(slug)).unwrap();
-            std::fs::write(s.item_dir(slug).join("item.json"), format!(r#"{{"slug":"{slug}",{base},{extra}}}"#)).unwrap();
-            let i = s.read_item(slug).unwrap().unwrap();
-            assert_eq!((i.status, i.source_state), want, "{slug}");
-            // Written back in the new form.
-            s.update_item(slug, |r| r).unwrap();
-            let raw = std::fs::read_to_string(s.item_dir(slug).join("item.json")).unwrap();
-            assert!(raw.contains("\"status\"") && !raw.contains("\"state\""), "{raw}");
-        }
-    }
-
 }

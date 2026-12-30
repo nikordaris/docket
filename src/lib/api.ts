@@ -46,8 +46,6 @@ export interface Session {
   cwd: string;
 }
 
-export type PluginKind = "source" | "workspace";
-
 export interface SourceStatus {
   lastSync: number | null;
   lastError: string | null;
@@ -101,26 +99,27 @@ export interface PluginInfo {
   dir: string;
   /** It comes with Docket: it can be turned off, not removed. */
   bundled: boolean;
-  /** The sources or workspaces made from it, in words. While there are any, it can't be removed. */
+  /** The sources made from it, in words. While there are any, it can't be removed. */
   usedBy: string[];
 }
 
-/** A workspace: where items are worked on (a git repo, for example) and the rules Claude works under
- * there. Any docket's sources can use it. Its folder is `workspaces/<name>/`. */
+/** A workspace: a folder of yours where items are worked on, the agent that works on them, and the rules it
+ * works under there. Any docket's sources can use it. Docket keeps those rules in `workspaces/<name>/`. */
 export interface Workspace {
   /** Its id and folder name. Show `titleOf` it (`names.ts`). */
   name: string;
   /** What you call it, when that isn't `name`. */
   title?: string;
-  /** The workspace plugin that sets it up; none for a workspace that only holds rules and skills. */
-  plugin: string | null;
-  config: Record<string, string>;
-  status: "creating" | "ready" | "error";
-  error: string | null;
-  /** The agent that handles each stage (`plan`, `build`, …). */
+  /** Your folder, where the work happens. */
+  folder: string;
+  /** Who works on its items. The one entry is `build`: one agent takes an item from plan to review. */
   agents: Record<string, string>;
-  /** Its folder. */
+  /** Where Docket keeps its instructions, permissions, rules and skills. */
   dir: string;
+  /** Each item gets a git worktree. Otherwise they all work in `folder` itself. */
+  worktrees: boolean;
+  /** Why items can't be worked on there, such as the folder being gone. */
+  problem: string | null;
   /** The sources and open items using it, in words. While there are any, it can't be removed. */
   usedBy: string[];
 }
@@ -425,14 +424,14 @@ export const api = {
     return invoke<number>("observe_start", { term, cols, rows, onEvent: ch });
   },
   observeStop: (id: number) => invoke<void>("observe_stop", { id }),
-  listPlugins: (kind: PluginKind) => invoke<PluginInfo[]>("list_plugins", { kind }),
-  pluginFiles: (kind: PluginKind, id: string) => invoke<DocTab[]>("read_plugin_files", { kind, id }),
-  enablePlugin: (kind: PluginKind, id: string) => invoke<void>("enable_plugin", { kind, id }),
-  disablePlugin: (kind: PluginKind, id: string) => invoke<void>("disable_plugin", { kind, id }),
+  listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
+  pluginFiles: (id: string) => invoke<DocTab[]>("read_plugin_files", { id }),
+  enablePlugin: (id: string) => invoke<void>("enable_plugin", { id }),
+  disablePlugin: (id: string) => invoke<void>("disable_plugin", { id }),
   /** Make a plugin from a starter, off until it's enabled. */
-  createPlugin: (kind: PluginKind, id: string) => invoke<void>("create_plugin", { kind, id }),
-  /** Refused while a source or workspace uses it. */
-  removePlugin: (kind: PluginKind, id: string) => invoke<void>("remove_plugin", { kind, id }),
+  createPlugin: (id: string) => invoke<void>("create_plugin", { id }),
+  /** Refused while a source uses it. */
+  removePlugin: (id: string) => invoke<void>("remove_plugin", { id }),
   listSources: () => invoke<SourceInfo[]>("list_sources"),
   /** `title` is any name; resolves to the source's `name`, the id made from it. */
   createSource: (docket: string, title: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
@@ -457,15 +456,14 @@ export const api = {
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
-  /** `title` is any name; resolves to the workspace's `name`, the id made from it. Its plugin sets it up
-   * in the background; `status` says how that went. */
-  createWorkspace: (title: string, plugin: string, config: Record<string, string>) => invoke<string>("create_workspace", { title, plugin, config }),
+  /** `title` is any name; resolves to the workspace's `name`, the id made from it. `folder` must exist. */
+  createWorkspace: (title: string, folder: string) => invoke<string>("create_workspace", { title, folder }),
   /** Call it something else. Its `name` and folder stay. */
   renameWorkspace: (name: string, title: string) => invoke<void>("rename_workspace", { name, title }),
-  retryWorkspace: (name: string) => invoke<void>("retry_workspace", { name }),
-  updateWorkspaceConfig: (name: string, config: Record<string, string>) => invoke<void>("update_workspace_config", { name, config }),
-  /** Which agent handles each stage. Stages not named keep theirs. */
-  setWorkspaceAgents: (name: string, agents: Record<string, string>) => invoke<void>("set_workspace_agents", { name, agents }),
+  /** Refused while an item is open in it. */
+  setWorkspaceFolder: (name: string, folder: string) => invoke<void>("set_workspace_folder", { name, folder }),
+  /** Which agent works on its items, from their next session. */
+  setWorkspaceAgent: (name: string, agent: string) => invoke<void>("set_workspace_agent", { name, agent }),
   /** Refused while a source or an open item uses it. */
   removeWorkspace: (name: string) => invoke<void>("remove_workspace", { name }),
   listAgents: () => invoke<AgentInfo[]>("list_agents"),

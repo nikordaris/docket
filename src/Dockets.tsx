@@ -68,7 +68,7 @@ export function DocketPage({
 
   const load = useCallback(() => {
     api.listDockets().then(setDockets);
-    api.listPlugins("source").then(setSourcePlugins);
+    api.listPlugins().then(setSourcePlugins);
     api.listSources().then(setSources);
   }, []);
   useEffect(() => {

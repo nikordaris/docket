@@ -1,18 +1,19 @@
-//! Workspaces: a repo and how Docket works in it. One workspace serves sources in any docket.
+//! Workspaces: a folder of the user's, and how Docket works in it.
 //!
 //! `workspaces/<name>/` (`name` is an id made from what the user calls it, see `names.rs`) holds:
 //!
 //! | Path | What it is |
 //! | --- | --- |
-//! | `workspace.json` | Docket's record: what the user calls it, the workspace plugin, its config and status, and the agent for each stage |
-//! | `checkout/` | the plugin's own folder (git: the clone and one worktree per item) |
+//! | `workspace.json` | Docket's record: what the user calls it, the folder, and the agent it runs |
 //! | `settings.json` | permission rules and other Claude settings, layered on the agent's |
 //! | `AGENTS.md` | guidance for every session here |
 //! | `rules/`, `skills/` | more guidance and skills, in Claude's formats; `skills/on-<event>/` handles an event (`events.rs`) |
+//! | `worktrees/` | the git worktrees of its open items, when the folder is in a git repo (`worktree.rs`) |
 //!
-//! The plugin sets `checkout/` up once (`add`), gives an item directories to work in when it's
-//! opened (`prepare`) and takes them back when its session ends (`release`). The contract is
-//! `workspace-plugins/README.md`.
+//! The folder is one the user already has. An item gets its own worktree of it when it's opened and
+//! loses it when its session ends; Docket needs no repo setting, since the folder's git knows its remotes.
+//! Sessions can write there, so [`check_folder`] refuses the home folder, anything above it, and
+//! Docket's own. Removing a workspace never touches it.
 //!
 //! # Which workspace an item is in
 //!
@@ -20,12 +21,11 @@
 //! its session ends, so changing a source never strands a worktree; an item whose source is gone
 //! keeps its last one.
 //!
-//! # Stages
+//! # The agent
 //!
-//! `agents` in the record maps a stage of an item's life to the agent that handles it. Stage names are
-//! data: Docket runs `plan` and `build` today ([`STAGES`]), and a workspace may name others. Both
-//! default to the `build` agent, so one session plans and then builds. When the two differ, approving
-//! the plan starts a new session with the build stage's agent (`session::approve_plan`).
+//! One agent, in one session, plans an item, builds it and answers its review. `agents` in the record
+//! is a map so other sessions (a reviewer, say) can get agents of their own; today it has one entry,
+//! [`BUILD`], and without it Docket's `build` agent runs.
 //!
 //! # Layering
 //!
@@ -47,40 +47,28 @@
 //! links, because the session's sandbox can't read the workspace's folder. They're refreshed whenever
 //! a session starts, and the session can't edit them (`hooks.rs`).
 use crate::agent::{self, Agent};
-use crate::docket::{DocketError, Prepared, PrepareOutput, load_manifest, valid_name};
+use crate::docket::{DocketError, Prepared};
 use crate::names;
-use crate::plugin;
-use crate::source::{self, Limits, Program};
-use crate::store::{ItemRecord, PluginKind, Store, WorkspaceRecord, WorkspaceStatus, write_atomic};
+use crate::store::{ItemRecord, Store, WorkspaceRecord, write_atomic};
+use crate::tools::Tools;
+use crate::worktree;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-pub const ADD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-pub const PREPARE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-
-/// The plugin's folder in a workspace.
-pub const CHECKOUT: &str = "checkout";
 pub const GUIDANCE: &str = "AGENTS.md";
 pub const SETTINGS: &str = "settings.json";
 pub const RULES: &str = "rules";
 pub const SKILLS: &str = "skills";
 
-/// The stages Docket runs sessions for.
-pub const PLAN: &str = "plan";
+/// The session that works on an item, in a workspace's `agents`.
 pub const BUILD: &str = "build";
-pub const STAGES: [&str; 2] = [PLAN, BUILD];
 
 const NEW_GUIDANCE: &str = "<!-- Guidance for every session in this workspace. The repo's own AGENTS.md and CLAUDE.md still apply. -->\n";
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn checkout_dir(store: &Store, name: &str) -> PathBuf {
-    store.workspace_dir(name).join(CHECKOUT)
-}
 
 pub fn read(store: &Store, name: &str) -> Result<WorkspaceRecord, DocketError> {
     store.read_workspace(name)?.ok_or_else(|| DocketError::NoWorkspace(name.into()))
@@ -95,68 +83,47 @@ fn update(store: &Store, name: &str, f: impl FnOnce(&mut WorkspaceRecord)) -> Re
     Ok(rec)
 }
 
-/// Make the folder of a new workspace. A link there is a docket from when `workspaces/` held them: the
-/// workspace takes the name, and links inside it keep the paths that went through the old one working.
-pub(crate) fn claim_dir(store: &Store, name: &str) -> Result<PathBuf, DocketError> {
-    let dir = store.workspace_dir(name);
-    if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        let old = store.docket_dir(name);
-        fs::remove_file(&dir)?;
-        fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        for e in fs::read_dir(&old).into_iter().flatten().flatten() {
-            let n = e.file_name();
-            let ours = [CHECKOUT, RULES, SKILLS].iter().any(|x| n == *x);
-            if e.path().is_dir() && !ours {
-                std::os::unix::fs::symlink(Path::new("../../dockets").join(name).join(&n), dir.join(&n))?;
-            }
-        }
-    } else if dir.exists() {
-        return Err(DocketError::Exists(format!("workspace {name}")));
-    } else {
-        fs::create_dir_all(&dir)?;
+/// The folder a workspace can use for what the user gave (`~/` is their home): it exists, and it isn't
+/// one a session shouldn't be able to write all of.
+pub fn check_folder(store: &Store, folder: &str) -> Result<PathBuf, DocketError> {
+    let bad = |m: String| DocketError::Config(m);
+    let given = folder.trim();
+    let home = dirs::home_dir();
+    let path = match (given.strip_prefix('~'), &home) {
+        (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => h.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(given),
+    };
+    if !path.is_absolute() {
+        return Err(bad(format!("give the folder's full path, not `{given}`")));
     }
-    Ok(dir)
+    let path = path.canonicalize().map_err(|_| bad(format!("there is no folder {}", path.display())))?;
+    if !path.is_dir() {
+        return Err(bad(format!("{} isn't a folder", path.display())));
+    }
+    let home = home.map(|h| h.canonicalize().unwrap_or(h));
+    if path.parent().is_none() || home.is_some_and(|h| h.starts_with(&path)) {
+        return Err(bad(format!("{} is too much for a workspace: sessions can change what's in it. Pick a project's folder", path.display())));
+    }
+    if path.starts_with(store.root.canonicalize().unwrap_or(store.root.clone())) {
+        return Err(bad(format!("{} is in Docket's own folder. Pick a project's folder", path.display())));
+    }
+    Ok(path)
 }
 
-/// Write a new workspace's record and the files the user edits.
-pub(crate) fn write_new(store: &Store, rec: &WorkspaceRecord) -> io::Result<()> {
+/// Make a workspace called `title` for `folder`, its id made from the title. It has the default agent.
+pub fn create(store: &Store, title: &str, folder: &Path) -> Result<WorkspaceRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
+    let folder = check_folder(store, &folder.to_string_lossy())?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_title(store, &title, None)?;
+    let name = names::id_for(&title, "workspace", |id| store.workspace_dir(id).exists());
+    let rec = WorkspaceRecord { title: names::title_for(&title, &name), name, folder, agents: BTreeMap::from([(BUILD.into(), agent::BUILD.into())]) };
     let dir = store.workspace_dir(&rec.name);
     fs::create_dir_all(dir.join(RULES))?;
     fs::create_dir_all(dir.join(SKILLS))?;
-    for (f, text) in [(GUIDANCE, NEW_GUIDANCE), (SETTINGS, "{}\n")] {
-        if !dir.join(f).exists() {
-            write_atomic(&dir.join(f), text.as_bytes())?;
-        }
-    }
-    store.write_workspace(rec)
-}
-
-/// Check the request and record a workspace called `title` as `creating`, its id made from the title.
-/// Fast; call [`add`] with the record's `name` next.
-pub fn begin_add(store: &Store, title: &str, plugin: &str, config: BTreeMap<String, String>) -> Result<WorkspaceRecord, DocketError> {
-    let title = names::clean(title).map_err(DocketError::Config)?;
-    let m = load_manifest(&store.workspace_plugin_dir(plugin))?;
-    if !store.is_enabled_of(PluginKind::Workspace, plugin)? {
-        return Err(DocketError::Disabled(plugin.into()));
-    }
-    let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    check_title(store, &title, None)?;
-    // A link there is an old docket's, which the new workspace takes over (`claim_dir`).
-    let taken = |id: &str| fs::symlink_metadata(store.workspace_dir(id)).is_ok_and(|m| !m.file_type().is_symlink());
-    let name = names::id_for(&title, "workspace", taken);
-    claim_dir(store, &name)?;
-    let rec = WorkspaceRecord {
-        title: names::title_for(&title, &name),
-        name,
-        plugin: Some(plugin.into()),
-        config,
-        status: WorkspaceStatus::Creating,
-        error: None,
-        agents: default_agents(),
-    };
-    write_new(store, &rec)?;
+    write_atomic(&dir.join(GUIDANCE), NEW_GUIDANCE.as_bytes())?;
+    write_atomic(&dir.join(SETTINGS), b"{}\n")?;
+    store.write_workspace(&rec)?;
     Ok(rec)
 }
 
@@ -177,59 +144,17 @@ pub fn rename(store: &Store, name: &str, title: &str) -> Result<WorkspaceRecord,
     Ok(rec)
 }
 
-fn default_agents() -> BTreeMap<String, String> {
-    STAGES.iter().map(|s| (s.to_string(), agent::BUILD.to_string())).collect()
-}
-
-/// The plugin's program, set up to run in the workspace's `checkout/`.
-fn program(store: &Store, rec: &WorkspaceRecord, plugin: &str) -> Result<Program, DocketError> {
-    let dir = store.workspace_plugin_dir(plugin);
-    let m = load_manifest(&dir)?;
-    if !store.is_enabled_of(PluginKind::Workspace, plugin)? {
-        return Err(DocketError::Disabled(plugin.into()));
-    }
-    let own = checkout_dir(store, &rec.name);
-    fs::create_dir_all(&own)?;
-    Ok(Program {
-        exec: dir.join(&m.exec),
-        cwd: own.clone(),
-        env: m.env,
-        extra_env: vec![
-            ("DOCKET_DIR".into(), own.display().to_string()),
-            ("DOCKET_WORKSPACE".into(), store.workspace_dir(&rec.name).display().to_string()),
-        ],
-    })
-}
-
-fn limits(timeout: Duration) -> Limits {
-    Limits { timeout, ..Limits::default() }
-}
-
-/// Run the plugin's `add` and record `ready` or `error`. Slow (clones and the like).
-pub fn add(store: &Store, name: &str) -> Result<WorkspaceRecord, DocketError> {
-    let rec = read(store, name)?;
-    let res = match &rec.plugin {
-        None => Ok(String::new()),
-        Some(p) => {
-            let input = serde_json::to_vec(&json!({ "workspace": name, "name": name, "config": rec.config })).expect("serializable");
-            program(store, &rec, p).and_then(|p| source::run_program(&p, "add", Some(&input), limits(ADD_TIMEOUT)).map_err(Into::into))
+/// Point a workspace at another folder. Refused while an item is open in it, since its worktree is of
+/// the old one.
+pub fn set_folder(store: &Store, name: &str, folder: &str) -> Result<WorkspaceRecord, DocketError> {
+    let folder = check_folder(store, folder)?;
+    if read(store, name)?.folder != folder {
+        let open: Vec<String> = open_items(store, name)?.into_iter().map(|i| i.title).collect();
+        if !open.is_empty() {
+            return Err(DocketError::Busy(format!("end the Claude sessions of these items first: {}", open.join(", "))));
         }
-    };
-    update(store, name, |r| {
-        (r.status, r.error) = match &res {
-            Ok(_) => (WorkspaceStatus::Ready, None),
-            Err(e) => (WorkspaceStatus::Error, Some(e.to_string())),
-        };
-    })
-}
-
-/// Mark a workspace `creating` again so [`add`] can rerun it.
-pub fn begin_retry(store: &Store, name: &str) -> Result<(), DocketError> {
-    update(store, name, |r| {
-        r.status = WorkspaceStatus::Creating;
-        r.error = None;
-    })
-    .map(|_| ())
+    }
+    update(store, name, |r| r.folder = folder)
 }
 
 /// The open items working in workspace `name`: with a session, or directories still prepared.
@@ -252,46 +177,10 @@ pub fn used_by(store: &Store, name: &str) -> Result<Vec<String>, DocketError> {
     Ok(out)
 }
 
-/// Give a workspace new plugin settings. Its `checkout/` was set up from the old ones (a clone, say),
-/// so it's deleted and the workspace marked `creating`; call [`add`] next. Refused while it is still
-/// being set up, or while an item is open in it. Returns `false`, changing nothing, when the
-/// settings are the same.
-pub fn begin_reconfigure(store: &Store, name: &str, config: BTreeMap<String, String>) -> Result<bool, DocketError> {
-    let rec = read(store, name)?;
-    let Some(plugin) = &rec.plugin else {
-        return Err(DocketError::Config("this workspace has no plugin to configure".into()));
-    };
-    let m = load_manifest(&store.workspace_plugin_dir(plugin))?;
-    let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
-    if config == rec.config {
-        return Ok(false);
-    }
-    if rec.status == WorkspaceStatus::Creating {
-        return Err(DocketError::Busy(format!("{} is still being set up", rec.label())));
-    }
-    let open = open_items(store, name)?;
-    if !open.is_empty() {
-        let titles: Vec<String> = open.into_iter().map(|i| i.title).collect();
-        return Err(DocketError::Busy(format!("end the Claude sessions of these items first: {}", titles.join(", "))));
-    }
-    let dir = checkout_dir(store, name);
-    if dir.exists() {
-        fs::remove_dir_all(dir)?;
-    }
-    update(store, name, |r| {
-        r.config = config;
-        r.status = WorkspaceStatus::Creating;
-        r.error = None;
-    })?;
-    Ok(true)
-}
-
-/// Delete a workspace and its folder. Refused while a source or an open item uses it.
+/// Delete a workspace: what Docket keeps about it, not the user's folder. Refused while a source or an
+/// open item uses it.
 pub fn remove(store: &Store, name: &str) -> Result<(), DocketError> {
     let rec = read(store, name)?;
-    if rec.status == WorkspaceStatus::Creating {
-        return Err(DocketError::Busy(format!("{} is still being set up", rec.label())));
-    }
     let used = used_by(store, name)?;
     if !used.is_empty() {
         return Err(DocketError::Busy(format!("workspace {} is in use by {}", rec.label(), used.join(", "))));
@@ -300,25 +189,20 @@ pub fn remove(store: &Store, name: &str) -> Result<(), DocketError> {
     Ok(fs::remove_dir_all(store.workspace_dir(name))?)
 }
 
-// ---- Stages and agents ----------------------------------------------------
+// ---- Its agent ------------------------------------------------------------
 
-/// The agent `rec` runs for `stage`. A stage it doesn't name gets the `build` agent.
-pub fn stage_agent(rec: Option<&WorkspaceRecord>, stage: &str) -> String {
-    rec.and_then(|r| r.agents.get(stage)).cloned().unwrap_or_else(|| agent::BUILD.into())
+/// The agent `rec` runs. Docket's `build` agent when it doesn't say.
+pub fn agent_name(rec: Option<&WorkspaceRecord>) -> String {
+    rec.and_then(|r| r.agents.get(BUILD)).cloned().unwrap_or_else(|| agent::BUILD.into())
 }
 
-/// Say which agent handles each of `stages`; stages not named keep theirs. The agents must exist.
-pub fn set_agents(store: &Store, name: &str, stages: BTreeMap<String, String>) -> Result<WorkspaceRecord, DocketError> {
-    for (stage, a) in &stages {
-        if !valid_name(stage) {
-            return Err(DocketError::BadName(stage.clone()));
-        }
-        agent::load(store, a).map_err(DocketError::Config)?;
-    }
-    update(store, name, |r| r.agents.extend(stages))
+/// Say which agent works on the workspace's items, from their next session. It must exist.
+pub fn set_agent(store: &Store, name: &str, agent: &str) -> Result<WorkspaceRecord, DocketError> {
+    agent::load(store, agent).map_err(DocketError::Config)?;
+    update(store, name, |r| drop(r.agents.insert(BUILD.into(), agent.into())))
 }
 
-/// The workspaces that run agent `name` for some stage.
+/// The workspaces that run agent `name`.
 pub fn using_agent(store: &Store, name: &str) -> io::Result<Vec<String>> {
     Ok(store.list_workspaces()?.into_iter().filter(|w| w.agents.values().any(|a| a == name)).map(|w| w.label().to_string()).collect())
 }
@@ -346,9 +230,9 @@ pub fn layer(under: &Value, over: &Value) -> Value {
     v
 }
 
-/// The agent a session in `rec` runs for `stage`, with the workspace's settings layered on its own.
-pub fn session_agent(store: &Store, rec: Option<&WorkspaceRecord>, stage: &str) -> Result<Agent, String> {
-    let mut a = agent::load(store, &stage_agent(rec, stage))?;
+/// The agent a session in `rec` runs, with the workspace's settings layered on its own.
+pub fn session_agent(store: &Store, rec: Option<&WorkspaceRecord>) -> Result<Agent, String> {
+    let mut a = agent::load(store, &agent_name(rec))?;
     if let Some(r) = rec {
         let p = store.workspace_dir(&r.name).join(SETTINGS);
         match fs::read_to_string(&p) {
@@ -375,64 +259,16 @@ pub fn of_item(store: &Store, item: &ItemRecord) -> Result<Option<WorkspaceRecor
     }
 }
 
-/// The stdin `prepare` and `release` get.
-fn item_input(rec: &WorkspaceRecord, item: &ItemRecord, item_dir: &Path) -> Vec<u8> {
-    let input = json!({
-        "workspace": rec.name,
-        "name": rec.name,
-        "docket": item.docket.as_ref().map(|b| &b.name),
-        "config": rec.config,
-        "itemDir": item_dir,
-        "item": {
-            "slug": item.slug,
-            "source": item.source,
-            "id": item.id,
-            "title": item.title,
-            "tags": item.effective_tags(),
-            "payload": item.payload,
-        },
-    });
-    serde_json::to_vec(&input).expect("serializable")
+/// Give an item what it works in: a worktree of the workspace's folder, or the folder itself.
+pub fn prepare(tools: &Tools, store: &Store, rec: &WorkspaceRecord, item: &ItemRecord) -> Result<Prepared, DocketError> {
+    worktree::prepare(tools, store, rec, item).map_err(|e| DocketError::Folder(rec.label().into(), e))
 }
 
-/// Run the plugin's `prepare` for an item: the directories it works in, and a note about them.
-pub fn prepare(store: &Store, rec: &WorkspaceRecord, item: &ItemRecord, item_dir: &Path) -> Result<Prepared, DocketError> {
-    if rec.status != WorkspaceStatus::Ready {
-        return Err(DocketError::NotReady(rec.name.clone()));
-    }
-    let none = Prepared { plugin: rec.name.clone(), dirs: vec![], context: None };
-    let Some(plugin) = &rec.plugin else { return Ok(none) };
-    let input = item_input(rec, item, item_dir);
-    let out = source::run_program(&program(store, rec, plugin)?, "prepare", Some(&input), limits(PREPARE_TIMEOUT))?;
-    if out.trim().is_empty() {
-        return Ok(none);
-    }
-    let bad = |msg: String| DocketError::BadDir(plugin.clone(), msg);
-    let out: PrepareOutput = serde_json::from_str(&out).map_err(|e| bad(e.to_string()))?;
-    let own = checkout_dir(store, &rec.name).canonicalize()?;
-    let mut dirs = Vec::new();
-    for d in out.dirs {
-        let p = own.join(&d).canonicalize().map_err(|e| bad(format!("{}: {e}", d.display())))?;
-        if !p.starts_with(&own) || !p.is_dir() {
-            return Err(bad(format!("{} is not a folder inside {}", p.display(), own.display())));
-        }
-        dirs.push(p);
-    }
-    Ok(Prepared { dirs, context: out.context.filter(|c| !c.trim().is_empty()), ..none })
-}
-
-/// Undo [`prepare`] for an item whose session has ended (the git plugin removes its worktree). The
-/// item's own folder, with its notes, stays. Returns what went wrong, if anything did.
-pub fn release(store: &Store, item: &ItemRecord) -> Vec<String> {
+/// Undo [`prepare`] for an item whose session has ended. The item's own folder, with its notes, stays,
+/// and so does the user's. Returns what went wrong, if anything did.
+pub fn release(tools: &Tools, store: &Store, item: &ItemRecord) -> Vec<String> {
     let Ok(Some(rec)) = of_item(store, item) else { return vec![] };
-    let (Some(plugin), Some(b)) = (&rec.plugin, &item.docket) else { return vec![] };
-    if rec.status != WorkspaceStatus::Ready {
-        return vec![];
-    }
-    let input = item_input(&rec, item, &store.docket_item_dir(&b.name, &item.slug));
-    let res = program(store, &rec, plugin)
-        .and_then(|p| source::run_program(&p, "release", Some(&input), limits(PREPARE_TIMEOUT)).map_err(Into::into));
-    res.err().map(|e| format!("{}: {e}", rec.name)).into_iter().collect()
+    worktree::release(tools, store, &rec, &item.slug).err().map(|e| format!("{}: {e}", rec.label())).into_iter().collect()
 }
 
 // ---- Guidance -------------------------------------------------------------
@@ -518,20 +354,16 @@ pub fn install_guidance(store: &Store, data: &Path, rec: Option<&WorkspaceRecord
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docket::{self, attach, tests::{binding, fake_plugin, ready_docket, sample_item}};
+    use crate::docket::{self, attach, tests::{binding, folder, ready_docket, sample_item}};
     use crate::hooks;
-    use crate::tools::Tools;
+    use crate::worktree::tests::{git, repo_at};
 
     const SLUG: &str = "manual-0123456789ab";
 
-    fn repo(r: &str) -> BTreeMap<String, String> {
-        BTreeMap::from([("repo".to_string(), r.to_string())])
-    }
-
-    /// A docket and a ready workspace `code`, and an item in them.
+    /// A docket and a workspace `code`, and an item in them.
     fn setup() -> (tempfile::TempDir, Store, ItemRecord) {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
+        let store = Store::new(t.path().join("docket"));
         ready_docket(&store, "web");
         agent::ensure_defaults(&store).unwrap();
         let mut item = sample_item(SLUG);
@@ -543,11 +375,16 @@ mod tests {
     #[test]
     fn a_workspace_keeps_the_name_the_user_typed_and_gets_an_id_from_it() {
         let (_t, store, _) = setup();
-        let w = begin_add(&store, "  Web App ", "fake", repo("o/n")).unwrap();
+        let dir = folder(&store, "web");
+        let w = create(&store, "  Web App ", &dir).unwrap();
         assert_eq!((w.name.as_str(), w.title.as_deref(), w.label()), ("web-app", Some("Web App"), "Web App"));
         assert_eq!(read(&store, "web-app").unwrap(), w, "recorded in the folder named by its id");
-        assert!(matches!(begin_add(&store, "web app", "fake", repo("o/n")), Err(DocketError::Exists(_))), "looks the same");
-        assert_eq!(begin_add(&store, "Web/App", "fake", repo("o/n")).unwrap().name, "web-app-2");
+        for f in ["AGENTS.md", "settings.json", "rules", "skills"] {
+            assert!(store.workspace_dir("web-app").join(f).exists(), "{f} is there to edit");
+        }
+        assert!(matches!(create(&store, "web app", &dir), Err(DocketError::Exists(_))), "looks the same");
+        assert!(matches!(create(&store, " ", &dir), Err(DocketError::Config(_))));
+        assert_eq!(create(&store, "Web/App", &dir).unwrap().name, "web-app-2");
         assert_eq!(read(&store, "code").unwrap().title, None, "an id as typed isn't repeated");
 
         crate::sync::tests::fake_source_in(&store, "web", "prs");
@@ -561,161 +398,110 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_is_set_up_once_in_its_own_folder() {
-        let (_t, store, _) = setup();
-        let input = fs::read_to_string(checkout_dir(&store, "code").join("add.in")).unwrap();
-        assert!(input.contains(r#""repo":"o/n""#) && input.contains(r#""workspace":"code""#), "{input}");
-        for f in ["AGENTS.md", "settings.json", "rules", "skills"] {
-            assert!(store.workspace_dir("code").join(f).exists(), "{f} is there to edit");
+    fn a_folder_sessions_shouldnt_have_is_refused() {
+        let (t, store, _) = setup();
+        let home = dirs::home_dir().unwrap();
+        fs::write(t.path().join("file"), "x").unwrap();
+        std::os::unix::fs::symlink(&home, t.path().join("home")).unwrap();
+        for (bad, why) in [
+            ("/", "too much"),
+            ("~", "too much"),
+            (home.to_str().unwrap(), "too much"),
+            (home.parent().unwrap().to_str().unwrap(), "too much"),
+            (t.path().join("home").to_str().unwrap(), "too much"),
+            (store.docket_dir("web").to_str().unwrap(), "Docket's own"),
+            (t.path().join("file").to_str().unwrap(), "isn't a folder"),
+            (t.path().join("none").to_str().unwrap(), "no folder"),
+            ("web", "full path"),
+            ("", "full path"),
+        ] {
+            let e = create(&store, "x", Path::new(bad)).unwrap_err().to_string();
+            assert!(e.contains(why), "{bad}: {e}");
         }
-        assert!(matches!(begin_add(&store, "code", "fake", repo("o/n")), Err(DocketError::Exists(_))));
-        assert!(matches!(begin_add(&store, " ", "fake", repo("o/n")), Err(DocketError::Config(_))));
-        assert!(matches!(begin_add(&store, "b", "fake", BTreeMap::new()), Err(DocketError::Config(_))));
-        // Editing the plugin turns it off.
-        fs::write(store.workspace_plugin_dir("fake").join("extra"), "x").unwrap();
-        assert!(matches!(begin_add(&store, "b", "fake", repo("o/n")), Err(DocketError::Disabled(_))));
-        assert!(!store.workspace_dir("b").exists(), "a refused one leaves nothing");
+        assert!(!store.workspace_dir("x").exists(), "a refused one leaves nothing");
     }
 
     #[test]
-    fn a_failed_setup_is_recorded_and_retried() {
+    fn two_dockets_share_a_folder_and_each_item_gets_a_worktree_docket_never_writes_in() {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
-        fake_plugin(&store);
-        fs::write(store.root.join("ctl/add.fail"), "").unwrap();
-        begin_add(&store, "code", "fake", repo("o/n")).unwrap();
-        let w = add(&store, "code").unwrap();
-        assert!(w.status == WorkspaceStatus::Error && w.error.unwrap().contains("clone failed"));
-        docket::create(&store, "web").unwrap();
-        let mut item = sample_item(SLUG);
-        item.docket = Some(binding(&store, "web", SLUG));
-        assert!(matches!(attach(&store, "web", &item), Err(DocketError::NotReady(_))));
-        fs::remove_file(store.root.join("ctl/add.fail")).unwrap();
-        begin_retry(&store, "code").unwrap();
-        assert_eq!(add(&store, "code").unwrap().status, WorkspaceStatus::Ready);
-    }
-
-    /// A real repo, as the bundled git plugin sets it up.
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap()
-    }
-
-    #[test]
-    fn two_dockets_share_one_clone_and_each_item_gets_a_worktree_docket_never_writes_in() {
-        let t = tempfile::tempdir().unwrap();
-        let origin = t.path().join("origin");
-        fs::create_dir_all(&origin).unwrap();
-        git(&origin, &["init", "-q", "-b", "main"]);
-        fs::write(origin.join("CONTRIBUTING.md"), "Publish with make release.\n").unwrap();
-        git(&origin, &["add", "."]);
-        git(&origin, &["commit", "-qm", "one"]);
-
+        let code = t.path().join("code");
+        repo_at(&code);
         let store = Store::new(t.path().join("docket"));
         crate::sync::tests::fake_source_in(&store, "web", "prs");
         crate::sync::tests::fake_source_in(&store, "ops", "prs");
-        crate::app::install_bundled(&store).unwrap();
         agent::ensure_defaults(&store).unwrap();
-        store.enable(PluginKind::Workspace, "git").unwrap();
-        begin_add(&store, "site", "git", repo(origin.to_str().unwrap())).unwrap();
-        assert_eq!(add(&store, "site").unwrap().error, None);
+        create(&store, "site", &code).unwrap();
         let skill = store.workspace_dir("site").join("skills/on-work-accepted");
         fs::create_dir_all(&skill).unwrap();
         fs::write(skill.join("SKILL.md"), "Publish as the repo's CONTRIBUTING.md says.").unwrap();
         fs::write(store.workspace_dir("site").join(GUIDANCE), "Small commits.").unwrap();
 
-        let herdr = crate::session::tests::FakeHerdr::default();
+        let (herdr, tools) = (crate::session::tests::FakeHerdr::default(), Tools::current());
         let mut dirs = Vec::new();
         for (d, slug) in [("web", "manual-aaaaaaaaaaaa"), ("ops", "manual-bbbbbbbbbbbb")] {
             docket::set_source_workspace(&store, d, "prs", Some("site")).unwrap();
             let mut i = sample_item(slug);
             i.source = "prs".into();
-            i.tags.clear();
             i.docket = Some(crate::store::DocketBinding { name: d.into(), cwd: store.docket_item_dir(d, slug), dirs: vec![], workspace: None });
             store.write_item(&i).unwrap();
-            crate::session::open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+            crate::session::open_item(&store, &tools, &herdr, slug).unwrap();
             let p = crate::events::prompt(&store, slug, crate::events::WORK_ACCEPTED, json!({})).unwrap();
             assert!(p.contains("CONTRIBUTING.md says"), "{p}");
             dirs.extend(store.read_item(slug).unwrap().unwrap().docket.unwrap().dirs);
         }
-        let own = checkout_dir(&store, "site").canonicalize().unwrap();
+        let own = store.workspace_dir("site").canonicalize().unwrap();
         assert_eq!(dirs, ["manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb"].map(|s| own.join("worktrees").join(s)));
-        assert_eq!(git(&own.join("repo"), &["worktree", "list"]).lines().count(), 3, "one clone, two worktrees");
-        for d in dirs.iter().chain([&own.join("repo")]) {
+        for d in dirs.iter().chain([&code]) {
             assert_eq!(git(d, &["status", "--porcelain", "--ignored"]), "", "nothing of Docket's in {}", d.display());
         }
         assert_eq!(used_by(&store, "site").unwrap().len(), 4, "two sources, two open items");
         assert!(remove(&store, "site").unwrap_err().to_string().contains("in use by source ops/prs, source web/prs"));
+        crate::session::close_item(&store, &tools, &herdr, "manual-aaaaaaaaaaaa", false).unwrap();
+        assert!(!dirs[0].exists() && dirs[1].exists() && code.join("a.txt").exists());
     }
 
     #[test]
     fn an_open_item_keeps_its_workspace_when_its_source_changes() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
-        ready_docket(&store, "web");
+        let (_t, store, mut item) = setup();
         crate::sync::tests::fake_source_in(&store, "web", "prs");
-        fake_plugin(&store);
-        begin_add(&store, "other", "fake", repo("o/x")).unwrap();
-        add(&store, "other").unwrap();
+        let other = folder(&store, "other");
+        create(&store, "other", &other).unwrap();
         docket::set_source_workspace(&store, "web", "prs", Some("code")).unwrap();
-        let mut item = sample_item(SLUG);
         item.source = "prs".into();
-        item.docket = Some(crate::store::DocketBinding { workspace: None, ..binding(&store, "web", SLUG) });
+        item.docket.as_mut().unwrap().workspace = None;
         store.write_item(&item).unwrap();
         let of = || of_item(&store, &store.read_item(SLUG).unwrap().unwrap()).unwrap().map(|w| w.name);
-        let herdr = crate::session::tests::FakeHerdr::default();
-        crate::session::open_item(&store, &Tools::current(), &herdr, SLUG).unwrap();
+        let (herdr, tools) = (crate::session::tests::FakeHerdr::default(), Tools::current());
+        crate::session::open_item(&store, &tools, &herdr, SLUG).unwrap();
+        let wt = store.read_item(SLUG).unwrap().unwrap().docket.unwrap().dirs[0].clone();
 
         docket::set_source_workspace(&store, "web", "prs", Some("other")).unwrap();
         assert_eq!(of().as_deref(), Some("code"));
         assert!(remove(&store, "code").unwrap_err().to_string().contains("item \"Look at this\""));
-        assert!(matches!(begin_reconfigure(&store, "code", repo("o/new")), Err(DocketError::Busy(_))));
-        crate::session::close_item(&store, &herdr, SLUG, false).unwrap();
-        assert!(!checkout_dir(&store, "code").join("wt/one").exists(), "released where it was prepared");
+        assert!(matches!(set_folder(&store, "code", other.to_str().unwrap()), Err(DocketError::Busy(_))));
+        let mine = read(&store, "code").unwrap().folder;
+        set_folder(&store, "code", mine.to_str().unwrap()).unwrap();
+        crate::session::close_item(&store, &tools, &herdr, SLUG, false).unwrap();
+        assert!(!wt.exists(), "released where it was prepared");
         assert_eq!(of().as_deref(), Some("other"));
+        assert_eq!(set_folder(&store, "code", other.to_str().unwrap()).unwrap().folder, other);
         remove(&store, "code").unwrap();
         assert!(!store.workspace_dir("code").exists());
+        assert!(mine.join("a.txt").exists() && other.join("a.txt").exists(), "the user's folders stay");
         // Its source removed: the item stays in the workspace the source had.
         docket::remove_source(&store, "web", "prs").unwrap();
         assert_eq!(of().as_deref(), Some("other"));
     }
 
     #[test]
-    fn directories_outside_the_checkout_are_refused() {
-        let (_t, store, item) = setup();
-        let out = |s: String| fs::write(store.root.join("ctl/prepare.out"), s).unwrap();
-        out(format!(r#"{{"dirs":["{}"]}}"#, store.docket_dir("web").display()));
-        assert!(matches!(attach(&store, "web", &item), Err(DocketError::BadDir(..))));
-        out(r#"{"dirs":["../skills"]}"#.into());
-        assert!(matches!(attach(&store, "web", &item), Err(DocketError::BadDir(..))));
-        // No output at all is fine: the plugin has nothing per item.
-        out(String::new());
-        assert!(attach(&store, "web", &item).unwrap().dirs().is_empty());
-    }
-
-    #[test]
-    fn new_settings_set_the_checkout_up_again() {
-        let (_t, store, _) = setup();
-        assert!(!begin_reconfigure(&store, "code", repo("o/n")).unwrap(), "the same ones");
-        fs::write(checkout_dir(&store, "code").join("old.txt"), "x").unwrap();
-        assert!(begin_reconfigure(&store, "code", repo("o/other")).unwrap());
-        assert!(!checkout_dir(&store, "code").join("old.txt").exists());
-        assert!(remove(&store, "code").unwrap_err().to_string().contains("still being set up"));
-        assert_eq!(add(&store, "code").unwrap().config, repo("o/other"));
-    }
-
-    #[test]
-    fn release_reports_what_fails_and_keeps_notes() {
+    fn release_keeps_notes() {
         let (_t, store, mut item) = setup();
-        let a = attach(&store, "web", &item).unwrap();
+        let tools = Tools::current();
+        let a = attach(&store, &tools, "web", &item).unwrap();
         item.docket.as_mut().unwrap().dirs = a.dirs();
         fs::write(a.cwd.join("notes/n.md"), "kept").unwrap();
-        assert!(release(&store, &item).is_empty());
+        assert!(release(&tools, &store, &item).is_empty());
         assert!(!a.dirs()[0].exists() && a.cwd.join("notes/n.md").exists());
-        fs::write(store.root.join("ctl/release.fail"), "").unwrap();
-        let errs = release(&store, &item);
-        assert!(errs.len() == 1 && errs[0].contains("code: ") && errs[0].contains("worktree busy"), "{errs:?}");
     }
 
     fn write_settings(store: &Store, ws: &str, v: Value) {
@@ -735,12 +521,12 @@ mod tests {
                               "sandbox": { "enabled": false, "network": { "allowedDomains": ["b.dev"] } }, "disableAllHooks": true })),
             ("tight", json!({ "permissions": { "deny": ["Bash(make deploy:*)", "WebFetch"] } })),
         ] {
-            begin_add(&store, w, "fake", repo("o/n")).unwrap();
-            set_agents(&store, w, BTreeMap::from([(BUILD.into(), "dev".into())])).unwrap();
+            create(&store, w, &folder(&store, w)).unwrap();
+            set_agent(&store, w, "dev").unwrap();
             write_settings(&store, w, s);
         }
         let session = |w: &str| {
-            let a = session_agent(&store, Some(&read(&store, w).unwrap()), BUILD).unwrap();
+            let a = session_agent(&store, Some(&read(&store, w).unwrap())).unwrap();
             assert_eq!(a.name, "dev");
             let p = Path::new("/x");
             let s = hooks::SessionSettings { agent: &a, bin: p, item: p, data: p, dirs: &[], locked: &[], mode: "default" };
@@ -762,20 +548,18 @@ mod tests {
         assert!(v.get("disableAllHooks").is_none());
         assert_eq!(v["sandbox"]["network"]["allowedDomains"], json!(["a.dev", "b.dev"]), "lists add up");
         write_settings(&store, "loose", json!([]));
-        assert!(session_agent(&store, Some(&read(&store, "loose").unwrap()), BUILD).unwrap_err().contains("JSON object"));
+        assert!(session_agent(&store, Some(&read(&store, "loose").unwrap())).unwrap_err().contains("JSON object"));
     }
 
     #[test]
-    fn stages_are_the_workspaces_to_name() {
+    fn a_workspace_runs_one_agent() {
         let (_t, store, _) = setup();
-        agent::copy(&store, agent::PLAN, "critic").unwrap();
-        let w = set_agents(&store, "code", BTreeMap::from([("review".into(), "critic".into())])).unwrap();
-        // `review` is no stage Docket knows, and works like the ones it does.
-        assert_eq!(session_agent(&store, Some(&w), "review").unwrap().name, "critic");
-        assert_eq!((stage_agent(Some(&w), PLAN), stage_agent(Some(&w), BUILD)), ("build".into(), "build".into()));
-        assert_eq!((stage_agent(Some(&w), "other"), stage_agent(None, PLAN)), ("build".into(), "build".into()));
-        assert_eq!(using_agent(&store, "critic").unwrap(), ["code"]);
-        assert!(set_agents(&store, "code", BTreeMap::from([("review".into(), "nobody".into())])).is_err());
+        assert_eq!((agent_name(Some(&read(&store, "code").unwrap())), agent_name(None)), ("build".into(), "build".into()));
+        agent::copy(&store, agent::BUILD, "careful").unwrap();
+        let w = set_agent(&store, "code", "careful").unwrap();
+        assert_eq!(session_agent(&store, Some(&w)).unwrap().name, "careful");
+        assert_eq!(using_agent(&store, "careful").unwrap(), ["code"]);
+        assert!(set_agent(&store, "code", "nobody").is_err());
     }
 
     #[test]
