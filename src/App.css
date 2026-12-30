@@ -110,27 +110,29 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .home-list li:hover { background: var(--sel); }
 .link-head { cursor: pointer; display: flex; align-items: center; gap: 8px; }
 .link-head:hover { color: var(--accent); }
-/* The queue: a section per workspace, with a group per docket. Both headers stick while the items
-   scroll under them, the docket's below the workspace's (whose height is `top` there). */
+/* The queue: a section per workspace, one list of its dockets' items under its filters, and a group
+   for old items in no docket. Headers stick while the items scroll under them. */
 .queue-list { flex: 1; min-height: 0; overflow: auto; }
 .queue .workspace-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 30px; padding: 0 12px 0 4px; background: var(--panel); border-bottom: var(--panel-sep); border-left: 3px solid transparent; cursor: pointer; }
 .queue .workspace-head:hover { background: color-mix(in srgb, var(--sel) 50%, var(--panel)); }
 .queue .workspace-head.sel { background: var(--sel); border-left-color: var(--accent); }
 .queue .workspace-head .title { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue .workspace-head .when { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .queue .workspace-head .new-docket { font-size: 16px; line-height: 1; padding: 0 2px; }
-.queue .workspace .group-head { top: 30px; }
 .queue .group-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 4px; background: var(--bg); border-bottom: var(--panel-sep); border-left: 3px solid transparent; cursor: pointer; }
 .queue .group-head:hover { background: color-mix(in srgb, var(--sel) 50%, var(--bg)); }
 .queue .group-head.sel { background: var(--sel); border-left-color: var(--accent); }
 .queue .fold { border: none; background: none; padding: 0 2px; width: 18px; color: var(--muted); font-size: 11px; }
 .queue .fold:hover { color: var(--accent); }
-.queue .group-head .home-icon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 700; font-size: 12px; }
 .queue .group-head .title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue .group-head .when { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .queue-empty { margin: 0; padding: 8px 12px 8px 27px; }
-.queue .group li { padding-left: 21px; }
+.queue .group li, .queue .workspace li { padding-left: 21px; }
 .queue-filters[hidden] { display: none; }
-.queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: var(--panel-sep); }
+.queue-filters { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 8px 24px; border-bottom: var(--panel-sep); }
+.queue-filters .sources { display: flex; flex-wrap: wrap; gap: 4px; }
+.queue-filters .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 1px 8px; border-radius: 10px; color: var(--muted); }
+.queue-filters .chip[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--sel); }
 .toggle { color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .queue ul { list-style: none; margin: 0; padding: 0; }
 .queue li { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
@@ -148,6 +150,7 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .when, .src { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .row2 { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 2px; }
 .badge { font-size: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; color: var(--muted); white-space: nowrap; }
+.badge.docket { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
 .badge.live { color: var(--accent); border-color: var(--accent); }
 .badge.attention.running { color: var(--accent); border-color: var(--accent); }
 .badge.attention.needs_you { color: #fff; background: var(--err); border-color: var(--err); font-weight: 600; }

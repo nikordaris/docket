@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import type { Item } from "./api";
+import { ACTIVE, DEFAULT_FILTER, EVERY, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./queueFilter";
+
+const item = (slug: string, o: Partial<Item> = {}): Item => ({
+  slug,
+  source: "github",
+  id: slug,
+  title: `Item ${slug}`,
+  updatedAt: "2026-12-01",
+  tags: {},
+  userTags: {},
+  payload: null,
+  status: "triage",
+  sourceState: "open",
+  session: null,
+  docket: { name: "web", cwd: "", dirs: [] },
+  ...o,
+});
+const f = (o: Partial<QueueFilter>) => ({ ...DEFAULT_FILTER, ...o });
+
+afterEach(() => localStorage.clear());
+
+describe("matches", () => {
+  it("shows active items by default, one status, or everything", () => {
+    expect(matches(item("a"), DEFAULT_FILTER)).toBe(true);
+    expect(matches(item("a", { status: "done" }), DEFAULT_FILTER)).toBe(false);
+    expect(matches(item("a", { status: "done" }), f({ status: "done" }))).toBe(true);
+    expect(matches(item("a"), f({ status: "done" }))).toBe(false);
+    expect(matches(item("a", { status: "declined" }), f({ status: EVERY }))).toBe(true);
+    expect(f({}).status).toBe(ACTIVE);
+  });
+
+  it("searches the title and tags, ignoring case", () => {
+    const i = item("a", { title: "Fix Checkout", tags: { repo: "acme/web" }, userTags: { area: "ui" } });
+    expect(matches(i, f({ q: "checkout" }))).toBe(true);
+    expect(matches(i, f({ q: "repo=acme" }))).toBe(true);
+    expect(matches(i, f({ q: "area=ui" }))).toBe(true);
+    expect(matches(i, f({ q: "nope" }))).toBe(false);
+    expect(matches(i, f({ q: "  " }))).toBe(true);
+  });
+
+  it("narrows to the picked sources, ignoring ones that are gone", () => {
+    const web = item("a");
+    const ops = item("b", { docket: { name: "ops", cwd: "", dirs: [] } });
+    const names = ["web", "ops"];
+    expect(matches(web, f({ sources: ["ops"] }), names)).toBe(false);
+    expect(matches(ops, f({ sources: ["ops"] }), names)).toBe(true);
+    expect(matches(web, f({ sources: ["web", "ops"] }), names)).toBe(true);
+    expect(matches(web, f({ sources: ["gone"] }), names), "none left means all").toBe(true);
+  });
+});
+
+it("sorts newest updated first", () => {
+  const out = sortItems([item("a", { updatedAt: "2026-01-01" }), item("b", { updatedAt: "2026-03-01" }), item("c", { updatedAt: "2026-02-01" })]);
+  expect(out.map((i) => i.slug)).toEqual(["b", "c", "a"]);
+});
+
+describe("load and save", () => {
+  it("keeps each workspace's filter separately", () => {
+    saveFilter("app", f({ q: "x", status: "done", sources: ["web"] }));
+    expect(loadFilter("app")).toEqual({ q: "x", status: "done", sources: ["web"] });
+    expect(loadFilter("other")).toEqual(DEFAULT_FILTER);
+  });
+
+  it("falls back to the default for bad saved state", () => {
+    localStorage.setItem("docket.filters.app", "{not json");
+    expect(loadFilter("app")).toEqual(DEFAULT_FILTER);
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: 3, sources: [1, "web"] }));
+    expect(loadFilter("app")).toEqual({ q: "", status: ACTIVE, sources: ["web"] });
+  });
+});
