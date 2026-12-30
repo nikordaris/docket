@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type SourceInfo, type Status, type Tags } from "./lib/api";
-import { sourceTitle } from "./lib/names";
+import { sourceTitle, titleOf } from "./lib/names";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 
@@ -127,7 +127,7 @@ export function Queue({
   const count = (s: Status) => items.filter((i) => i.status === s).length;
 
   const groups: { key: string; name: string; dot: string | null }[] = [
-    ...[...dockets].sort((a, b) => a.name.localeCompare(b.name)).map((d) => ({ key: d.name, name: d.name, dot: dots[d.name] ?? "ok" })),
+    ...[...dockets].sort((a, b) => titleOf(a).localeCompare(titleOf(b))).map((d) => ({ key: d.name, name: titleOf(d), dot: dots[d.name] ?? "ok" })),
     ...(items.some((i) => !i.docket) ? [{ key: NO_DOCKET, name: "No docket", dot: null }] : []),
   ];
   const inGroup = (key: string) => (i: Item) => (key === NO_DOCKET ? !i.docket : i.docket?.name === key);

@@ -107,7 +107,7 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          user; don't edit the files instead. If you have no `docket` tools at all, say Docket's tools aren't \
          connected and help the user find out why and fix it; don't do Docket's work around them with shell commands \
          or scripts.\n\n\
-         - Dockets: `list_dockets`, `create_docket`.\n\
+         - Dockets: `list_dockets`, `create_docket`, `rename_docket`.\n\
          - Items: `list_items`, `get_item`, `tag_item`, `set_item_status`. An item's status is the user's call. New \
          items arrive in `triage`; help the user triage them into `todo` or `declined`. When the source closes an \
          item (`sourceState: closed`), point it out and let the user decide.\n\
@@ -115,7 +115,7 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          only syncs if its plugin is enabled; `list_plugins` shows each plugin's config keys.\n\
          - Workspaces: `list_workspaces`, `create_workspace` (the setup runs in the background: check `list_workspaces` for \
          `ready` or `error`), `update_workspace`, `remove_workspace`. Point a source at one with `workspace`.\n\
-         - A workspace or source has a `title`, what the user calls it, and a `name`, the id Docket made from it. Say the \
+         - A docket, workspace or source has a `title`, what the user calls it, and a `name`, the id Docket made from it. Say the \
          title to the user (the name if it has none), and give tools the name.\n\
          - Agents: `list_agents`, `create_agent`, `remove_agent`.\n\
          - An agent's or a workspace's files: `write_config_file`. They decide what sessions may do, so the user is asked. \

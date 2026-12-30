@@ -57,6 +57,8 @@ export interface SourceStatus {
 /** A queue source: one use of a source plugin, with settings. It fills its docket. */
 export interface SourceInfo {
   docket: string;
+  /** What you call that docket, when that isn't its `name`. */
+  docketTitle?: string;
   /** Its id. Show `titleOf` it (`names.ts`). */
   name: string;
   /** What you call it, when that isn't `name`. */
@@ -142,7 +144,10 @@ export type ConfigOwner = "agent" | "workspace";
 
 /** A docket: a queue of work items filled by its sources. */
 export interface Docket {
+  /** Its id and folder name. Show `titleOf` it (`names.ts`). */
   name: string;
+  /** What you call it, when that isn't `name`. */
+  title?: string;
 }
 
 /** A folder the file explorer shows for an item (what Claude can see). */
@@ -444,7 +449,10 @@ export const api = {
     invoke<void>("update_source_config", { docket, name, config }),
   syncNow: (docket: string, name: string) => invoke<void>("sync_now", { docket, name }),
   listDockets: () => invoke<Docket[]>("list_dockets"),
-  createDocket: (name: string) => invoke<void>("create_docket", { name }),
+  /** `title` is any name; resolves to the docket's `name`, the id made from it. */
+  createDocket: (title: string) => invoke<string>("create_docket", { title }),
+  /** Call it something else. Its `name` and folder stay. */
+  renameDocket: (name: string, title: string) => invoke<void>("rename_docket", { name, title }),
   /** Delete a docket with its items, sources, clones and worktrees. Refused while an item in it has
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),

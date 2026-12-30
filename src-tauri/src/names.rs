@@ -1,11 +1,11 @@
-//! Names people type for workspaces and sources, and the ids Docket makes from them.
+//! Names people type for dockets, workspaces and sources, and the ids Docket makes from them.
 //!
 //! A record keeps both. `title` is what the user typed ("Web app"): Docket shows it, and it can be
 //! changed at any time. `name` is the id made from it once (`web-app`): the folder's name and what
 //! other records, items and tools refer to, so it never changes. A record without a `title` (its id is
 //! what the user typed, or it's older than titles) shows its `name`.
 //!
-//! Dockets, agents and plugins have only an id, which the user types.
+//! Agents and plugins have only an id, which the user types.
 
 pub const MAX_TITLE: usize = 80;
 const MAX_ID: usize = 32;

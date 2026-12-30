@@ -247,7 +247,7 @@ fn open_items(store: &Store, name: &str) -> Result<Vec<ItemRecord>, DocketError>
 /// What uses workspace `name`, in words: sources as `docket/source`, and open items by title.
 pub fn used_by(store: &Store, name: &str) -> Result<Vec<String>, DocketError> {
     let sources = store.list_sources()?.into_iter().filter(|(_, s)| s.workspace.as_deref() == Some(name));
-    let mut out: Vec<String> = sources.map(|(d, s)| format!("source {d}/{}", s.label())).collect();
+    let mut out: Vec<String> = sources.map(|(d, s)| format!("source {}/{}", store.docket_label(&d), s.label())).collect();
     out.extend(open_items(store, name)?.into_iter().map(|i| format!("item \"{}\"", i.title)));
     Ok(out)
 }

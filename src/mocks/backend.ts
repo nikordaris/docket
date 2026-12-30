@@ -14,7 +14,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type PluginKind, type Root } from "../lib/api";
 import { HOME, defaultState, emptyFlow, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
-import { titleOf } from "../lib/names";
+import { docketTitle, titleOf } from "../lib/names";
 import { removalOf } from "../lib/removeSource";
 import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
@@ -53,7 +53,7 @@ const agentUses = (s: State, name: string) => s.workspaces.filter((w) => Object.
 /** What's made from a plugin, as `plugin::used_by`. */
 const pluginUses = (s: State, kind: PluginKind, id: string) =>
   kind === "source"
-    ? s.sources.filter((x) => x.plugin === id).map((x) => `source ${x.docket}/${titleOf(x)}`)
+    ? s.sources.filter((x) => x.plugin === id).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`)
     : s.workspaces.filter((w) => w.plugin === id).map((w) => `workspace ${titleOf(w)}`);
 /** A new name's id and title, as `names.rs`: refused when `others` has one called that. */
 const named = (typed: string, others: { name: string; title?: string }[]) => {
@@ -68,7 +68,7 @@ const rename = <T extends { name: string; title?: string }>(it: T, typed: string
   it.title = typed === it.name ? undefined : (title ?? typed);
 };
 /** What uses a workspace, as `workspace::used_by`. */
-const usesOf = (s: State, name: string) => s.sources.filter((x) => x.workspace === name).map((x) => `source ${x.docket}/${titleOf(x)}`);
+const usesOf = (s: State, name: string) => s.sources.filter((x) => x.workspace === name).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`);
 const sourceOf = (s: State, docket: string, name: string) => {
   const x = s.sources.find((y) => y.docket === docket && y.name === name);
   if (!x) throw new Error(`no source ${docket}/${name}`);
@@ -374,7 +374,7 @@ export const handlers = {
     s.plugins[kind as PluginKind] = s.plugins[kind as PluginKind].filter((p) => p.id !== id);
     changed("sources-changed");
   },
-  listSources: (_a, s) => structuredClone(s.sources.map((x) => ({ ...x, workspaceTitle: s.workspaces.find((w) => w.name === x.workspace)?.title }))),
+  listSources: (_a, s) => structuredClone(s.sources.map((x) => ({ ...x, docketTitle: s.dockets.find((d) => d.name === x.docket)?.title, workspaceTitle: s.workspaces.find((w) => w.name === x.workspace)?.title }))),
   createSource: ({ docket, title, plugin, config, workspace }, s) => {
     const id = named(title, s.sources.filter((x) => x.docket === docket));
     s.sources.push({
@@ -425,8 +425,16 @@ export const handlers = {
     changed("sources-changed");
   },
   listDockets: (_a, s) => structuredClone(s.dockets),
-  createDocket: ({ name }, s) => {
-    s.dockets.push({ name });
+  createDocket: ({ title }, s) => {
+    const id = named(title, s.dockets);
+    s.dockets.push(id);
+    changed("dockets-changed");
+    return id.name;
+  },
+  renameDocket: ({ name, title }, s) => {
+    const d = s.dockets.find((x) => x.name === name);
+    if (!d) throw new Error(`no docket ${name}`);
+    rename(d, title, s.dockets);
     changed("dockets-changed");
   },
   deleteDocket: ({ name }, s) => {

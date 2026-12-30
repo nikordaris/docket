@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { ask } from "./lib/ask";
-import { NAME_RE } from "./Plugins";
+import { MAX_TITLE, titleOf } from "./lib/names";
+import { EditConfig } from "./Plugins";
 import { SourcesTable } from "./Sources";
 
-/** The form to make a docket. */
+/** The form to make a docket. Any name will do; `onCreated` gets the id made from it. */
 export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: string) => void; onCancel: () => void }) {
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -23,18 +24,17 @@ export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: strin
         <div className="form">
           <label>
             Name
-            <input autoFocus value={newName} placeholder="e.g. docket" onChange={(e) => setNewName(e.target.value.trim())} />
+            <input autoFocus value={newName} maxLength={MAX_TITLE} placeholder="e.g. My reviews" onChange={(e) => setNewName(e.target.value)} />
           </label>
         </div>
-        {newName && !NAME_RE.test(newName) && <p className="warn">Lowercase letters, digits and dashes, starting with a letter.</p>}
         <div className="review-actions">
           <button
             className="primary"
-            disabled={!NAME_RE.test(newName)}
+            disabled={!newName.trim()}
             onClick={() =>
               api
-                .createDocket(newName)
-                .then(() => onCreated(newName))
+                .createDocket(newName.trim())
+                .then(onCreated)
                 .catch((e) => setError(String(e)))
             }
           >
@@ -64,6 +64,7 @@ export function DocketPage({
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
 
   const load = useCallback(() => {
     api.listDockets().then(setDockets);
@@ -77,6 +78,7 @@ export function DocketPage({
   }, [load]);
   useEffect(() => {
     setError(null);
+    setRenaming(false);
   }, [name]);
 
   const fail = (e: unknown) => setError(String(e));
@@ -109,14 +111,17 @@ export function DocketPage({
   return (
     <div className="page">
       <div className="sources-head">
-        <h2>{w.name}</h2>
+        <h2>{titleOf(w)}</h2>
         <div className="actions">
           <button onClick={() => onOpen({ kind: "source", docket: w.name, name: null })}>Add source</button>
+          <button disabled={renaming} onClick={() => setRenaming(true)}>
+            Rename
+          </button>
           <button
             onClick={async () => {
               if (
                 await ask(
-                  `Delete docket ${w.name}? This removes every item in it (with notes), its sources, and its folder. Their worktrees go too; workspaces stay.`,
+                  `Delete docket ${titleOf(w)}? This removes every item in it (with notes), its sources, and its folder. Their worktrees go too; workspaces stay.`,
                   "Delete",
                 )
               )
@@ -128,6 +133,25 @@ export function DocketPage({
         </div>
       </div>
       {error && <p className="error">{error}</p>}
+      {renaming && (
+        <EditConfig
+          title={`Rename ${titleOf(w)}`}
+          name={titleOf(w)}
+          fields={[]}
+          config={{}}
+          onSave={(title) => {
+            setError(null);
+            return api
+              .renameDocket(w.name, title)
+              .then(() => {
+                setRenaming(false);
+                load();
+              })
+              .catch(fail);
+          }}
+          onCancel={() => setRenaming(false)}
+        />
+      )}
       <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to set up its sources.</p>
       <div className="stats">
         {stats.map(([label, n]) => (

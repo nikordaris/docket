@@ -289,7 +289,11 @@ pub enum WorkspaceStatus {
 /// sources that fill it are in `sources.json` next to it ([`SourcesFile`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocketRecord {
+    /// Its id and folder name.
     pub name: String,
+    /// What the user calls it, when that isn't `name` (see `names.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// `dockets/<name>/sources.json`: what fills the docket. Names are unique within it.
@@ -340,6 +344,13 @@ pub struct SourceRecord {
     /// The workspace its items are worked in. Sources in different dockets can share one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+}
+
+impl DocketRecord {
+    /// What to show the user.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
 }
 
 impl WorkspaceRecord {
@@ -645,7 +656,7 @@ impl Store {
             }
             for ws in &targets {
                 if self.read_docket(ws)?.is_none() {
-                    self.write_docket(&DocketRecord { name: ws.clone() })?;
+                    self.write_docket(&DocketRecord { name: ws.clone(), title: None })?;
                 }
                 let mut f = self.read_sources(ws)?;
                 if !f.sources.iter().any(|s| s.name == rec.name) {
@@ -922,6 +933,11 @@ impl Store {
     }
 
     /// Every readable docket, by name.
+    /// What the user calls docket `name`; the name itself if it's gone.
+    pub fn docket_label(&self, name: &str) -> String {
+        self.read_docket(name).ok().flatten().map_or_else(|| name.to_string(), |d| d.label().to_string())
+    }
+
     pub fn list_dockets(&self) -> io::Result<Vec<DocketRecord>> {
         let mut out = Vec::new();
         let Ok(rd) = fs::read_dir(self.dockets_dir()) else {

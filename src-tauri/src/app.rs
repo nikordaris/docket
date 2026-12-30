@@ -435,6 +435,7 @@ impl Inner {
             out.push(SourceInfo {
                 plugin_ready: m.is_some() && self.store.is_enabled_of(PluginKind::Source, &record.plugin).unwrap_or(false),
                 interval_seconds: m.and_then(|m| m.interval_seconds),
+                docket_title: self.store.read_docket(&docket).ok().flatten().and_then(|d| d.title),
                 workspace_title: workspaces.iter().find(|w| Some(&w.name) == record.workspace.as_ref()).and_then(|w| w.title.clone()),
                 status: self.status.lock().unwrap().get(&source_key(&docket, &record.name)).cloned().unwrap_or_default(),
                 docket,
@@ -1269,6 +1270,9 @@ pub struct SourceInfo {
     pub docket: String,
     #[serde(flatten)]
     pub record: SourceRecord,
+    /// What the user calls its docket, when that isn't the docket's `name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docket_title: Option<String>,
     /// What the user calls its workspace, when that isn't the workspace's `name`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_title: Option<String>,
@@ -1334,10 +1338,17 @@ pub fn list_dockets(state: State<AppState>) -> Result<Vec<DocketRecord>, String>
     state.0.store.list_dockets().map_err(err)
 }
 
-/// Make an empty docket.
+/// Make an empty docket called `title`. Returns its `name`, the id made from the title.
 #[tauri::command]
-pub fn create_docket(state: State<AppState>, name: String) -> Result<(), String> {
-    docket::create(&state.0.store, &name).map(|_| ()).map_err(err)
+pub fn create_docket(state: State<AppState>, title: String) -> Result<String, String> {
+    docket::create(&state.0.store, &title).map(|r| r.name).map_err(err)
+}
+
+/// Call a docket something else; its `name` stays.
+#[tauri::command]
+pub fn rename_docket(state: State<AppState>, name: String, title: String) -> Result<(), String> {
+    check_id(&name)?;
+    docket::rename(&state.0.store, &name, &title).map(|_| ()).map_err(err)
 }
 
 /// Delete a docket with its items and sources. Workspaces stay. Refused while any of its items

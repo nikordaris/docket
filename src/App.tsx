@@ -23,7 +23,7 @@ import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import { docketVisible } from "./lib/files";
 import { docketDot } from "./lib/dots";
-import type { Named } from "./lib/names";
+import { docketTitle, titleOf, type Named } from "./lib/names";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
@@ -128,8 +128,8 @@ export default function App() {
   const [docketList, setDockets] = useState<Docket[] | null>(null);
   /** Each docket's status dot, from its sources' workspaces. */
   const [dots, setDots] = useState<Record<string, string>>({});
-  /** What the sources and workspaces are called, for tabs and the queue. */
-  const [named, setNamed] = useState<Named>({ sources: [], workspaces: [] });
+  /** What the dockets, sources and workspaces are called, for tabs and the queue. */
+  const [named, setNamed] = useState<Named>({ dockets: [], sources: [], workspaces: [] });
   const dockets = docketList ?? [];
   /** The current docket (kept across restarts): a name, or old items in none. */
   const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
@@ -140,7 +140,7 @@ export default function App() {
   const hasNone = items.some((i) => !i.docket);
   // None picked, or a deleted one, falls back to the first docket once dockets have loaded, and to
   // `ALL_DOCKETS` when there are none. Until they load, the pick stands.
-  const firstDocket = [...dockets].sort((a, b) => a.name.localeCompare(b.name))[0]?.name ?? ALL_DOCKETS;
+  const firstDocket = [...dockets].sort((a, b) => titleOf(a).localeCompare(titleOf(b)))[0]?.name ?? ALL_DOCKETS;
   const docket =
     docketPick === NO_DOCKET && hasNone
       ? NO_DOCKET
@@ -292,7 +292,7 @@ export default function App() {
     Promise.all([api.listDockets(), api.listSources(), api.listWorkspaces()])
       .then(([ds, sources, workspaces]) => {
         setDots(Object.fromEntries(ds.map((d) => [d.name, docketDot(d.name, sources, workspaces)])));
-        setNamed({ sources, workspaces });
+        setNamed({ dockets: ds, sources, workspaces });
       })
       .catch(() => {});
   }, []);
@@ -376,7 +376,7 @@ export default function App() {
       (b?.dirs.length
         ? `This deletes the item's working folders:\n${b.dirs.join("\n")}\n\nUncommitted changes there will be lost. Commits stay on their branch.\n\n`
         : "") +
-      (b ? `The item stays in docket ${b.name} with its notes, brief, plan and review. Opening a session again prepares its folders fresh.` : "Its notes, brief, plan and review are kept.");
+      (b ? `The item stays in docket ${docketTitle(dockets, b.name)} with its notes, brief, plan and review. Opening a session again prepares its folders fresh.` : "Its notes, brief, plan and review are kept.");
     if (!(await ask(msg, b?.dirs.length ? "End and delete" : "End session"))) return;
     const slug = item.slug;
     await whileEnding(slug, async () => {
@@ -461,7 +461,7 @@ export default function App() {
         )}
         {it.docket ? (
           <p className="hint">
-            Runs in docket <strong>{it.docket.name}</strong> · <code>{it.docket.cwd}</code>
+            Runs in docket <strong>{docketTitle(dockets, it.docket.name)}</strong> · <code>{it.docket.cwd}</code>
             {it.docket.dirs.length === 0 && " · its workspace prepares what it needs (e.g. a worktree) when the session starts"}
             {it.docket.dirs.length > 0 && (
               <>

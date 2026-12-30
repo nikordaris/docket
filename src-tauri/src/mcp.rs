@@ -270,7 +270,12 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     obj(json!({}), &[]),
                 ),
                 tool("list_dockets", "Every docket.", obj(json!({}), &[])),
-                tool("create_docket", "Make an empty docket.", obj(json!({ "name": name.clone() }), &["name"])),
+                tool("create_docket", "Make an empty docket.", obj(json!({ "title": title.clone() }), &["title"])),
+                tool(
+                    "rename_docket",
+                    "Call a docket something else.",
+                    on_docket(json!({ "title": new_title.clone() }), &["title"]),
+                ),
                 tool(
                     "list_items",
                     "A docket's items, newest first, without their payloads.",
@@ -680,7 +685,8 @@ pub fn call(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Re
         "get_item" => get_item(inner, &slug()?),
         "get_focus" => get_focus(inner),
         "list_dockets" => to_value(inner.store.list_dockets().map_err(|e| e.to_string())?),
-        "create_docket" => to_value(crate::docket::create(&inner.store, &str_arg(args, "name")?).map_err(|e| e.to_string())?),
+        "create_docket" => to_value(crate::docket::create(&inner.store, &str_arg(args, "title")?).map_err(|e| e.to_string())?),
+        "rename_docket" => to_value(crate::docket::rename(&inner.store, &docket()?, &str_arg(args, "title")?).map_err(|e| e.to_string())?),
         "message_item" => {
             let slug = slug()?;
             message_item(&inner.herdr(), &slug, &str_arg(args, "text")?)?;
@@ -1478,12 +1484,14 @@ mod tests {
     fn it_lists_and_makes_dockets() {
         let (_t, inner) = setup();
         let o = Caller::Orchestrator;
-        call(&inner, &o, "create_docket", &json!({ "name": "home" })).unwrap();
+        call(&inner, &o, "create_docket", &json!({ "title": "home" })).unwrap();
         let all = call(&inner, &o, "list_dockets", &json!({})).unwrap();
         let mut names: Vec<&str> = all.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["home", "ops", "web"]);
-        assert!(call(&inner, &o, "create_docket", &json!({ "name": "home" })).is_err());
+        assert!(call(&inner, &o, "create_docket", &json!({ "title": "home" })).is_err());
+        let r = call(&inner, &o, "rename_docket", &json!({ "docket": "home", "title": "Around the house" })).unwrap();
+        assert_eq!((&r["name"], &r["title"]), (&json!("home"), &json!("Around the house")));
     }
 
     #[test]

@@ -21,8 +21,9 @@ describe("content tabs", () => {
   it("labels items by title and pages by name", () => {
     expect(tabLabel(itemTab("issues-1"), [item()], "\0")).toBe("Fix it");
     expect(tabLabel("source:web:gh", [], "\0")).toBe("Source · gh");
-    const named = { sources: [{ docket: "web", name: "gh", title: "My PRs" }], workspaces: [{ name: "app", title: "Web app" }] } as unknown as Named;
+    const named = { dockets: [{ name: "web", title: "The web" }], sources: [{ docket: "web", name: "gh", title: "My PRs" }], workspaces: [{ name: "app", title: "Web app" }] } as unknown as Named;
     expect(tabLabel("source:web:gh", [], "\0", named)).toBe("Source · My PRs");
+    expect(tabLabel(docketTab("web"), [], "\0", named)).toBe("The web");
     expect(tabLabel("source:ops:gh", [], "\0", named)).toBe("Source · gh");
     expect(tabLabel("workspace:app", [], "\0", named)).toBe("Workspace · Web app");
     expect(tabLabel(docketTab(""), [], "\0")).toBe("All dockets");
