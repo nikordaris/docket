@@ -123,6 +123,7 @@ fn new_workspace(store: &Store, d: &str, want: &str, i: Option<&Instance>, build
         None => (WorkspaceStatus::Ready, None),
     };
     let rec = WorkspaceRecord {
+        title: None,
         name: name.clone(),
         plugin: i.map(|i| i.plugin.clone()),
         config: i.map(|i| i.config.clone()).unwrap_or_default(),

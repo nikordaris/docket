@@ -428,12 +428,14 @@ impl Inner {
     }
 
     pub fn source_infos(&self) -> Result<Vec<SourceInfo>, String> {
+        let workspaces = self.store.list_workspaces().map_err(err)?;
         let mut out = Vec::new();
         for (docket, record) in self.store.list_sources().map_err(err)? {
             let m = source::load_manifest(&self.store.source_plugin_dir(&record.plugin)).ok();
             out.push(SourceInfo {
                 plugin_ready: m.is_some() && self.store.is_enabled_of(PluginKind::Source, &record.plugin).unwrap_or(false),
                 interval_seconds: m.and_then(|m| m.interval_seconds),
+                workspace_title: workspaces.iter().find(|w| Some(&w.name) == record.workspace.as_ref()).and_then(|w| w.title.clone()),
                 status: self.status.lock().unwrap().get(&source_key(&docket, &record.name)).cloned().unwrap_or_default(),
                 docket,
                 record,
@@ -446,18 +448,30 @@ impl Inner {
     pub fn create_source(
         self: &Arc<Self>,
         ws: &str,
-        name: &str,
+        title: &str,
         plugin: &str,
         config: &BTreeMap<String, String>,
         workspace: Option<&str>,
     ) -> Result<SourceRecord, String> {
-        check_names(ws, name)?;
+        check_id(ws)?;
         check_id(plugin)?;
-        let rec = docket::add_source(&self.store, ws, name, plugin, config.clone(), workspace).map_err(err)?;
+        let rec = docket::add_source(&self.store, ws, title, plugin, config.clone(), workspace).map_err(err)?;
         let s = self.clone();
-        let (w, n) = (ws.to_string(), name.to_string());
+        let (w, n) = (ws.to_string(), rec.name.clone());
         std::thread::spawn(move || s.sync_one(&w, &n));
         Ok(rec)
+    }
+
+    /// Call a source something else; its id stays.
+    pub fn rename_source(&self, ws: &str, name: &str, title: &str) -> Result<SourceRecord, String> {
+        check_names(ws, name)?;
+        docket::rename_source(&self.store, ws, name, title).map_err(err)
+    }
+
+    /// Call a workspace something else; its id stays.
+    pub fn rename_workspace(&self, name: &str, title: &str) -> Result<WorkspaceRecord, String> {
+        check_id(name)?;
+        workspace::rename(&self.store, name, title).map_err(err)
     }
 
     /// Change some of a source's settings; the whole result is checked against its plugin.
@@ -546,10 +560,10 @@ impl Inner {
 
     /// Check and record a workspace, then run its plugin's (slow) `add` in the background. Progress
     /// shows up in `workspace.json` and the `dockets-changed` event.
-    pub fn create_workspace(self: &Arc<Self>, name: &str, plugin: &str, config: BTreeMap<String, String>) -> Result<WorkspaceRecord, String> {
+    pub fn create_workspace(self: &Arc<Self>, title: &str, plugin: &str, config: BTreeMap<String, String>) -> Result<WorkspaceRecord, String> {
         check_id(plugin)?;
-        let rec = workspace::begin_add(&self.store, name, plugin, config).map_err(err)?;
-        self.set_up(name);
+        let rec = workspace::begin_add(&self.store, title, plugin, config).map_err(err)?;
+        self.set_up(&rec.name);
         Ok(rec)
     }
 
@@ -1255,6 +1269,9 @@ pub struct SourceInfo {
     pub docket: String,
     #[serde(flatten)]
     pub record: SourceRecord,
+    /// What the user calls its workspace, when that isn't the workspace's `name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_title: Option<String>,
     /// The plugin is installed, valid and enabled.
     pub plugin_ready: bool,
     pub interval_seconds: Option<u64>,
@@ -1266,17 +1283,24 @@ pub fn list_sources(state: State<AppState>) -> Result<Vec<SourceInfo>, String> {
     state.0.source_infos()
 }
 
-/// Add a source to a docket from an enabled source plugin, then sync it in the background.
+/// Add a source called `title` to a docket from an enabled source plugin, then sync it in the
+/// background. Returns its `name`, the id made from the title.
 #[tauri::command]
 pub fn create_source(
     state: State<AppState>,
     docket: String,
-    name: String,
+    title: String,
     plugin: String,
     config: BTreeMap<String, String>,
     workspace: Option<String>,
-) -> Result<(), String> {
-    state.0.create_source(&docket, &name, &plugin, &config, workspace.as_deref()).map(|_| ())
+) -> Result<String, String> {
+    state.0.create_source(&docket, &title, &plugin, &config, workspace.as_deref()).map(|r| r.name)
+}
+
+/// Call a source something else; its `name` stays.
+#[tauri::command]
+pub fn rename_source(state: State<AppState>, docket: String, name: String, title: String) -> Result<(), String> {
+    state.0.rename_source(&docket, &name, &title).map(|_| ())
 }
 
 /// The workspace a source's items are worked in (none: only a folder for notes).
@@ -1364,10 +1388,17 @@ pub fn list_workspaces(state: State<AppState>) -> Result<Vec<WorkspaceInfo>, Str
     state.0.workspace_infos()
 }
 
-/// Record a workspace, then run its plugin's (slow) `add` in the background.
+/// Record a workspace called `title`, then run its plugin's (slow) `add` in the background. Returns its
+/// `name`, the id made from the title.
 #[tauri::command]
-pub fn create_workspace(state: State<AppState>, name: String, plugin: String, config: BTreeMap<String, String>) -> Result<(), String> {
-    state.0.create_workspace(&name, &plugin, config).map(|_| ())
+pub fn create_workspace(state: State<AppState>, title: String, plugin: String, config: BTreeMap<String, String>) -> Result<String, String> {
+    state.0.create_workspace(&title, &plugin, config).map(|r| r.name)
+}
+
+/// Call a workspace something else; its `name` stays.
+#[tauri::command]
+pub fn rename_workspace(state: State<AppState>, name: String, title: String) -> Result<(), String> {
+    state.0.rename_workspace(&name, &title).map(|_| ())
 }
 
 #[tauri::command]
@@ -1571,6 +1602,7 @@ mod tests {
         let sources = crate::store::SourcesFile {
             sources: vec![crate::store::SourceRecord {
                 name: "gh".into(),
+                title: None,
                 plugin: "github".into(),
                 config: [("repo".to_string(), repo), ("events".to_string(), "pr-all,issue-all".to_string())].into(),
                 paused: false,

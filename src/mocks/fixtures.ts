@@ -297,6 +297,7 @@ export function defaultState(): State {
     workspaces: [
       workspace("api", "git", { repo: "acme/api" }, { status: "creating" }),
       workspace("design-system", "git", { repo: "acme/design-system" }, {
+        title: "Design system",
         status: "error",
         error: "git clone failed: Repository not found (acme/design-system)",
       }),
@@ -310,7 +311,7 @@ export function defaultState(): State {
     ],
     sources: [
       source(web, "web-app", { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { lastSync: NOW - 4 * 60_000, report: { added: 2, updated: 3, closed: 1 } }),
-      source(web, "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { paused: true, lastSync: NOW - 26 * 3600_000 }),
+      source(web, "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { title: "Design reviews", paused: true, lastSync: NOW - 26 * 3600_000 }),
       source(api, "api", { repo: "acme/api", events: "pr-all" }, { lastSync: NOW - 9 * 60_000, error: "gh: HTTP 502 from api.github.com (retrying in 5m)" }),
     ],
     plugins: {
@@ -482,11 +483,12 @@ function source(
   docket: string,
   name: string,
   config: Record<string, string>,
-  o: { paused?: boolean; lastSync?: number; error?: string; report?: { added: number; updated: number; closed: number } } = {},
+  o: { title?: string; paused?: boolean; lastSync?: number; error?: string; report?: { added: number; updated: number; closed: number } } = {},
 ): SourceInfo {
   return {
     docket,
     name,
+    title: o.title,
     plugin: "github",
     config,
     workspace: name === "design-reviews" ? "design-system" : name,

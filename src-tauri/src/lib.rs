@@ -10,6 +10,7 @@
 //! - [`orchestrator`]: the app-wide chat, the one app-level session.
 //! - [`agent`]: the agents item sessions run.
 //! - [`workspace`]: a repo and how items are worked in it; [`migrate`] moves older dockets to it.
+//! - [`names`]: what people call workspaces and sources, and the ids made from that.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`update`]: updating an installed app from `main`.
@@ -38,6 +39,7 @@ pub mod docket;
 pub mod configfile;
 pub mod events;
 pub mod migrate;
+pub mod names;
 pub mod workspace;
 
 use std::sync::mpsc;
@@ -163,6 +165,7 @@ pub fn run() {
             app::disable_plugin,
             app::list_sources,
             app::create_source,
+            app::rename_source,
             app::update_source_config,
             app::update_workspace_config,
             app::set_source_paused,
@@ -173,6 +176,7 @@ pub fn run() {
             app::delete_docket,
             app::list_workspaces,
             app::create_workspace,
+            app::rename_workspace,
             app::retry_workspace,
             app::set_workspace_agents,
             app::remove_workspace,

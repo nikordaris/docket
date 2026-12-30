@@ -25,13 +25,21 @@ export const Source: Story = {
 };
 export const SourceSyncError: Story = { render: () => <SourcePage docket="api" name="api" onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
 export const NewSource: Story = { render: () => <SourcePage docket="web-app" name={null} onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
+/** Any name will do: the id comes from it. */
+export const NewSourceNamed: Story = {
+  ...NewSource,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.type(await c.findByLabelText("Name"), "Design PRs & issues");
+  },
+};
 /** Editing a source, with the workspace its items are worked in. */
 export const SourceEdit: Story = {
   render: () => <SourcePage docket="web-app" name="web-app" onOpen={fn()} onDocket={fn()} onGone={fn()} />,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(await c.findByRole("button", { name: "Edit" }));
-    await c.findByRole("option", { name: "design-system" });
+    await c.findByRole("option", { name: "Design system" });
   },
 };
 export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onFile={fn()} onGone={fn()} /> };

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Item } from "./lib/api";
+import type { Item, SourceInfo } from "./lib/api";
 
 const api = vi.hoisted(() => ({ setStatus: vi.fn(async () => {}), setUserTags: vi.fn() }));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
@@ -127,6 +127,15 @@ describe("Queue status", () => {
     expect(titles()).toEqual(["Item z"]);
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
     expect(titles()).toHaveLength(5);
+  });
+
+  it("shows and filters by what sources are called", () => {
+    const sources = [{ docket: "web", name: mixed[0].source, title: "My PRs" }] as SourceInfo[];
+    render(<Queue items={mixed} sources={sources} dockets={[{ name: "web" }]} docket="web" onDocket={vi.fn()} selected={null} home={false} onSelect={vi.fn()} />);
+    const shown = titles().length;
+    expect(screen.getAllByText("My PRs", { selector: ".src" })).toHaveLength(shown);
+    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "My PRs" } });
+    expect(titles()).toHaveLength(shown);
   });
 
   it("badges the status, and a source close separately", () => {

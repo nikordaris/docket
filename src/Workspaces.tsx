@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Page, type PluginInfo, type Workspace } from "./lib/api";
 import { workspaceDot } from "./lib/dots";
+import { titleOf } from "./lib/names";
 import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
 import { StageAgents } from "./Agents";
@@ -25,7 +26,7 @@ function useWorkspaces() {
 }
 
 const removeWorkspace = (w: Workspace) =>
-  removeUnused("workspace", w.name, w.usedBy, "This deletes its folder: its rules and skills, and any clone in it.", () => api.removeWorkspace(w.name));
+  removeUnused("workspace", titleOf(w), w.usedBy, "This deletes its folder: its rules and skills, and any clone in it.", () => api.removeWorkspace(w.name));
 
 /** The events a workspace can handle its own way, by skill (`docs/lifecycle.md`). */
 const EVENT_SKILLS = [
@@ -74,9 +75,9 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
             <NewFromPlugin
               title="New workspace"
               plugins={plugins}
-              namePlaceholder="e.g. web, api"
+              namePlaceholder="e.g. Web app"
               submitLabel="Add"
-              onCreate={(n, plugin, config) => run(api.createWorkspace(n, plugin, config).then(() => setAdding(false)))}
+              onCreate={(title, plugin, config) => run(api.createWorkspace(title, plugin, config).then(() => setAdding(false)))}
               onCancel={() => setAdding(false)}
             />
           ) : (
@@ -103,7 +104,7 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
                   <td>
                     <button className="link row-name" onClick={() => onOpen({ kind: "workspace", name: w.name })}>
                       <span className={`dot ${workspaceDot(w)}`} />
-                      <strong>{w.name}</strong>
+                      <strong>{titleOf(w)}</strong>
                     </button>
                     <div className="muted">{plugin?.name ?? w.plugin ?? "Rules only"}</div>
                   </td>
@@ -164,10 +165,10 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
   return (
     <div className="page">
       <div className="sources-head">
-        <h2>{w.name}</h2>
+        <h2>{titleOf(w)}</h2>
         <div className="actions">
           {w.status === "error" && <button onClick={() => run(api.retryWorkspace(w.name))}>Retry</button>}
-          <button disabled={editing || !plugin || w.status === "creating"} onClick={() => setEditing(true)}>
+          <button disabled={editing || (!!w.plugin && !plugin) || w.status === "creating"} onClick={() => setEditing(true)}>
             Edit
           </button>
           {w.status !== "creating" && (
@@ -185,13 +186,21 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
         </div>
       </div>
       {error && <p className="error">{error}</p>}
-      {editing && plugin && (
+      {editing && (plugin || !w.plugin) && (
         <EditConfig
-          title={`Edit ${w.name}`}
-          fields={plugin.config}
+          title={`Edit ${titleOf(w)}`}
+          name={titleOf(w)}
+          fields={plugin?.config ?? []}
           config={w.config}
-          note="Its checkout was set up from these settings, so saving new ones deletes it (clones and worktrees included) and sets it up again. Its rules and skills stay. Not while an item in it has a Claude session."
-          onSave={(config) => run(api.updateWorkspaceConfig(w.name, config).then(() => setEditing(false)))}
+          note={plugin && "Its checkout was set up from these settings, so changing them (not its name) deletes it (clones and worktrees included) and sets it up again. Its rules and skills stay. Not while an item in it has a Claude session."}
+          onSave={(title, config, changed) =>
+            run(
+              (title === titleOf(w) ? Promise.resolve() : api.renameWorkspace(w.name, title))
+                // Not for a new name alone: it can set the checkout up again.
+                .then(() => (changed ? api.updateWorkspaceConfig(w.name, config) : undefined))
+                .then(() => setEditing(false)),
+            )
+          }
           onCancel={() => setEditing(false)}
         />
       )}
@@ -262,7 +271,7 @@ export function WorkspacePicker({ value, onChange }: { value: string | null; onC
         <option value="">None: each item gets only its own folder</option>
         {workspaces?.map((w) => (
           <option key={w.name} value={w.name}>
-            {w.name}
+            {titleOf(w)}
           </option>
         ))}
       </select>

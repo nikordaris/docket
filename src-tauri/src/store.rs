@@ -302,7 +302,11 @@ pub struct SourcesFile {
 /// `workspaces/<name>/workspace.json`: a repo and how Docket works in it (see `workspace.rs`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceRecord {
+    /// Its id and folder name.
     pub name: String,
+    /// What the user calls it, when that isn't `name` (see `names.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The workspace plugin that sets up its `checkout/`. `None`: no repo, only guidance and agents
     /// (what an edited docket without one became).
     #[serde(default)]
@@ -322,7 +326,11 @@ pub struct WorkspaceRecord {
 /// in that docket's `sources.json`; its items go in that docket.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRecord {
+    /// Its id, unique within the docket.
     pub name: String,
+    /// What the user calls it, when that isn't `name` (see `names.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub plugin: String,
     #[serde(default)]
     pub config: BTreeMap<String, String>,
@@ -332,6 +340,20 @@ pub struct SourceRecord {
     /// The workspace its items are worked in. Sources in different dockets can share one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+}
+
+impl WorkspaceRecord {
+    /// What to show the user.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl SourceRecord {
+    /// What to show the user.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// The two kinds of user-reviewed plugin folders.

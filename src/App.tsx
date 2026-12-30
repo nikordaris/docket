@@ -23,6 +23,7 @@ import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import { docketVisible } from "./lib/files";
 import { docketDot } from "./lib/dots";
+import type { Named } from "./lib/names";
 import { back as histBack, canBack, canForward, current as currentNav, forward as histForward, replace as histReplace, start, visit, type History, type Nav } from "./lib/history";
 import "./App.css";
 
@@ -127,6 +128,8 @@ export default function App() {
   const [docketList, setDockets] = useState<Docket[] | null>(null);
   /** Each docket's status dot, from its sources' workspaces. */
   const [dots, setDots] = useState<Record<string, string>>({});
+  /** What the sources and workspaces are called, for tabs and the queue. */
+  const [named, setNamed] = useState<Named>({ sources: [], workspaces: [] });
   const dockets = docketList ?? [];
   /** The current docket (kept across restarts): a name, or old items in none. */
   const [docketPick, setDocketPick] = useState(() => localStorage.getItem("docket.docket") ?? ALL_DOCKETS);
@@ -287,7 +290,10 @@ export default function App() {
   }, []);
   const loadDots = useCallback(() => {
     Promise.all([api.listDockets(), api.listSources(), api.listWorkspaces()])
-      .then(([ds, sources, workspaces]) => setDots(Object.fromEntries(ds.map((d) => [d.name, docketDot(d.name, sources, workspaces)]))))
+      .then(([ds, sources, workspaces]) => {
+        setDots(Object.fromEntries(ds.map((d) => [d.name, docketDot(d.name, sources, workspaces)])));
+        setNamed({ sources, workspaces });
+      })
       .catch(() => {});
   }, []);
   useEffect(loadDots, [loadDots]);
@@ -587,7 +593,7 @@ export default function App() {
     gridTemplateAreas: shellOn ? `${row("viewer")} ${row("shell")}` : row("viewer"),
   };
   const maxSide = Math.max(240, Math.round(window.innerWidth * 0.6));
-  const title = nav.ctx ? tabLabel(nav.ctx, items, NO_DOCKET) : "Docket";
+  const title = nav.ctx ? tabLabel(nav.ctx, items, NO_DOCKET, named) : "Docket";
   const navProps = { canBack: canBack(hist), canForward: canForward(hist), back: goBack, forward: goForward };
   /** What a tab shows. Only the active one renders. */
   const renderTab = (id: string): ReactNode => {
@@ -636,7 +642,7 @@ export default function App() {
       </div>
     );
   };
-  const contentTabs: ContentTab[] = openTabs.map((id) => ({ id, label: tabLabel(id, items, NO_DOCKET), render: () => renderTab(id) }));
+  const contentTabs: ContentTab[] = openTabs.map((id) => ({ id, label: tabLabel(id, items, NO_DOCKET, named), render: () => renderTab(id) }));
   const triageCount = items.filter((i) => i.status === "triage").length;
   const activeCount = items.filter((i) => isActive(i.status)).length;
 
@@ -654,7 +660,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        <Queue items={items} dockets={dockets} dots={dots} docket={docket} states={agentStates} progress={progress} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
+        <Queue items={items} dockets={dockets} dots={dots} sources={named.sources} docket={docket} states={agentStates} progress={progress} showFilters={filtersOpen} onDocket={openDocket} home={!inItem} selected={inItem ? slug : null} onSelect={openItem} />
         <div className="bar bottom">
           <span className="muted">
             {triageCount} to triage · {activeCount} active

@@ -1,10 +1,10 @@
 //! Workspaces: a repo and how Docket works in it. One workspace serves sources in any docket.
 //!
-//! `workspaces/<name>/` holds:
+//! `workspaces/<name>/` (`name` is an id made from what the user calls it, see `names.rs`) holds:
 //!
 //! | Path | What it is |
 //! | --- | --- |
-//! | `workspace.json` | Docket's record: the workspace plugin, its config and status, and the agent for each stage |
+//! | `workspace.json` | Docket's record: what the user calls it, the workspace plugin, its config and status, and the agent for each stage |
 //! | `checkout/` | the plugin's own folder (git: the clone and one worktree per item) |
 //! | `settings.json` | permission rules and other Claude settings, layered on the agent's |
 //! | `AGENTS.md` | guidance for every session here |
@@ -48,6 +48,7 @@
 //! a session starts, and the session can't edit them (`hooks.rs`).
 use crate::agent::{self, Agent};
 use crate::docket::{DocketError, Prepared, PrepareOutput, load_manifest, valid_name};
+use crate::names;
 use crate::plugin;
 use crate::source::{self, Limits, Program};
 use crate::store::{ItemRecord, PluginKind, Store, WorkspaceRecord, WorkspaceStatus, write_atomic};
@@ -131,20 +132,24 @@ pub(crate) fn write_new(store: &Store, rec: &WorkspaceRecord) -> io::Result<()> 
     store.write_workspace(rec)
 }
 
-/// Check the request and record the workspace as `creating`. Fast; call [`add`] next.
-pub fn begin_add(store: &Store, name: &str, plugin: &str, config: BTreeMap<String, String>) -> Result<WorkspaceRecord, DocketError> {
-    if !valid_name(name) {
-        return Err(DocketError::BadName(name.into()));
-    }
+/// Check the request and record a workspace called `title` as `creating`, its id made from the title.
+/// Fast; call [`add`] with the record's `name` next.
+pub fn begin_add(store: &Store, title: &str, plugin: &str, config: BTreeMap<String, String>) -> Result<WorkspaceRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
     let m = load_manifest(&store.workspace_plugin_dir(plugin))?;
     if !store.is_enabled_of(PluginKind::Workspace, plugin)? {
         return Err(DocketError::Disabled(plugin.into()));
     }
     let config = plugin::normalize_config(&m, &config).map_err(DocketError::Config)?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    claim_dir(store, name)?;
+    check_title(store, &title, None)?;
+    // A link there is an old docket's, which the new workspace takes over (`claim_dir`).
+    let taken = |id: &str| fs::symlink_metadata(store.workspace_dir(id)).is_ok_and(|m| !m.file_type().is_symlink());
+    let name = names::id_for(&title, "workspace", taken);
+    claim_dir(store, &name)?;
     let rec = WorkspaceRecord {
-        name: name.into(),
+        title: names::title_for(&title, &name),
+        name,
         plugin: Some(plugin.into()),
         config,
         status: WorkspaceStatus::Creating,
@@ -152,6 +157,23 @@ pub fn begin_add(store: &Store, name: &str, plugin: &str, config: BTreeMap<Strin
         agents: default_agents(),
     };
     write_new(store, &rec)?;
+    Ok(rec)
+}
+
+/// No workspace but `own` may be called `title`.
+fn check_title(store: &Store, title: &str, own: Option<&str>) -> Result<(), DocketError> {
+    let clash = store.list_workspaces()?.iter().any(|w| own != Some(w.name.as_str()) && names::same(w.label(), title));
+    if clash { Err(DocketError::Exists(format!("workspace {title}"))) } else { Ok(()) }
+}
+
+/// Call a workspace something else. Its id and folder stay, so what uses it does too.
+pub fn rename(store: &Store, name: &str, title: &str) -> Result<WorkspaceRecord, DocketError> {
+    let title = names::clean(title).map_err(DocketError::Config)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rec = read(store, name)?;
+    check_title(store, &title, Some(name))?;
+    rec.title = names::title_for(&title, name);
+    store.write_workspace(&rec)?;
     Ok(rec)
 }
 
@@ -225,7 +247,7 @@ fn open_items(store: &Store, name: &str) -> Result<Vec<ItemRecord>, DocketError>
 /// What uses workspace `name`, in words: sources as `docket/source`, and open items by title.
 pub fn used_by(store: &Store, name: &str) -> Result<Vec<String>, DocketError> {
     let sources = store.list_sources()?.into_iter().filter(|(_, s)| s.workspace.as_deref() == Some(name));
-    let mut out: Vec<String> = sources.map(|(d, s)| format!("source {d}/{}", s.name)).collect();
+    let mut out: Vec<String> = sources.map(|(d, s)| format!("source {d}/{}", s.label())).collect();
     out.extend(open_items(store, name)?.into_iter().map(|i| format!("item \"{}\"", i.title)));
     Ok(out)
 }
@@ -245,7 +267,7 @@ pub fn begin_reconfigure(store: &Store, name: &str, config: BTreeMap<String, Str
         return Ok(false);
     }
     if rec.status == WorkspaceStatus::Creating {
-        return Err(DocketError::Busy(format!("{name} is still being set up")));
+        return Err(DocketError::Busy(format!("{} is still being set up", rec.label())));
     }
     let open = open_items(store, name)?;
     if !open.is_empty() {
@@ -268,11 +290,11 @@ pub fn begin_reconfigure(store: &Store, name: &str, config: BTreeMap<String, Str
 pub fn remove(store: &Store, name: &str) -> Result<(), DocketError> {
     let rec = read(store, name)?;
     if rec.status == WorkspaceStatus::Creating {
-        return Err(DocketError::Busy(format!("{name} is still being set up")));
+        return Err(DocketError::Busy(format!("{} is still being set up", rec.label())));
     }
     let used = used_by(store, name)?;
     if !used.is_empty() {
-        return Err(DocketError::Busy(format!("workspace {name} is in use by {}", used.join(", "))));
+        return Err(DocketError::Busy(format!("workspace {} is in use by {}", rec.label(), used.join(", "))));
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     Ok(fs::remove_dir_all(store.workspace_dir(name))?)
@@ -298,7 +320,7 @@ pub fn set_agents(store: &Store, name: &str, stages: BTreeMap<String, String>) -
 
 /// The workspaces that run agent `name` for some stage.
 pub fn using_agent(store: &Store, name: &str) -> io::Result<Vec<String>> {
-    Ok(store.list_workspaces()?.into_iter().filter(|w| w.agents.values().any(|a| a == name)).map(|w| w.name).collect())
+    Ok(store.list_workspaces()?.into_iter().filter(|w| w.agents.values().any(|a| a == name)).map(|w| w.label().to_string()).collect())
 }
 
 /// The workspace's `settings.json`, checked: a JSON object.
@@ -519,6 +541,26 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_keeps_the_name_the_user_typed_and_gets_an_id_from_it() {
+        let (_t, store, _) = setup();
+        let w = begin_add(&store, "  Web App ", "fake", repo("o/n")).unwrap();
+        assert_eq!((w.name.as_str(), w.title.as_deref(), w.label()), ("web-app", Some("Web App"), "Web App"));
+        assert_eq!(read(&store, "web-app").unwrap(), w, "recorded in the folder named by its id");
+        assert!(matches!(begin_add(&store, "web app", "fake", repo("o/n")), Err(DocketError::Exists(_))), "looks the same");
+        assert_eq!(begin_add(&store, "Web/App", "fake", repo("o/n")).unwrap().name, "web-app-2");
+        assert_eq!(read(&store, "code").unwrap().title, None, "an id as typed isn't repeated");
+
+        crate::sync::tests::fake_source_in(&store, "web", "prs");
+        docket::rename_source(&store, "web", "prs", "GitHub PRs").unwrap();
+        docket::set_source_workspace(&store, "web", "prs", Some("web-app")).unwrap();
+        assert!(matches!(rename(&store, "web-app", "CODE"), Err(DocketError::Exists(_))));
+        assert_eq!(rename(&store, "web-app", "Storefront").unwrap().label(), "Storefront");
+        assert_eq!(used_by(&store, "web-app").unwrap(), ["source web/GitHub PRs"], "still used under its id");
+        assert_eq!(rename(&store, "web-app", "WEB-APP").unwrap().label(), "WEB-APP", "its own name is free to it");
+        assert_eq!(rename(&store, "web-app", "web-app").unwrap().title, None);
+    }
+
+    #[test]
     fn a_workspace_is_set_up_once_in_its_own_folder() {
         let (_t, store, _) = setup();
         let input = fs::read_to_string(checkout_dir(&store, "code").join("add.in")).unwrap();
@@ -527,7 +569,7 @@ mod tests {
             assert!(store.workspace_dir("code").join(f).exists(), "{f} is there to edit");
         }
         assert!(matches!(begin_add(&store, "code", "fake", repo("o/n")), Err(DocketError::Exists(_))));
-        assert!(matches!(begin_add(&store, "Bad", "fake", repo("o/n")), Err(DocketError::BadName(_))));
+        assert!(matches!(begin_add(&store, " ", "fake", repo("o/n")), Err(DocketError::Config(_))));
         assert!(matches!(begin_add(&store, "b", "fake", BTreeMap::new()), Err(DocketError::Config(_))));
         // Editing the plugin turns it off.
         fs::write(store.workspace_plugin_dir("fake").join("extra"), "x").unwrap();

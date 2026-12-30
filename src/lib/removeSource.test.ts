@@ -43,8 +43,9 @@ describe("removing a source", () => {
 
   it("says what happens to the items, then removes", async () => {
     api.listItems.mockResolvedValue(items);
-    expect(await removeSource("web", "prs")).toBe(true);
+    expect(await removeSource({ docket: "web", name: "prs", title: "My PRs" })).toBe(true);
     const msg = dialog.ask.mock.calls[0][0];
+    expect(msg).toContain("Remove source My PRs from web?");
     expect(msg).toContain("2 items still in triage are deleted with it.");
     expect(msg).toContain("3 items you've accepted or worked on stay in the docket, detached from the source: they no longer sync.");
     expect(api.deleteSource).toHaveBeenCalledWith("web", "prs");
@@ -53,7 +54,7 @@ describe("removing a source", () => {
   it("removes nothing when you cancel", async () => {
     api.listItems.mockResolvedValue([]);
     dialog.ask.mockResolvedValueOnce(false);
-    expect(await removeSource("web", "prs")).toBe(false);
+    expect(await removeSource({ docket: "web", name: "prs" })).toBe(false);
     expect(dialog.ask.mock.calls[0][0]).toContain("It has no items.");
     expect(api.deleteSource).not.toHaveBeenCalled();
   });

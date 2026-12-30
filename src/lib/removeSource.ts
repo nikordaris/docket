@@ -1,5 +1,6 @@
-import { api, type Item } from "./api";
+import { api, type Item, type SourceInfo } from "./api";
 import { ask } from "./ask";
+import { titleOf } from "./names";
 
 /** What removing a source does to its items (matches the backend's `remove_source`). */
 export function removalOf(items: Item[], docket: string, name: string) {
@@ -12,7 +13,8 @@ export function removalOf(items: Item[], docket: string, name: string) {
 const n = (k: number, what: string) => `${k} ${what}${k === 1 ? "" : "s"}`;
 
 /** Ask before removing a source, saying what happens to its items; then remove it. False if you cancelled. */
-export async function removeSource(docket: string, name: string): Promise<boolean> {
+export async function removeSource(source: Pick<SourceInfo, "docket" | "name" | "title">): Promise<boolean> {
+  const { docket, name } = source;
   const { removed, kept } = removalOf(await api.listItems(), docket, name);
   const parts = [
     removed ? `${n(removed, "item")} still in triage ${removed === 1 ? "is" : "are"} deleted with it.` : "",
@@ -21,7 +23,7 @@ export async function removeSource(docket: string, name: string): Promise<boolea
         `${kept === 1 ? "it" : "they"} no longer sync${kept === 1 ? "s" : ""}.`
       : "",
   ].filter(Boolean);
-  const msg = `Remove source ${name} from ${docket}?` + (parts.length ? `\n\n${parts.join("\n")}` : "\n\nIt has no items.");
+  const msg = `Remove source ${titleOf(source)} from ${docket}?` + (parts.length ? `\n\n${parts.join("\n")}` : "\n\nIt has no items.");
   if (!(await ask(msg, "Remove"))) return false;
   await api.deleteSource(docket, name);
   return true;

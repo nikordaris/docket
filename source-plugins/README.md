@@ -33,7 +33,8 @@ which workspace it serves (see `../workspace-plugins/README.md`).
 }
 ```
 
-- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. Source names follow the same rule.
+- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. A source's `name` follows the same rule;
+  Docket makes it from whatever the user calls the source (`title`).
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
 - `intervalSeconds` is at least 60; every source made from the plugin syncs this often.
 - `config` lists the settings Docket asks for when you make a source. Each field has `key` and `label`, and

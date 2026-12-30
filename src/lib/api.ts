@@ -57,11 +57,16 @@ export interface SourceStatus {
 /** A queue source: one use of a source plugin, with settings. It fills its docket. */
 export interface SourceInfo {
   docket: string;
+  /** Its id. Show `titleOf` it (`names.ts`). */
   name: string;
+  /** What you call it, when that isn't `name`. */
+  title?: string;
   plugin: string;
   config: Record<string, string>;
   /** The workspace its items are worked in; none gives them only their own folder. */
   workspace: string | null;
+  /** What you call that workspace, when that isn't its `name`. */
+  workspaceTitle?: string;
   paused: boolean;
   /** The plugin is installed, valid and enabled. */
   pluginReady: boolean;
@@ -101,7 +106,10 @@ export interface PluginInfo {
 /** A workspace: where items are worked on (a git repo, for example) and the rules Claude works under
  * there. Any docket's sources can use it. Its folder is `workspaces/<name>/`. */
 export interface Workspace {
+  /** Its id and folder name. Show `titleOf` it (`names.ts`). */
   name: string;
+  /** What you call it, when that isn't `name`. */
+  title?: string;
   /** The workspace plugin that sets it up; none for a workspace that only holds rules and skills. */
   plugin: string | null;
   config: Record<string, string>;
@@ -421,8 +429,11 @@ export const api = {
   /** Refused while a source or workspace uses it. */
   removePlugin: (kind: PluginKind, id: string) => invoke<void>("remove_plugin", { kind, id }),
   listSources: () => invoke<SourceInfo[]>("list_sources"),
-  createSource: (docket: string, name: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
-    invoke<void>("create_source", { docket, name, plugin, config, workspace }),
+  /** `title` is any name; resolves to the source's `name`, the id made from it. */
+  createSource: (docket: string, title: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
+    invoke<string>("create_source", { docket, title, plugin, config, workspace }),
+  /** Call it something else. Its `name` stays, and so do its items. */
+  renameSource: (docket: string, name: string, title: string) => invoke<void>("rename_source", { docket, name, title }),
   /** Items already open keep the workspace they were opened in. */
   setSourceWorkspace: (docket: string, name: string, workspace: string | null) =>
     invoke<void>("set_source_workspace", { docket, name, workspace }),
@@ -438,8 +449,11 @@ export const api = {
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
-  /** Its plugin sets it up in the background; `status` says how that went. */
-  createWorkspace: (name: string, plugin: string, config: Record<string, string>) => invoke<void>("create_workspace", { name, plugin, config }),
+  /** `title` is any name; resolves to the workspace's `name`, the id made from it. Its plugin sets it up
+   * in the background; `status` says how that went. */
+  createWorkspace: (title: string, plugin: string, config: Record<string, string>) => invoke<string>("create_workspace", { title, plugin, config }),
+  /** Call it something else. Its `name` and folder stay. */
+  renameWorkspace: (name: string, title: string) => invoke<void>("rename_workspace", { name, title }),
   retryWorkspace: (name: string) => invoke<void>("retry_workspace", { name }),
   updateWorkspaceConfig: (name: string, config: Record<string, string>) => invoke<void>("update_workspace_config", { name, config }),
   /** Which agent handles each stage. Stages not named keep theirs. */

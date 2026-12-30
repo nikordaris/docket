@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./api";
 import { closeTab, docketTab, itemTab, pageTab, sourceLabel, tabLabel, tabPage, withTab } from "./tabs";
+import type { Named } from "./names";
 
 const item = (over: Partial<Item> = {}) => ({ slug: "issues-1", source: "issues", id: "nikordaris/docket#1234", title: "Fix it", tags: { url: "https://github.com/nikordaris/docket/issues/1234" }, ...over }) as Item;
 
@@ -20,6 +21,10 @@ describe("content tabs", () => {
   it("labels items by title and pages by name", () => {
     expect(tabLabel(itemTab("issues-1"), [item()], "\0")).toBe("Fix it");
     expect(tabLabel("source:web:gh", [], "\0")).toBe("Source · gh");
+    const named = { sources: [{ docket: "web", name: "gh", title: "My PRs" }], workspaces: [{ name: "app", title: "Web app" }] } as unknown as Named;
+    expect(tabLabel("source:web:gh", [], "\0", named)).toBe("Source · My PRs");
+    expect(tabLabel("source:ops:gh", [], "\0", named)).toBe("Source · gh");
+    expect(tabLabel("workspace:app", [], "\0", named)).toBe("Workspace · Web app");
     expect(tabLabel(docketTab(""), [], "\0")).toBe("All dockets");
   });
 
