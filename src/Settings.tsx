@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type PluginInfo } from "./lib/api";
+import { api, type Page, type PluginInfo } from "./lib/api";
 import { PluginsTable } from "./Plugins";
 import { ToolsSection } from "./Setup";
 import { Term } from "./Term";
+import { WorkspacesSection } from "./Workspaces";
 
 /** A Docket-owned Claude session, as the panel shows it (see `useAgentSession`). */
 export type AgentSessionState =
@@ -13,9 +14,9 @@ export type AgentSessionState =
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-/** Global settings page: the tools Docket runs, and the source and workspace plugins. The
+/** Global settings page: the tools Docket runs, the workspaces, and the source and workspace plugins. The
  * orchestrator, in the Claude panel, can write plugins and change all of this too. */
-export function SettingsPage() {
+export function SettingsPage({ onOpen }: { onOpen: (p: Page) => void }) {
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +38,7 @@ export function SettingsPage() {
       <p className="muted">Claude, in the panel, can do all of this for you: write a plugin, turn one on once you approve, and change these settings.</p>
       <h3>Tools</h3>
       <ToolsSection />
+      <WorkspacesSection onOpen={onOpen} />
       <h3>Source plugins</h3>
       <p className="muted">Source plugins know how to read a service, such as GitHub. Sources made from them put work items in the queue.</p>
       <PluginsTable
@@ -51,7 +53,7 @@ export function SettingsPage() {
       <PluginsTable
         kind="workspace"
         plugins={workspacePlugins}
-        enabling="Enabling lets this plugin set up its folder in the dockets you add it to and prepare directories for each item you open."
+        enabling="Enabling lets this plugin set up the workspaces you make from it and prepare directories for each item you open."
         onChange={load}
         onError={setError}
       />

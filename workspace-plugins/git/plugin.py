@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Docket workspace plugin: a git clone, with one worktree per item.
 
-Workspace plugin API v1: `plugin.py add|prepare|release`, run inside this plugin's folder in the workspace.
+Workspace plugin API v1: `plugin.py add|prepare|release`, run inside the workspace's `checkout/`.
 Layout: `repo/` is the clone, `worktrees/<item slug>/` is each item's worktree.
 """
 import json
@@ -63,7 +63,7 @@ def cmd_prepare(req):
     if not SLUG.match(slug):
         fail(f"bad item slug {slug!r}")
     if not os.path.isdir(os.path.join("repo", ".git")):
-        fail("no clone here; retry adding this plugin to the workspace")
+        fail("no clone here; retry setting up this workspace")
     repo = (req.get("config") or {}).get("repo", "")
     wt = os.path.join(os.getcwd(), "worktrees", slug)
     if os.path.exists(os.path.join(wt, ".git")):

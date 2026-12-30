@@ -10,7 +10,7 @@ configure({ asyncUtilTimeout: 5000 });
 const item: Record<string, unknown> = { slug: "a", source: "s", id: "1", title: "Item A", updatedAt: "", tags: {}, userTags: {}, payload: null, status: "triage", sourceState: "open", session: null, docket: null };
 /** A second item, listed when set. */
 let itemB: Record<string, unknown> | null = null;
-let dockets = [{ name: "web", plugins: [] }];
+let dockets = [{ name: "web" }];
 /** When set, listDockets waits for it (to order the load against clicks). */
 let docketsGate: Promise<void> | null = null;
 /** The dockets whose file roots were asked for. */
@@ -169,7 +169,7 @@ vi.mock("./Dockets", () => ({
       new docket
       <button
         onClick={() => {
-          dockets = [...dockets, { name: "fresh", plugins: [] }];
+          dockets = [...dockets, { name: "fresh" }];
           onCreated("fresh");
         }}
       >
@@ -186,7 +186,7 @@ import App from "./App";
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  dockets = [{ name: "web", plugins: [] }];
+  dockets = [{ name: "web" }];
   rootsAsked.length = 0;
   flow = null;
   alive = false;
@@ -351,8 +351,8 @@ describe("dockets", () => {
 
   it("starts on the first docket when none is picked", async () => {
     dockets = [
-      { name: "web", plugins: [] },
-      { name: "ops", plugins: [] },
+      { name: "web" },
+      { name: "ops" },
     ];
     render(<App />);
     expect(await screen.findByText("docket page ops")).toBeTruthy();
@@ -381,7 +381,7 @@ describe("dockets", () => {
     const { unmount } = render(<App />);
     expect(await screen.findByText("docket page web")).toBeTruthy();
     unmount();
-    dockets = [{ name: "ops", plugins: [] }];
+    dockets = [{ name: "ops" }];
     render(<App />);
     expect(await screen.findByText("docket page ops")).toBeTruthy();
     expect(screen.getByText("current:ops")).toBeTruthy();
@@ -416,8 +416,8 @@ describe("tabs and history", () => {
 
   it("keeps every tab in one strip, appending items and dockets, and closes any of them", async () => {
     dockets = [
-      { name: "web", plugins: [] },
-      { name: "ops", plugins: [] },
+      { name: "web" },
+      { name: "ops" },
     ];
     render(<App />);
     fireEvent.click(await screen.findByText("Open docket web"));

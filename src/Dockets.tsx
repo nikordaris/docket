@@ -3,9 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
 import { sourceDot } from "./lib/dots";
 import { ask } from "./lib/ask";
-import { useReveal } from "./lib/reveal";
 import { removeSource } from "./lib/removeSource";
-import { ConfigSummary, NAME_RE, NewFromPlugin } from "./Plugins";
+import { ConfigSummary, NAME_RE } from "./Plugins";
 
 /** The form to make a docket. */
 export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: string) => void; onCancel: () => void }) {
@@ -15,10 +14,10 @@ export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: strin
     <div className="page">
       <h2>New docket</h2>
       <p className="muted">
-        A docket is a queue of work items and the place they're worked on. Add sources to fill it, such as the GitHub plugin pointed at a repo,
-        and workspaces for where items are worked on, such as a git repo (or several). Each item gets its own folder in the docket, with a
-        copy of the item kept up to date and its notes. When you open an item, each workspace prepares what it needs, such as a worktree,
-        and Claude starts in the item's folder with access to those. The docket has its own Claude session for managing it.
+        A docket is a queue of work items. Add sources to fill it, such as the GitHub plugin pointed at a repo. Each source names the workspace its
+        items are worked in, such as that git repo; dockets can share one. Each item gets its own folder in the docket, with a copy of the item kept
+        up to date and its notes. When you open an item, its workspace prepares what it needs, such as a worktree, and Claude starts in the item's
+        folder with access to that.
       </p>
       {error && <p className="error">{error}</p>}
       <div className="review">
@@ -49,8 +48,8 @@ export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: strin
   );
 }
 
-/** One docket's page: how its items stand, the sources that fill it and its workspaces. The
- * Claude panel next to it runs the docket's own session. */
+/** One docket's page: how its items stand and the sources that fill it. The Claude panel next to it shows
+ * the orchestrator. */
 export function DocketPage({
   name,
   items,
@@ -63,17 +62,12 @@ export function DocketPage({
   onGone: () => void;
 }) {
   const [dockets, setDockets] = useState<Docket[] | null>(null);
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
   const [sources, setSources] = useState<SourceInfo[]>([]);
-  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The form opens under Workspaces, below the sources: bring it into view.
-  const addForm = useReveal<HTMLDivElement>(adding);
 
   const load = useCallback(() => {
     api.listDockets().then(setDockets);
-    api.listPlugins("workspace").then(setPlugins);
     api.listPlugins("source").then(setSourcePlugins);
     api.listSources().then(setSources);
   }, []);
@@ -84,10 +78,8 @@ export function DocketPage({
   }, [load]);
   useEffect(() => {
     setError(null);
-    setAdding(false);
   }, [name]);
 
-  const hasEnabled = plugins.some((p) => p.enabled);
   const fail = (e: unknown) => setError(String(e));
   const run = (p: Promise<unknown>) => {
     setError(null);
@@ -122,18 +114,10 @@ export function DocketPage({
         <div className="actions">
           <button onClick={() => onOpen({ kind: "source", docket: w.name, name: null })}>Add source</button>
           <button
-            onClick={() => {
-              setError(null);
-              setAdding(true);
-            }}
-          >
-            Add workspace
-          </button>
-          <button
             onClick={async () => {
               if (
                 await ask(
-                  `Delete docket ${w.name}? This removes every item in it (with notes), its sources, its Claude session, and its folder, including any clones and worktrees.`,
+                  `Delete docket ${w.name}? This removes every item in it (with notes), its sources, and its folder. Their worktrees go too; workspaces stay.`,
                   "Delete",
                 )
               )
@@ -144,8 +128,8 @@ export function DocketPage({
           </button>
         </div>
       </div>
-      {error && !adding && <p className="error">{error}</p>}
-      <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to set up its sources and workspaces.</p>
+      {error && <p className="error">{error}</p>}
+      <p className="muted">Ask Claude here to sort, tag or close out this docket's items, or to set up its sources.</p>
       <div className="stats">
         {stats.map(([label, n]) => (
           <div key={label} className="stat">
@@ -161,6 +145,7 @@ export function DocketPage({
             <tr>
               <th>Source</th>
               <th>Settings</th>
+              <th>Workspace</th>
               <th>Status</th>
               <th>Last sync</th>
               <th />
@@ -181,6 +166,15 @@ export function DocketPage({
                 </td>
                 <td className="muted">
                   <ConfigSummary compact config={s.config} fields={sourcePlugins.find((p) => p.id === s.plugin)?.config} />
+                </td>
+                <td>
+                  {s.workspace ? (
+                    <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
+                      {s.workspace}
+                    </button>
+                  ) : (
+                    <span className="muted">None</span>
+                  )}
                 </td>
                 <td>
                   {!s.pluginReady ? <span className="warn">Plugin off</span> : s.paused ? "Paused" : "Active"}
@@ -209,87 +203,6 @@ export function DocketPage({
         </table>
       ) : (
         <p className="muted">No sources yet. Add one to fill this docket.</p>
-      )}
-      <h3>Workspaces</h3>
-      {!hasEnabled && !adding && <p className="warn">No workspace plugin is enabled. Review and enable one in Settings to add a repo.</p>}
-      {adding && !hasEnabled && (
-        <div className="review" ref={addForm}>
-          <h3>Add a workspace to {w.name}</h3>
-          <p>No workspace plugin is enabled yet. Review and enable one (such as Git repository) in Settings, then add the workspace here.</p>
-          <div className="review-actions">
-            <button className="primary" onClick={() => onOpen({ kind: "settings" })}>
-              Open Settings
-            </button>
-            <button onClick={() => setAdding(false)}>Cancel</button>
-          </div>
-        </div>
-      )}
-      {adding && hasEnabled && (
-        <div ref={addForm}>
-          {error && <p className="error">{error}</p>}
-          <NewFromPlugin
-            title={`Add a workspace to ${w.name}`}
-            plugins={plugins}
-            namePlaceholder="e.g. web, api"
-            submitLabel="Add"
-            onCreate={(n, plugin, config) =>
-              api
-                .addWorkspacePlugin(w.name, n, plugin, config)
-                .then(() => {
-                  setAdding(false);
-                  load();
-                })
-                .catch(fail)
-            }
-            onCancel={() => setAdding(false)}
-          />
-        </div>
-      )}
-      {w.plugins.length ? (
-        <table>
-          <thead>
-            <tr>
-              <th>Plugin</th>
-              <th>Settings</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {w.plugins.map((p) => (
-              <tr key={p.name}>
-                <td>
-                  <button className="link row-name" onClick={() => onOpen({ kind: "workspace", docket: w.name, name: p.name })}>
-                    <strong>{p.name}</strong>
-                  </button>
-                  <div className="muted">{plugins.find((x) => x.id === p.plugin)?.name ?? p.plugin}</div>
-                </td>
-                <td className="muted">
-                  <ConfigSummary config={p.config} fields={plugins.find((x) => x.id === p.plugin)?.config} />
-                </td>
-                <td>
-                  {p.status === "ready" ? "Ready" : p.status === "creating" ? "Setting up…" : <span className="error">Failed</span>}
-                  {p.error && <pre className="error small">{p.error}</pre>}
-                </td>
-                <td className="actions">
-                  {p.status === "error" && <button onClick={() => run(api.retryWorkspacePlugin(w.name, p.name))}>Retry</button>}
-                  {p.status !== "creating" && (
-                    <button
-                      onClick={async () => {
-                        if (await ask(`Remove ${p.name} from ${w.name}? This deletes its folder, including any clones and worktrees.`, "Remove"))
-                          run(api.removeWorkspacePlugin(w.name, p.name));
-                      }}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="muted">No workspaces yet. Items opened here get a folder for notes and files.</p>
       )}
     </div>
   );

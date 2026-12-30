@@ -12,8 +12,8 @@
  * hit a deleted `transformCallback` and throw, leaving the preview stuck. */
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { api, type DocTab, type Docket, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, findItem, itemDir, agentFiles, type State } from "./fixtures";
+import { api, type DocTab, type Root } from "../lib/api";
+import { HOME, defaultState, emptyFlow, findItem, itemDir, workspace, type State } from "./fixtures";
 import { removalOf } from "../lib/removeSource";
 import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
@@ -42,11 +42,13 @@ const item = (s: State, slug: string) => {
   if (!i) throw new Error(`no item ${slug}`);
   return i;
 };
-const docket = (s: State, name: string): Docket => {
-  const d = s.dockets.find((x) => x.name === name);
-  if (!d) throw new Error(`no docket ${name}`);
-  return d;
+const workspaceOf = (s: State, name: string) => {
+  const w = s.workspaces.find((x) => x.name === name);
+  if (!w) throw new Error(`no workspace ${name}`);
+  return w;
 };
+/** What uses a workspace, as `workspace::used_by`. */
+const usesOf = (s: State, name: string) => s.sources.filter((x) => x.workspace === name).map((x) => `source ${x.docket}/${x.name}`);
 const sourceOf = (s: State, docket: string, name: string) => {
   const x = s.sources.find((y) => y.docket === docket && y.name === name);
   if (!x) throw new Error(`no source ${docket}/${name}`);
@@ -339,12 +341,13 @@ export const handlers = {
     changed("sources-changed");
   },
   listSources: (_a, s) => structuredClone(s.sources),
-  createSource: ({ docket, name, plugin, config }, s) => {
+  createSource: ({ docket, name, plugin, config, workspace }, s) => {
     s.sources.push({
       docket,
       name,
       plugin,
       config,
+      workspace: workspace ?? null,
       paused: false,
       pluginReady: true,
       intervalSeconds: 300,
@@ -373,10 +376,9 @@ export const handlers = {
     sourceOf(s, docket, name).config = config;
     changed("sources-changed");
   },
-  updateWorkspaceConfig: ({ docket: d, name, config }, s) => {
-    const p = docket(s, d).plugins.find((x) => x.name === name);
-    if (p) p.config = config;
-    changed("dockets-changed");
+  setSourceWorkspace: ({ docket, name, workspace }, s) => {
+    sourceOf(s, docket, name).workspace = workspace;
+    changed("sources-changed");
   },
   syncNow: ({ docket, name }, s) => {
     sourceOf(s, docket, name).status.lastError = null;
@@ -384,8 +386,7 @@ export const handlers = {
   },
   listDockets: (_a, s) => structuredClone(s.dockets),
   createDocket: ({ name }, s) => {
-    s.dockets.push({ name, plugins: [] });
-    Object.assign(s.files, agentFiles(name));
+    s.dockets.push({ name });
     changed("dockets-changed");
   },
   deleteDocket: ({ name }, s) => {
@@ -395,18 +396,23 @@ export const handlers = {
     changed("dockets-changed");
     changed("items-changed");
   },
-  addWorkspacePlugin: ({ docket: d, name, plugin, config }, s) => {
-    docket(s, d).plugins.push({ name, plugin, config, status: "creating", error: null });
+  listWorkspaces: (_a, s) => structuredClone(s.workspaces.map((w) => ({ ...w, usedBy: usesOf(s, w.name) }))),
+  createWorkspace: ({ name, plugin, config }, s) => {
+    s.workspaces.push(workspace(name, plugin, config, { status: "creating" }));
     changed("dockets-changed");
   },
-  retryWorkspacePlugin: ({ docket: d, name }, s) => {
-    const p = docket(s, d).plugins.find((x) => x.name === name);
-    if (p) Object.assign(p, { status: "creating", error: null });
+  retryWorkspace: ({ name }, s) => {
+    Object.assign(workspaceOf(s, name), { status: "creating", error: null });
     changed("dockets-changed");
   },
-  removeWorkspacePlugin: ({ docket: d, name }, s) => {
-    const k = docket(s, d);
-    k.plugins = k.plugins.filter((x) => x.name !== name);
+  updateWorkspaceConfig: ({ name, config }, s) => {
+    workspaceOf(s, name).config = config;
+    changed("dockets-changed");
+  },
+  removeWorkspace: ({ name }, s) => {
+    const uses = usesOf(s, name);
+    if (uses.length) throw new Error(`${name} is in use: ${uses.join(", ")}`);
+    s.workspaces = s.workspaces.filter((w) => w.name !== name);
     changed("dockets-changed");
   },
   openOrchestrator: () => "dk-orchestrator",

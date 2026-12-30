@@ -1,9 +1,9 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version } from "../lib/api";
+import type { AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, PluginKind, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
-// The agents every docket starts with (the app's own defaults).
+// Docket's own agents, as a new install gets them.
 import PLAN_AGENT from "../../src-tauri/defaults/agents/plan/AGENTS.md?raw";
 import BUILD_AGENT from "../../src-tauri/defaults/agents/build/AGENTS.md?raw";
 import PLAN_SETTINGS from "../../src-tauri/defaults/agents/plan/settings.json?raw";
@@ -18,6 +18,8 @@ export const NOW = Date.parse("2026-12-10T17:00:00Z");
 export interface State {
   items: Item[];
   dockets: Docket[];
+  /** `usedBy` is worked out from the sources when listed. */
+  workspaces: Workspace[];
   sources: SourceInfo[];
   plugins: Record<PluginKind, PluginInfo[]>;
   pluginFiles: Record<string, DocTab[]>;
@@ -101,12 +103,23 @@ const fields = (config: ManifestField[]): ConfigField[] =>
   }));
 
 const docketDir = (name: string) => `${HOME}/dockets/${name}`;
-/** A docket's `agents/`, as a new docket gets them. */
-export const agentFiles = (name: string) => ({
-  [`${docketDir(name)}/agents/plan/AGENTS.md`]: PLAN_AGENT,
-  [`${docketDir(name)}/agents/build/AGENTS.md`]: BUILD_AGENT,
-  [`${docketDir(name)}/agents/plan/settings.json`]: PLAN_SETTINGS,
-  [`${docketDir(name)}/agents/build/settings.json`]: BUILD_SETTINGS,
+/** `agents/`, as a new install gets it. */
+const agentFiles = {
+  [`${HOME}/agents/plan/AGENTS.md`]: PLAN_AGENT,
+  [`${HOME}/agents/build/AGENTS.md`]: BUILD_AGENT,
+  [`${HOME}/agents/plan/settings.json`]: PLAN_SETTINGS,
+  [`${HOME}/agents/build/settings.json`]: BUILD_SETTINGS,
+};
+export const workspace = (name: string, plugin: string | null, config: Record<string, string>, o: Partial<Workspace> = {}): Workspace => ({
+  name,
+  plugin,
+  config,
+  status: "ready",
+  error: null,
+  agents: { plan: "build", build: "build" },
+  dir: `${HOME}/workspaces/${name}`,
+  usedBy: [],
+  ...o,
 });
 export const itemDir = (slug: string) => `${HOME}/items/${slug}`;
 
@@ -164,7 +177,7 @@ export function defaultState(): State {
   ];
   // The in-progress item has a worktree prepared by the docket's git workspace.
   const live = items[0];
-  live.docket!.dirs = [`${docketDir(web)}/web-app/worktrees/${live.slug}`];
+  live.docket!.dirs = [`${HOME}/workspaces/web-app/checkout/worktrees/${live.slug}`];
 
   const docs: Record<string, DocTab[]> = {};
   for (const i of items) docs[i.slug] = [{ name: "item.md", content: docFor(i) }];
@@ -174,12 +187,15 @@ export function defaultState(): State {
   });
 
   const files: Record<string, string> = {
-    [`${docketDir(web)}/CLAUDE.md`]: "# web-app docket\n\nPRs and issues for acme/web-app. Use the worktree for each item.\n",
-    [`${docketDir(web)}/web-app/README.md`]: "# web-app\n\nThe acme storefront.\n",
-    [`${docketDir(web)}/web-app/src/cart.ts`]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
-    [`${docketDir(api)}/CLAUDE.md`]: "# api docket\n",
-    ...agentFiles(web),
-    ...agentFiles(api),
+    [`${HOME}/workspaces/web-app/checkout/README.md`]: "# web-app\n\nThe acme storefront.\n",
+    [`${HOME}/workspaces/web-app/checkout/src/cart.ts`]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
+    [`${docketDir(web)}/docket.json`]: '{ "name": "web-app" }\n',
+    [`${docketDir(web)}/sources.json`]: '{ "sources": [] }\n',
+    ...agentFiles,
+    [`${HOME}/workspaces/web-app/AGENTS.md`]: "Follow the repo's CLAUDE.md. Its publishing rules win over Docket's.\n",
+    [`${HOME}/workspaces/web-app/settings.json`]: '{\n  "permissions": {\n    "allow": ["Bash(npm test:*)"],\n    "ask": ["Bash(npm publish:*)"]\n  }\n}\n',
+    [`${HOME}/workspaces/web-app/rules/tests.md`]: "Every fix comes with a test that failed before it.\n",
+    [`${HOME}/workspaces/web-app/skills/on-work-accepted/SKILL.md`]: "---\nname: on-work-accepted\ndescription: Publish accepted work.\n---\nPublish as the repo's CONTRIBUTING.md says.\n",
     [`${live.docket!.dirs[0]}/src/cart.ts`]: "export function restoreCart(id: string) {\n  // Keep the cart across expired sessions.\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
     [`${live.docket!.dirs[0]}/package.json`]: '{\n  "name": "web-app",\n  "private": true\n}\n',
   };
@@ -251,21 +267,14 @@ export function defaultState(): State {
 
   return {
     items,
-    dockets: [
-      { name: api, plugins: [{ name: "api", plugin: "git", config: { repo: "acme/api" }, status: "creating", error: null }] },
-      {
-        name: web,
-        plugins: [
-          { name: "web-app", plugin: "git", config: { repo: "acme/web-app" }, status: "ready", error: null },
-          {
-            name: "design-system",
-            plugin: "git",
-            config: { repo: "acme/design-system" },
-            status: "error",
-            error: "git clone failed: Repository not found (acme/design-system)",
-          },
-        ],
-      },
+    dockets: [{ name: api }, { name: web }],
+    workspaces: [
+      workspace("api", "git", { repo: "acme/api" }, { status: "creating" }),
+      workspace("design-system", "git", { repo: "acme/design-system" }, {
+        status: "error",
+        error: "git clone failed: Repository not found (acme/design-system)",
+      }),
+      workspace("web-app", "git", { repo: "acme/web-app" }),
     ],
     sources: [
       source(web, "web-app", { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { lastSync: NOW - 4 * 60_000, report: { added: 2, updated: 3, closed: 1 } }),
@@ -448,6 +457,7 @@ function source(
     name,
     plugin: "github",
     config,
+    workspace: name === "design-reviews" ? "design-system" : name,
     paused: o.paused ?? false,
     pluginReady: true,
     intervalSeconds: 300,

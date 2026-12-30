@@ -30,8 +30,8 @@ export interface Item {
   status: Status;
   sourceState: SourceState;
   session: string | null;
-  /** The docket the item is in (its source belongs to that docket). `dirs` are what the docket's
-   * workspace plugins prepared when the item was opened; empty until then. `null` only for old items
+  /** The docket the item is in (its source belongs to that docket). `dirs` are what its
+   * workspace prepared when the item was opened; empty until then. `null` only for old items
    * whose source is gone. */
   docket: { name: string; cwd: string; dirs: string[] } | null;
 }
@@ -60,6 +60,8 @@ export interface SourceInfo {
   name: string;
   plugin: string;
   config: Record<string, string>;
+  /** The workspace its items are worked in; none gives them only their own folder. */
+  workspace: string | null;
   paused: boolean;
   /** The plugin is installed, valid and enabled. */
   pluginReady: boolean;
@@ -90,20 +92,26 @@ export interface PluginInfo {
   manifestError: string | null;
 }
 
-/** One workspace plugin added to a docket; it owns `dockets/<docket>/<name>/`. */
-export interface PluginInstance {
+/** A workspace: where items are worked on (a git repo, for example) and the rules Claude works under
+ * there. Any docket's sources can use it. Its folder is `workspaces/<name>/`. */
+export interface Workspace {
   name: string;
-  plugin: string;
+  /** The workspace plugin that sets it up; none for a workspace that only holds rules and skills. */
+  plugin: string | null;
   config: Record<string, string>;
   status: "creating" | "ready" | "error";
   error: string | null;
+  /** The agent that handles each stage (`plan`, `build`, …). */
+  agents: Record<string, string>;
+  /** Its folder. */
+  dir: string;
+  /** The sources and open items using it, in words. While there are any, it can't be removed. */
+  usedBy: string[];
 }
 
-/** A docket: a queue of work items filled by its sources, and the folder they're worked in, with
- * workspace plugins (a git repo, for example) added to it. */
+/** A docket: a queue of work items filled by its sources. */
 export interface Docket {
   name: string;
-  plugins: PluginInstance[];
 }
 
 /** A folder the file explorer shows for an item (what Claude can see). */
@@ -113,14 +121,14 @@ export interface Root {
 }
 
 /** What the main area shows: the current docket's page (or every docket's, when none is picked), the
- * selected item, Settings, the new-docket form, or one of a docket's sources (`name: null` is "new"). */
+ * selected item, Settings, the new-docket form, one of a docket's sources (`name: null` is "new"), or a workspace. */
 export type Page =
   | { kind: "home" }
   | { kind: "item" }
   | { kind: "settings" }
   | { kind: "new-docket" }
   | { kind: "source"; docket: string; name: string | null }
-  | { kind: "workspace"; docket: string; name: string };
+  | { kind: "workspace"; name: string };
 
 export type Author = "you" | "claude";
 /** The item doc: one versioned doc per item, shared by you and the item's session. */
@@ -313,10 +321,10 @@ export const api = {
   saveSelection: (slug: string, selection: Selection) => invoke<void>("save_selection", { slug, selection }),
   readSelection: (slug: string) => invoke<Selection | null>("read_selection", { slug }),
   clearSelection: (slug: string) => invoke<void>("clear_selection", { slug }),
-  /** Open the item's Claude session, in its docket, whose workspace plugins prepare it then (e.g. a
+  /** Open the item's Claude session, in its workspace, which prepares it then (e.g. a
    * worktree). */
   openItem: (slug: string) => invoke<Session>("open_item", { slug }),
-  /** End the item's Claude session and release its workspace plugins' folders (e.g. delete the worktree). It
+  /** End the item's Claude session and release its workspace's folders (e.g. delete the worktree). It
    * stays in its docket. Resolves to cleanup failures, if any. */
   closeItem: (slug: string, force = false) => invoke<string[]>("close_item", { slug, force }),
   /** End the item's session, as `closeItem`, and forget its worker's work: worker tasks, the item doc (its
@@ -386,25 +394,29 @@ export const api = {
   enablePlugin: (kind: PluginKind, id: string) => invoke<void>("enable_plugin", { kind, id }),
   disablePlugin: (kind: PluginKind, id: string) => invoke<void>("disable_plugin", { kind, id }),
   listSources: () => invoke<SourceInfo[]>("list_sources"),
-  createSource: (docket: string, name: string, plugin: string, config: Record<string, string>) =>
-    invoke<void>("create_source", { docket, name, plugin, config }),
+  createSource: (docket: string, name: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
+    invoke<void>("create_source", { docket, name, plugin, config, workspace }),
+  /** Items already open keep the workspace they were opened in. */
+  setSourceWorkspace: (docket: string, name: string, workspace: string | null) =>
+    invoke<void>("set_source_workspace", { docket, name, workspace }),
   setSourcePaused: (docket: string, name: string, paused: boolean) => invoke<void>("set_source_paused", { docket, name, paused }),
   /** Its triage items go with it; the rest stay, detached (their source becomes `<name> (removed)`). */
   deleteSource: (docket: string, name: string) => invoke<{ removed: number; kept: number }>("delete_source", { docket, name }),
   updateSourceConfig: (docket: string, name: string, config: Record<string, string>) =>
     invoke<void>("update_source_config", { docket, name, config }),
-  updateWorkspaceConfig: (docket: string, name: string, config: Record<string, string>) =>
-    invoke<void>("update_workspace_config", { docket, name, config }),
   syncNow: (docket: string, name: string) => invoke<void>("sync_now", { docket, name }),
   listDockets: () => invoke<Docket[]>("list_dockets"),
   createDocket: (name: string) => invoke<void>("create_docket", { name }),
   /** Delete a docket with its items, sources, clones and worktrees. Refused while an item in it has
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),
-  addWorkspacePlugin: (docket: string, name: string, plugin: string, config: Record<string, string>) =>
-    invoke<void>("add_workspace_plugin", { docket, name, plugin, config }),
-  retryWorkspacePlugin: (docket: string, name: string) => invoke<void>("retry_workspace_plugin", { docket, name }),
-  removeWorkspacePlugin: (docket: string, name: string) => invoke<void>("remove_workspace_plugin", { docket, name }),
+  listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
+  /** Its plugin sets it up in the background; `status` says how that went. */
+  createWorkspace: (name: string, plugin: string, config: Record<string, string>) => invoke<void>("create_workspace", { name, plugin, config }),
+  retryWorkspace: (name: string) => invoke<void>("retry_workspace", { name }),
+  updateWorkspaceConfig: (name: string, config: Record<string, string>) => invoke<void>("update_workspace_config", { name, config }),
+  /** Refused while a source or an open item uses it. */
+  removeWorkspace: (name: string) => invoke<void>("remove_workspace", { name }),
   /** Start the orchestrator, the app-wide Claude session, or reuse the live one. Resolves to its agent name. */
   openOrchestrator: () => invoke<string>("open_orchestrator"),
   /** Tell the orchestrator what the user is looking at: the docket shown and the item selected. */

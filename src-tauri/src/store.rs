@@ -1,8 +1,10 @@
 //! All Docket state lives as files under one root: `~/.docket/` by default, or `DOCKET_HOME`
 //! (`npm run dev` uses `.docket-dev/` in the repo).
 //!
-//! The top of the root holds what's the user's: `dockets/`, `items/`, `source-plugins/`,
-//! `workspace-plugins/` and `settings.json`. Docket's own files go in `.internal/`:
+//! The top of the root holds what's the user's: `dockets/`, `workspaces/` (see `workspace.rs`),
+//! `agents/` (see `agent.rs`), `items/`, `source-plugins/`, `workspace-plugins/`, `.claude/skills/`
+//! (Docket's default event skills, see `events.rs`) and `settings.json`. Docket's own files go in
+//! `.internal/`:
 //! - `bin/`: the hook scripts item sessions run, rewritten when a session opens.
 //! - `sessions/`: the orchestrator's folder and Claude settings.
 //! - `enabled-*.json`: plugin enable records, changed only by enabling a plugin, in Settings or by
@@ -30,8 +32,11 @@
 //! On start, older layouts move forward:
 //! - Files that were once at the top of the root move into `.internal/`. The old `bin/` stays until
 //!   every item using it has been reopened, because a running session's hooks still point there.
-//! - `workspaces/` becomes `dockets/`, leaving `workspaces` as a link so git worktree links and
-//!   running sessions still resolve.
+//! - `workspaces/`, when it held dockets, becomes `dockets/`. `.internal/workspaces-moved` marks
+//!   that done: a `workspaces/` from then on holds workspaces. It keeps a link to each docket from
+//!   before (`workspaces/<docket>`), so git worktree links and running sessions still resolve.
+//! - A docket's workspace plugin instances, agents and event skills move to `workspaces/` and
+//!   `agents/` (`migrate.rs`).
 //! - Each global source (`sources/<name>/source.json`) moves into the docket most of its items are
 //!   bound to, or a new `default` docket. Its unbound items go there too, and a docket holding other
 //!   items of that source gets its own copy. The old folders go to `legacy/sources/`.
@@ -253,10 +258,14 @@ pub struct DocketBinding {
     pub name: String,
     /// The item's data folder in the docket, `dockets/<name>/items/<slug>/`, where Claude starts.
     pub cwd: PathBuf,
-    /// Directories the docket's workspace plugins prepared for this item (e.g. a git worktree). Claude gets
+    /// Directories the workspace prepared for this item (e.g. a git worktree). Claude gets
     /// file access to them through `permissions.additionalDirectories`.
     #[serde(default)]
     pub dirs: Vec<PathBuf>,
+    /// The workspace the item was last worked in, set when it's opened. It holds while the item is
+    /// open and once its source is gone; otherwise the source says (`workspace::of_item`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 impl ItemRecord {
@@ -276,15 +285,11 @@ pub enum WorkspaceStatus {
     Error,
 }
 
-/// A docket: a queue of work items and the folder they are worked in, `dockets/<name>/`, with
-/// workspace plugin instances added to it.
-/// Stored as `dockets/<name>/docket.json`. The sources that fill it are in
-/// `sources.json` next to it ([`SourcesFile`]), so editing sources never races with plugin status.
+/// A docket: a queue of work items, `dockets/<name>/`. Stored as `dockets/<name>/docket.json`. The
+/// sources that fill it are in `sources.json` next to it ([`SourcesFile`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocketRecord {
     pub name: String,
-    #[serde(default)]
-    pub plugins: Vec<PluginInstance>,
 }
 
 /// `dockets/<name>/sources.json`: what fills the docket. Names are unique within it.
@@ -294,16 +299,23 @@ pub struct SourcesFile {
     pub sources: Vec<SourceRecord>,
 }
 
-/// One use of a workspace plugin inside a workspace. It owns `workspaces/<ws>/<name>/`.
+/// `workspaces/<name>/workspace.json`: a repo and how Docket works in it (see `workspace.rs`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginInstance {
+pub struct WorkspaceRecord {
     pub name: String,
-    pub plugin: String,
+    /// The workspace plugin that sets up its `checkout/`. `None`: no repo, only guidance and agents
+    /// (what an edited docket without one became).
+    #[serde(default)]
+    pub plugin: Option<String>,
     #[serde(default)]
     pub config: BTreeMap<String, String>,
     pub status: WorkspaceStatus,
     #[serde(default)]
     pub error: Option<String>,
+    /// Which agent handles each stage of an item's life, stage to agent name. A stage that isn't
+    /// here gets the default (`workspace::stage_agent`).
+    #[serde(default)]
+    pub agents: BTreeMap<String, String>,
 }
 
 /// A queue source: one use of a source plugin, with settings. It belongs to one docket and is kept
@@ -317,6 +329,9 @@ pub struct SourceRecord {
     /// Paused sources don't sync; their items stay.
     #[serde(default)]
     pub paused: bool,
+    /// The workspace its items are worked in. Sources in different dockets can share one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// The two kinds of user-reviewed plugin folders.
@@ -422,9 +437,14 @@ impl Store {
         }
         self.move_internal_files()?;
         self.move_legacy_sources()?;
-        self.move_legacy_workspaces()?;
-        self.move_workspaces_to_dockets()?;
+        let moved = self.internal_dir().join("workspaces-moved");
+        if !moved.exists() {
+            self.move_legacy_workspaces()?;
+            self.move_workspaces_to_dockets()?;
+            write_atomic(&moved, b"")?;
+        }
         fs::create_dir_all(self.dockets_dir())?;
+        self.make_workspaces_dir()?;
         self.move_global_sources()?;
         self.rename_source_copies()?;
         self.rebuild_indexes()
@@ -546,6 +566,21 @@ impl Store {
         Ok(())
     }
 
+    /// `workspaces/` as a folder of workspaces. While it was a link to `dockets/`, paths recorded
+    /// outside Docket went through it, so each docket of then keeps a link of its own in the folder.
+    fn make_workspaces_dir(&self) -> io::Result<()> {
+        let dir = self.workspaces_dir();
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            fs::remove_file(&dir)?;
+            fs::create_dir(&dir)?;
+            #[cfg(unix)]
+            for d in self.list_dockets()? {
+                std::os::unix::fs::symlink(Path::new("../dockets").join(&d.name), dir.join(&d.name))?;
+            }
+        }
+        fs::create_dir_all(dir)
+    }
+
     /// Docket a source moves to when none of its items are in a docket yet.
     pub const DEFAULT_DOCKET: &'static str = "default";
 
@@ -588,7 +623,7 @@ impl Store {
             }
             for ws in &targets {
                 if self.read_docket(ws)?.is_none() {
-                    self.write_docket(&DocketRecord { name: ws.clone(), plugins: vec![] })?;
+                    self.write_docket(&DocketRecord { name: ws.clone() })?;
                 }
                 let mut f = self.read_sources(ws)?;
                 if !f.sources.iter().any(|s| s.name == rec.name) {
@@ -603,6 +638,7 @@ impl Store {
                         name: primary.clone(),
                         cwd: self.docket_item_dir(&primary, &r.slug),
                         dirs: vec![],
+                        workspace: None,
                     });
                     Some(r)
                 })?;
@@ -750,6 +786,36 @@ impl Store {
     pub fn workspace_plugin_dir(&self, id: &str) -> PathBuf {
         self.workspace_plugins_dir().join(id)
     }
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+    pub fn workspace_dir(&self, name: &str) -> PathBuf {
+        self.workspaces_dir().join(name)
+    }
+
+    pub fn read_workspace(&self, name: &str) -> io::Result<Option<WorkspaceRecord>> {
+        if fs::symlink_metadata(self.workspace_dir(name)).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Ok(None); // a docket's folder, from when `workspaces` held them
+        }
+        read_opt(&self.workspace_dir(name).join("workspace.json"))
+    }
+
+    pub fn write_workspace(&self, rec: &WorkspaceRecord) -> io::Result<()> {
+        write_json(&self.workspace_dir(&rec.name).join("workspace.json"), rec)
+    }
+
+    /// Every readable workspace, by name.
+    pub fn list_workspaces(&self) -> io::Result<Vec<WorkspaceRecord>> {
+        let mut out: Vec<WorkspaceRecord> = fs::read_dir(self.workspaces_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| self.read_workspace(e.file_name().to_str()?).ok().flatten())
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
     pub fn dockets_dir(&self) -> PathBuf {
         self.root.join("dockets")
     }
@@ -935,7 +1001,7 @@ mod tests {
         assert!(root.join(".internal/old/enabled.json").exists());
         let mut top: Vec<String> = fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
         top.sort();
-        assert_eq!(top, [".internal", "dockets", "items", "source-plugins", "workspace-plugins"]);
+        assert_eq!(top, [".internal", "dockets", "items", "source-plugins", "workspace-plugins", "workspaces"]);
 
         // Running again is harmless.
         store.init().unwrap();

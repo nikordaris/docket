@@ -81,25 +81,23 @@ export function revealStep(nodes: FileNode[], path: string): RevealStep {
   return { kind: "missing" };
 }
 
-/** What a docket context's file tree shows: only what the user configures.
- * - A docket (`root` is `dockets/<name>`): `docket.json`, `sources.json`, the `items.json` index and
- *   `worker.md` and `agents/` (each agent's folder, `agents/<name>/` with `AGENTS.md` and `settings.json`:
- *   what it's for and may do, for the user to edit).
- *   Its `items/` (each item has its own tree) and workspace plugin folders (clones, worktrees) are hidden.
- * - Every docket (`root` is the Docket folder): the plugin folders and each docket's files as above.
- *   Hidden: `.internal/` (Docket's hook scripts, session settings and plugin enable records), `items/`,
- *   `run/` and anything else Docket keeps there. */
+/** What the Files tree shows in a docket context: only files that configure Docket. File access covers
+ * more, so this decides what's listed, not what's allowed.
+ * - A docket (`root` is its folder): its own files (`docket.json`, `sources.json`, `items.json`).
+ *   Its `items/` is hidden: each item has its own tree.
+ * - Everything (`root` is the Docket folder): the plugin folders, `agents/`, each workspace's settings,
+ *   instructions, rules and skills (its `checkout/`, with clones and worktrees, is hidden), and each
+ *   docket's files. Hidden: `.internal/`, `items/`, `run/`, `legacy/` and anything else Docket keeps
+ *   there. */
 export function docketVisible(root: string, path: string, scope: "docket" | "all"): boolean {
   if (!path.startsWith(root + "/")) return false;
-  let parts = path.slice(root.length + 1).split("/");
-  const DOCKET_FILES = ["docket.json", "sources.json", "items.json", "worker.md"];
-  // In a docket's folder: its files, and `agents/` with each agent's folder and its files.
-  const docketOwn = (p: string[]) => (p.length === 1 && (DOCKET_FILES.includes(p[0]) || p[0] === "agents")) || (p.length >= 2 && p.length <= 3 && p[0] === "agents");
-  if (scope === "docket") return docketOwn(parts);
-  if (parts[0] === "source-plugins" || parts[0] === "workspace-plugins") return true;
-  if (parts[0] !== "dockets") return false;
-  parts = parts.slice(1);
-  return parts.length <= 1 || docketOwn(parts.slice(1));
+  const [top, name, ...rest] = path.slice(root.length + 1).split("/");
+  const DOCKET_FILES = ["docket.json", "sources.json", "items.json"];
+  if (scope === "docket") return name === undefined && DOCKET_FILES.includes(top);
+  if (top === "source-plugins" || top === "workspace-plugins" || top === "agents") return true;
+  if (top === "workspaces") return rest[0] !== "checkout";
+  if (top !== "dockets") return false;
+  return !rest.length || (rest.length === 1 && DOCKET_FILES.includes(rest[0]));
 }
 
 /** Paths inside a `.git` folder (noisy, never shown). */

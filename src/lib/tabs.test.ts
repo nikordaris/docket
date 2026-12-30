@@ -11,7 +11,9 @@ describe("content tabs", () => {
     expect(tabPage(docketTab("")).docket).toBeNull();
     expect(tabPage("source:web:gh").page).toEqual({ kind: "source", docket: "web", name: "gh" });
     expect(tabPage("source:web:").page).toEqual({ kind: "source", docket: "web", name: null });
-    expect(tabPage(pageTab({ kind: "workspace", docket: "web", name: "repo" })).page).toEqual({ kind: "workspace", docket: "web", name: "repo" });
+    expect(tabPage(pageTab({ kind: "workspace", name: "repo" })).page).toEqual({ kind: "workspace", name: "repo" });
+    // Saved when workspaces belonged to a docket.
+    expect(tabPage("workspace:web:repo").page).toEqual({ kind: "workspace", name: "repo" });
     expect(tabPage(pageTab({ kind: "settings" })).page.kind).toBe("settings");
   });
 

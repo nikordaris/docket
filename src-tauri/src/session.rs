@@ -1,17 +1,19 @@
 //! Opening an item: its workspace directory, settings, Herdr workspace and Claude agent.
 //!
-//! Opening an item has the docket's workspace plugins prepare what it needs (such as a worktree).
-//! Claude then starts in the item's data folder, with those directories added to its settings.
-//! Ending the session releases them, and the item stays in its docket.
+//! Opening an item has its workspace prepare what it needs (such as a worktree). Claude then starts
+//! in the item's data folder, with those directories added to its settings and the agent's and
+//! workspace's guidance beside it (`workspace::install_guidance`). Ending the session releases the
+//! directories, and the item stays in its docket.
 //!
 //! Sessions run on herdr-core through the [`Herdr`] trait; [`crate::hc::HcRuntime`] is the real
 //! one, and says how agents map onto hc terminals. `DOCKET_HERDR_SESSION` picks the hc session
 //! (`npm run dev` uses one per checkout, so dev never touches the installed app's agents or another
 //! checkout's: agent names don't say which store they belong to). Agents are named `dk-<hash>` for items and `dk-orchestrator` for
-//! the orchestrator. An item's session runs the docket's `build` agent (`agent.rs`), in the permission mode
-//! the item is in (`flow.rs`), given as `--permission-mode` as well as in the settings. Approving
-//! the plan keeps the same session, which leaves plan mode itself (`plan_hook.py`), unless you
-//! clear context: then [`restart_item`] starts a new one in the mode you chose.
+//! the orchestrator. An item's session runs the agent its workspace gives the stage the item is in
+//! (`workspace.rs`), in the permission mode the item is in (`flow.rs`), given as `--permission-mode`
+//! as well as in the settings. Approving the plan ([`approve_plan`]) keeps the same session, which
+//! leaves plan mode itself (`plan_hook.py`), unless you clear context or the build stage has another
+//! agent: then [`restart_item`] starts a new one in the mode you chose.
 //!
 //! The name is Docket's handle on an agent, and hc allows only `a-z0-9-_.` in it, so what people
 //! see in Herdr clients goes in labels instead: an item session carries `docket.item`,
@@ -28,6 +30,7 @@ use crate::hooks;
 use crate::store::{Status, Store, DocketBinding};
 use crate::tools::Tools;
 use crate::docket::{self, DocketError};
+use crate::workspace;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -141,11 +144,13 @@ fn old_sessions(slug: &str) -> [(String, String); 2] {
 }
 
 /// What Herdr clients (the desktop app, TUI and phone companion) show for the item's session,
-/// since the `dk-…` name says nothing: the item's slug and title, and the agent the session runs.
-pub fn item_labels(slug: &str, title: &str) -> Vec<(String, String)> {
-    [("docket.item", slug), ("docket.title", title), ("docket.task", crate::agent::BUILD)]
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .to_vec()
+/// since the `dk-…` name says nothing: the item's slug and title, and the agent the session runs
+/// (`None` leaves what a running one shows).
+pub fn item_labels(slug: &str, title: &str, agent: Option<&str>) -> Vec<(String, String)> {
+    [("docket.item", Some(slug)), ("docket.title", Some(title)), ("docket.task", agent)]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_string(), v?.to_string())))
+        .collect()
 }
 
 /// The sessions an item had under it before it had one session, as people see them: the planning
@@ -161,7 +166,7 @@ pub fn item_agents(store: &Store, slug: &str) -> Vec<String> {
 
 /// Open (or attach to) the item's Claude session in its docket. A session that has gone is started
 /// again; it picks up from the plan and the item doc (see `flow.rs`). The
-/// docket's workspace plugins prepare the item's directories now (e.g. a git worktree). An item
+/// item's workspace prepares its directories now (e.g. a git worktree). An item
 /// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
 /// folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
@@ -171,14 +176,29 @@ pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) ->
 }
 
 /// End the item's session and start a new conversation, in the permission mode the item is in now
-/// (its settings are written afresh), with `prompt` first. Approving the plan with "clear context"
-/// does this (`app::submit_plan`); the other choices keep the same session.
+/// (its settings are written afresh), with `prompt` first.
 pub fn restart_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: String) -> Result<Session, OpenError> {
     let lock = item_lock(store, slug);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     herdr.ensure_server().map_err(OpenError::Herdr)?;
     herdr.close_agent(&agent_name(slug)).map_err(OpenError::Herdr)?;
     open(store, tools, herdr, slug, Some(prompt))
+}
+
+/// Approve the item's plan with `approval`, and have it built. The same session builds it, unless the
+/// approval clears context or the workspace gives the build stage to another agent; then a new
+/// session starts from the plan. Returns whether it did.
+pub fn approve_plan(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, approval: crate::flow::Approval) -> Result<bool, String> {
+    let item = store.read_item(slug).map_err(|e| e.to_string())?.ok_or_else(|| format!("no item `{slug}`"))?;
+    let ws = workspace::of_item(store, &item).map_err(|e| e.to_string())?;
+    let agent = |stage| workspace::stage_agent(ws.as_ref(), stage);
+    let same = approval.keeps_context() && agent(workspace::PLAN) == agent(workspace::BUILD);
+    crate::flow::approve(store, slug, approval)?;
+    let prompt = crate::flow::approved_prompt(store, slug, approval, same)?;
+    if same {
+        return crate::flow::enqueue_prompt(store, slug, prompt).map(|_| false);
+    }
+    restart_item(store, tools, herdr, slug, prompt).map(|_| true).map_err(|e| e.to_string())
 }
 
 /// Put right the Docket agents (`dk-*`) that items lost track of. Returns the names closed.
@@ -227,7 +247,7 @@ pub fn sweep(store: &Store, herdr: &dyn Herdr) -> Result<Vec<String>, String> {
     Ok(closed)
 }
 
-/// End the item's session. Each workspace plugin then releases what it made for the item (the git
+/// End the item's session. Its workspace then releases what it made for the item (the git
 /// plugin removes the worktree; commits stay on their branch). The item stays in its
 /// docket, with its folder and notes, and the next open prepares it again.
 /// The session is always ended. If a plugin fails to release its directories, the item keeps them
@@ -252,10 +272,7 @@ fn close(store: &Store, herdr: &dyn Herdr, slug: &str, force: bool) -> Result<Ve
     }
     // The item stays where it is (`flow.rs`): the next session picks up from its docs, and gets
     // whatever is still waiting in its outbox.
-    let errors = match &item.docket {
-        Some(b) => docket::release(store, &b.name, &item),
-        None => vec![],
-    };
+    let errors = workspace::release(store, &item);
     let released = errors.is_empty() || force;
     store.update_item(slug, |now| {
         let mut r = now?;
@@ -305,30 +322,34 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
     let label = slug.to_string();
 
     let ws_name = item.docket.as_ref().map(|b| b.name.clone());
-    let (cwd, prepared) = match &ws_name {
+    let (cwd, ws, prepared) = match &ws_name {
         Some(w) => {
             let a = docket::attach(store, w, &item)?;
-            (a.cwd, a.prepared)
+            (a.cwd, a.workspace, a.prepared)
         }
-        None => (item_dir.clone(), vec![]),
+        None => (item_dir.clone(), None, vec![]),
     };
     let dirs: Vec<PathBuf> = prepared.iter().flat_map(|p| p.dirs.clone()).collect();
-    let binding = ws_name.map(|w| DocketBinding { name: w, cwd: cwd.clone(), dirs: dirs.clone() });
+    let binding = ws_name.map(|w| DocketBinding {
+        name: w,
+        cwd: cwd.clone(),
+        dirs: dirs.clone(),
+        workspace: ws.as_ref().map(|w| w.name.clone()),
+    });
     hooks::write_context(store, slug, binding.as_ref(), &prepared)?;
 
     herdr.ensure_server().map_err(OpenError::Herdr)?;
-    let labels = item_labels(slug, &item.title);
     if herdr.agent_alive(&name) {
         // The title may have changed since it started. The session works either way.
-        let _ = herdr.label_agent(&name, &labels);
+        let _ = herdr.label_agent(&name, &item_labels(slug, &item.title, None));
     } else {
         // The settings require the sandbox, so Claude would refuse to start without it. Say why here.
         if let Some(msg) = hooks::sandbox_missing(tools) {
             return Err(OpenError::Sandbox(msg));
         }
-        // The item's session runs the docket's build agent, in the item's permission mode.
-        let docket = binding.as_ref().map(|b| b.name.as_str());
-        let agent = crate::agent::load(store, docket, crate::agent::BUILD).map_err(OpenError::Agent)?;
+        // Its workspace's agent for the stage it's in, in the item's permission mode.
+        let agent = workspace::session_agent(store, ws.as_ref(), crate::flow::stage(store, slug)).map_err(OpenError::Agent)?;
+        workspace::install_guidance(store, &cwd, ws.as_ref(), &agent.name)?;
         let settings = hooks::write_settings(store, tools, slug, &agent, &cwd, &dirs)?;
         let mcp = hooks::write_mcp_config(store, slug)?;
         // Clear out whatever is left of an ended session, so the new agent can take the name.
@@ -348,7 +369,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
         if let Some(p) = prompt {
             args.push(p);
         }
-        herdr.start_agent(&name, &pane, &args, &labels).map_err(OpenError::Herdr)?;
+        herdr.start_agent(&name, &pane, &args, &item_labels(slug, &item.title, Some(&agent.name))).map_err(OpenError::Herdr)?;
     }
     // Starting work on it puts it in progress, whatever it was (opening a done or declined item
     // revives it). Ending the session later leaves the status alone.
@@ -438,7 +459,14 @@ pub(crate) mod tests {
         }
         fn label_agent(&self, name: &str, labels: &[(String, String)]) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("label {name}"));
-            self.agent_labels.lock().unwrap().insert(name.into(), labels.to_vec());
+            let mut all = self.agent_labels.lock().unwrap();
+            let mine = all.entry(name.into()).or_default();
+            for (k, v) in labels {
+                match mine.iter_mut().find(|(have, _)| have == k) {
+                    Some(l) => l.1 = v.clone(),
+                    None => mine.push((k.clone(), v.clone())),
+                }
+            }
             Ok(())
         }
         fn agent_statuses(&self) -> Result<Vec<(String, AgentStatus)>, String> {
@@ -658,7 +686,7 @@ pub(crate) mod tests {
     /// Put the item in docket `ws`, as sync does: bound, nothing prepared.
     fn in_docket(store: &Store, slug: &str, ws: &str) {
         let mut it = store.read_item(slug).unwrap().unwrap();
-        it.docket = Some(DocketBinding { name: ws.into(), cwd: store.docket_item_dir(ws, slug), dirs: vec![] });
+        it.docket = Some(docket::tests::binding(store, ws, slug));
         store.write_item(&it).unwrap();
     }
 
@@ -670,14 +698,14 @@ pub(crate) mod tests {
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
         in_docket(&store, slug, "docket");
-        assert!(!store.docket_dir("docket").join("code/wt/one").exists(), "nothing prepared before opening");
+        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists(), "nothing prepared before opening");
         let herdr = FakeHerdr::default();
         let s = open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         // Claude starts in the item's data folder in the docket; the plugin's worktree is an
         // additional directory in the settings, not --add-dir.
         let want = store.docket_item_dir("docket", slug).canonicalize().unwrap();
         assert_eq!(s.cwd, want);
-        let wt = store.docket_dir("docket").join("code/wt/one").canonicalize().unwrap();
+        let wt = workspace::checkout_dir(&store, "code").join("wt/one").canonicalize().unwrap();
         let b = store.read_item(slug).unwrap().unwrap().docket.unwrap();
         assert_eq!((b.name.as_str(), &b.cwd, &b.dirs), ("docket", &want, &vec![wt.clone()]));
         let calls = herdr.calls.lock().unwrap().clone();
@@ -716,10 +744,10 @@ pub(crate) mod tests {
         assert_eq!((b.name.as_str(), b.dirs.len()), ("docket", 0));
         assert!(herdr.agents.lock().unwrap().is_empty());
         // The plugin's directory for the item is gone; notes stay. Opening again prepares it again.
-        assert!(!store.docket_dir("docket").join("code/wt/one").exists());
+        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists());
         assert!(store.docket_item_dir("docket", slug).join("notes/a.md").exists());
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
-        assert!(store.docket_dir("docket").join("code/wt/one").exists());
+        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists());
     }
 
     #[test]
@@ -749,7 +777,7 @@ pub(crate) mod tests {
         let it = store.read_item(slug).unwrap().unwrap();
         assert!(herdr.agent_alive(&agent_name(slug)));
         assert_eq!(it.session, Some(agent_name(slug)), "the running session is on record");
-        assert!(store.docket_dir("docket").join("code/wt/one").exists(), "with its worktree");
+        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists(), "with its worktree");
         assert_eq!(it.docket.unwrap().dirs.len(), 1);
     }
 
@@ -770,11 +798,11 @@ pub(crate) mod tests {
         let it = store.read_item(slug).unwrap().unwrap();
         assert_eq!(it.session, None);
         assert_eq!(it.docket.unwrap().dirs.len(), 1, "still on record so ending again retries");
-        assert!(store.docket_dir("docket").join("code/wt/one").exists());
+        assert!(workspace::checkout_dir(&store, "code").join("wt/one").exists());
 
         std::fs::remove_file(store.root.join("ctl/release.fail")).unwrap();
         assert!(close_item(&store, &herdr, slug, false).unwrap().is_empty());
-        assert!(!store.docket_dir("docket").join("code/wt/one").exists());
+        assert!(!workspace::checkout_dir(&store, "code").join("wt/one").exists());
         assert!(store.read_item(slug).unwrap().unwrap().docket.unwrap().dirs.is_empty());
 
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
@@ -831,7 +859,7 @@ pub(crate) mod tests {
         docket::create(&store, "web").unwrap();
         let cwd = store.docket_item_dir("web", slug);
         std::fs::create_dir_all(&cwd).unwrap();
-        store.update_item(slug, |r| r.map(|mut r| (r.docket = Some(DocketBinding { name: "web".into(), cwd, dirs: vec![] }), r).1)).unwrap();
+        store.update_item(slug, |r| r.map(|mut r| (r.docket = Some(docket::tests::binding(&store, "web", slug)), r).1)).unwrap();
         let herdr = FakeHerdr::default();
         open_item(&store, &Tools::current(), &herdr, slug).unwrap();
         (t, store, herdr, slug)
@@ -859,6 +887,36 @@ pub(crate) mod tests {
         assert!(last.ends_with("--agent build --permission-mode acceptEdits Fresh."), "{last}");
         assert!(!last.contains("--continue"), "{last}");
         assert_eq!(calls.iter().filter(|c| c.starts_with("start ")).count(), 2);
+    }
+
+    #[test]
+    fn each_stage_runs_the_agent_its_workspace_assigns() {
+        use crate::flow::Approval;
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path());
+        docket::tests::ready_docket(&store, "docket");
+        crate::agent::ensure_defaults(&store).unwrap();
+        let herdr = FakeHerdr::default();
+        let last = || herdr.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("start ")).unwrap().clone();
+        let open = |slug: &str| {
+            item(&store, slug, None);
+            in_docket(&store, slug, "docket");
+            open_item(&store, &Tools::current(), &herdr, slug).unwrap();
+        };
+        // One agent for both stages: the session that planned builds.
+        open("manual-0123456789ab");
+        assert!(last().contains("--agent build --permission-mode plan"), "{}", last());
+        assert!(!approve_plan(&store, &Tools::current(), &herdr, "manual-0123456789ab", Approval::AcceptEdits).unwrap());
+
+        workspace::set_agents(&store, "code", [("plan".to_string(), "plan".to_string())].into()).unwrap();
+        let slug = "manual-bbbbbbbbbbbb";
+        open(slug);
+        assert!(last().contains("--agent plan --permission-mode plan"), "{}", last());
+        assert!(herdr.agent_labels.lock().unwrap()[&agent_name(slug)].contains(&("docket.task".into(), "plan".into())));
+        // Another agent builds, so approving starts its session, though you kept the context.
+        assert!(approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).unwrap());
+        assert!(last().contains("--agent build --permission-mode default") && last().contains("\"sameSession\": false"), "{}", last());
+        assert!(approve_plan(&store, &Tools::current(), &herdr, slug, Approval::ManualEdits).is_err(), "once");
     }
 
     #[test]

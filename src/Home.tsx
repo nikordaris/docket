@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type SourceInfo } from "./lib/api";
+import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type SourceInfo, type Workspace } from "./lib/api";
 import { docketDot, sourceDot } from "./lib/dots";
 
-/** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it with
- * its own Claude session. */
+/** Every docket at a glance: what's in each and how its sources are doing. Pick one to manage it. */
 export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onDocket: (name: string) => void; onOpen: (p: Page) => void }) {
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [dockets, setDockets] = useState<Docket[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const load = useCallback(() => {
     api.listSources().then(setSources);
     api.listDockets().then(setDockets);
+    api.listWorkspaces().then(setWorkspaces);
   }, []);
   useEffect(() => {
     load();
@@ -30,8 +31,8 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
     <div className="page home">
       <h2>All dockets</h2>
       <p className="muted">
-        Each docket is a queue filled by its sources, with workspaces for where its items are worked on. Pick a docket to manage it with
-        its own Claude session, or an item in the queue to work on it.
+        Each docket is a queue filled by its sources, and each source names the workspace its items are worked in. Pick a docket to
+        manage it with Claude, or an item in the queue to work on it.
       </p>
       <div className="stats">
         {stats.map(([label, n]) => (
@@ -45,13 +46,13 @@ export function AllDocketsPage({ items, onDocket, onOpen }: { items: Item[]; onD
         dockets.map((d) => (
           <section key={d.name} className="docket-summary">
             <h3 className="link-head" onClick={() => onDocket(d.name)}>
-              <span className={`dot ${docketDot(d)}`} />
+              <span className={`dot ${docketDot(d.name, sources, workspaces)}`} />
               {d.name}
               <span className="muted">
                 {" "}
                 · {count((i) => i.docket?.name === d.name && i.status === "triage")} to triage ·{" "}
                 {count((i) => i.docket?.name === d.name && isActive(i.status))} active ·{" "}
-                {d.plugins.map((p) => p.name).join(", ") || "no workspaces"}
+                {[...new Set(sources.filter((s) => s.docket === d.name && s.workspace).map((s) => s.workspace))].join(", ") || "no workspace"}
               </span>
             </h3>
             <ul className="home-list">

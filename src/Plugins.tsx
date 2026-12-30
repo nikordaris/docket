@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
 import { PluginReview } from "./PluginReview";
 import { useReveal } from "./lib/reveal";
@@ -113,7 +113,8 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source" / "Add a workspace": pick an enabled plugin, name it, fill in its settings. */
+/** "New source" / "New workspace": pick an enabled plugin, name it, fill in its settings. `children`
+ * are more fields. */
 export function NewFromPlugin(props: {
   title: string;
   plugins: PluginInfo[];
@@ -122,6 +123,7 @@ export function NewFromPlugin(props: {
   submitLabel?: string;
   onCreate: (name: string, plugin: string, config: Record<string, string>) => Promise<void>;
   onCancel: () => void;
+  children?: ReactNode;
 }) {
   const enabled = props.plugins.filter((p) => p.enabled);
   const [plugin, setPlugin] = useState(enabled[0]?.id ?? "");
@@ -157,6 +159,7 @@ export function NewFromPlugin(props: {
         {fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
+        {props.children}
       </div>
       {name && !NAME_RE.test(name) && <p className="warn">Lowercase letters, digits and dashes, starting with a letter.</p>}
       <div className="review-actions">
@@ -227,7 +230,8 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   );
 }
 
-/** Change an existing source's or workspace's settings. `note` says what saving does. */
+/** Change an existing source's or workspace's settings. `note` says what saving does; `children` are more
+ * fields. */
 export function EditConfig(props: {
   title: string;
   fields: ConfigField[];
@@ -235,6 +239,7 @@ export function EditConfig(props: {
   note?: string;
   onSave: (config: Record<string, string>) => Promise<void>;
   onCancel: () => void;
+  children?: ReactNode;
 }) {
   const [config, setConfig] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
   const [busy, setBusy] = useState(false);
@@ -245,6 +250,7 @@ export function EditConfig(props: {
         {props.fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
+        {props.children}
       </div>
       {props.note && <p className="muted">{props.note}</p>}
       <div className="review-actions">

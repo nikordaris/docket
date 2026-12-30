@@ -34,13 +34,13 @@ afterEach(() => {
 });
 
 const dockets = [
-  { name: "web", plugins: [] },
-  { name: "ops", plugins: [{ name: "code", plugin: "git", config: {}, status: "error" as const, error: "boom" }] },
+  { name: "web" },
+  { name: "ops" },
 ];
 const show = (props: Partial<Parameters<typeof Queue>[0]> = {}) => {
   const onDocket = vi.fn();
   const onSelect = vi.fn();
-  render(<Queue items={items} dockets={dockets} docket="web" onDocket={onDocket} selected={null} home={false} onSelect={onSelect} {...props} />);
+  render(<Queue items={items} dockets={dockets} dots={{ ops: "err" }} docket="web" onDocket={onDocket} selected={null} home={false} onSelect={onSelect} {...props} />);
   return { onDocket, onSelect };
 };
 const group = (name: string) => screen.getByRole("region", { name });
@@ -118,7 +118,7 @@ describe("Queue status", () => {
     item("z", "prs", "web", { status: "declined" }),
   ];
   const showMixed = (selected: string | null = null) =>
-    render(<Queue items={mixed} dockets={[{ name: "web", plugins: [] }]} docket="web" onDocket={vi.fn()} selected={selected} home={false} onSelect={vi.fn()} />);
+    render(<Queue items={mixed} dockets={[{ name: "web" }]} docket="web" onDocket={vi.fn()} selected={selected} home={false} onSelect={vi.fn()} />);
 
   it("shows active items by default; done and declined (the archive) on request", () => {
     showMixed();

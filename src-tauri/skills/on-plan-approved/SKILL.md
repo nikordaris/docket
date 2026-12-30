@@ -10,6 +10,6 @@ The user approved the plan (`data.plan`) in Docket. `data.edits` says how edits 
 
 Then build it, and keep the item doc (`data.doc`) as the record of what was built and why, including what changed from the plan. When the build is done, stop: the user reviews the item doc.
 
-Edit this skill to change how this docket's items are built (tests first, commit style, what to check before stopping).
+A workspace's own `on-plan-approved` skill replaces this one, to change how its items are built (tests first, commit style, what to check before stopping).
 
 $ARGUMENTS

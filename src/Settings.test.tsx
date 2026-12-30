@@ -19,6 +19,7 @@ vi.mock("./Term", () => ({
   ),
 }));
 vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
+vi.mock("./Workspaces", () => ({ WorkspacesSection: () => null }));
 vi.mock("./Setup", () => ({ ToolsSection: () => null }));
 
 import { AgentChat, SettingsPage, useAgentSession } from "./Settings";
@@ -88,7 +89,7 @@ describe("Settings", () => {
   afterEach(cleanup);
 
   it("lists both plugin kinds", async () => {
-    render(<SettingsPage />);
+    render(<SettingsPage onOpen={() => {}} />);
     expect(screen.getByText("Source plugins")).toBeTruthy();
     expect(screen.getByText("Workspace plugins")).toBeTruthy();
     await waitFor(() => {
