@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   openOrchestrator: vi.fn(),
-  listPlugins: vi.fn(async () => []),
 }));
 vi.mock("./lib/api", () => ({ api }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -18,11 +17,13 @@ vi.mock("./Term", () => ({
     </div>
   ),
 }));
-vi.mock("./Plugins", () => ({ PluginsTable: () => <table /> }));
+vi.mock("./Plugins", () => ({ PluginsSection: () => null }));
+vi.mock("./Sources", () => ({ SourcesSection: () => <p>sources section</p> }));
 vi.mock("./Workspaces", () => ({ WorkspacesSection: () => null }));
-vi.mock("./Setup", () => ({ ToolsSection: () => null }));
+vi.mock("./Agents", () => ({ AgentsSection: () => <p>agents section</p> }));
+vi.mock("./Setup", () => ({ ToolsSection: () => <p>tools section</p> }));
 
-import { AgentChat, SettingsPage, useAgentSession } from "./Settings";
+import { AgentChat, pickSection, SettingsPage, useAgentSession } from "./Settings";
 
 /** A Docket-owned session in the panel, as App shows the orchestrator. */
 function Panel({ active }: { active: boolean }) {
@@ -33,7 +34,6 @@ function Panel({ active }: { active: boolean }) {
 describe("a Docket-owned session", () => {
   beforeEach(() => {
     api.openOrchestrator.mockReset();
-    api.listPlugins.mockClear();
   });
   afterEach(cleanup);
 
@@ -86,15 +86,25 @@ describe("a Docket-owned session", () => {
 });
 
 describe("Settings", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
-  it("lists both plugin kinds", async () => {
-    render(<SettingsPage onOpen={() => {}} />);
-    expect(screen.getByText("Source plugins")).toBeTruthy();
-    expect(screen.getByText("Workspace plugins")).toBeTruthy();
-    await waitFor(() => {
-      expect(api.listPlugins).toHaveBeenCalledWith("source");
-      expect(api.listPlugins).toHaveBeenCalledWith("workspace");
-    });
+  it("shows one section at a time, and remembers which", () => {
+    render(<SettingsPage onOpen={() => {}} onFile={() => {}} />);
+    expect(screen.getByText("sources section")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    expect(screen.getByText("agents section")).toBeTruthy();
+    expect(screen.queryByText("sources section")).toBeNull();
+    cleanup();
+    render(<SettingsPage onOpen={() => {}} onFile={() => {}} />);
+    expect(screen.getByText("agents section")).toBeTruthy();
+  });
+
+  it("opens where it was asked to", () => {
+    pickSection("tools");
+    render(<SettingsPage onOpen={() => {}} onFile={() => {}} />);
+    expect(screen.getByText("tools section")).toBeTruthy();
   });
 });

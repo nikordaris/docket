@@ -55,7 +55,7 @@ html, body, #root { margin: 0; height: 100%; }
 button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
-button.link { border: none; background: none; color: var(--accent); padding: 0 4px; }
+button.link { text-align: left; border: none; background: none; color: var(--accent); padding: 0 4px; }
 button.link:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 4px; }
 input, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 code, pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
@@ -219,6 +219,9 @@ button.link.row-name:hover { background: none; color: var(--accent); }
 .form .check { display: flex; gap: 6px; align-items: center; }
 .start-row { display: flex; gap: 8px; align-items: center; }
 .sources-list { flex: 1; min-width: 0; }
+.sections { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.sections button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px; color: var(--muted); }
+.sections button.on { color: var(--text); border-bottom-color: var(--accent); }
 .sources-head { display: flex; align-items: center; justify-content: space-between; }
 table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }

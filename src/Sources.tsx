@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { removeSource } from "./lib/removeSource";
-import { api, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
+import { api, type Page, type Docket, type PluginInfo, type SourceInfo } from "./lib/api";
+import { sourceDot } from "./lib/dots";
 import { ConfigSummary, EditConfig, NewFromPlugin } from "./Plugins";
 import { WorkspacePicker } from "./Workspaces";
 
@@ -184,5 +185,146 @@ export function SourcePage({
         </dd>
       </dl>
     </div>
+  );
+}
+
+/** Sources with their settings, workspace and state. `showDocket` adds the docket each one fills. */
+export function SourcesTable({
+  sources,
+  plugins,
+  showDocket = false,
+  onOpen,
+  run,
+}: {
+  sources: SourceInfo[];
+  plugins: PluginInfo[];
+  showDocket?: boolean;
+  onOpen: (p: Page) => void;
+  /** Do something, then load again; says what went wrong. */
+  run: (p: Promise<unknown>) => void;
+}) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>Source</th>
+          <th>Settings</th>
+          <th>Workspace</th>
+          <th>Status</th>
+          {!showDocket && <th>Last sync</th>}
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {sources.map((s) => {
+          const plugin = plugins.find((p) => p.id === s.plugin);
+          const page: Page = { kind: "source", docket: s.docket, name: s.name };
+          return (
+            <tr key={`${s.docket}/${s.name}`}>
+              <td>
+                <button className="link row-name" onClick={() => onOpen(page)}>
+                  <span className={`dot ${sourceDot(s)}`} />
+                  <strong>{s.name}</strong>
+                </button>
+                <div className="muted">
+                  {showDocket && `in ${s.docket} · `}
+                  {plugin?.name ?? s.plugin}
+                  {!showDocket && s.intervalSeconds ? ` · every ${Math.round(s.intervalSeconds / 60)} min` : ""}
+                </div>
+              </td>
+              <td className="muted">
+                <ConfigSummary compact config={s.config} fields={plugin?.config} />
+              </td>
+              <td>
+                {s.workspace ? (
+                  <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
+                    {s.workspace}
+                  </button>
+                ) : (
+                  <span className="muted">None</span>
+                )}
+              </td>
+              <td>
+                {!s.pluginReady ? <span className="warn">Plugin off</span> : s.paused ? "Paused" : "Active"}
+                {s.status.lastError && <pre className="error small">{s.status.lastError}</pre>}
+              </td>
+              {!showDocket && (
+                <td className="muted">
+                  {s.status.lastSync ? new Date(s.status.lastSync * 1000).toLocaleTimeString() : "—"}
+                  {s.status.lastReport && (
+                    <div>
+                      +{s.status.lastReport.added} ~{s.status.lastReport.updated} ✓{s.status.lastReport.closed}
+                    </div>
+                  )}
+                </td>
+              )}
+              <td className="actions">
+                {showDocket ? (
+                  <button onClick={() => onOpen(page)}>Edit</button>
+                ) : (
+                  <>
+                    {s.pluginReady && !s.paused && <button onClick={() => run(api.syncNow(s.docket, s.name))}>Sync now</button>}
+                    <button onClick={() => run(api.setSourcePaused(s.docket, s.name, !s.paused))}>{s.paused ? "Resume" : "Pause"}</button>
+                  </>
+                )}
+                <button onClick={() => run(removeSource(s.docket, s.name))}>Remove</button>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** Settings → Docket sources: every docket's sources. Adding one starts by picking its docket. */
+export function SourcesSection({ onOpen }: { onOpen: (p: Page) => void }) {
+  const [sources, setSources] = useState<SourceInfo[] | null>(null);
+  const [dockets, setDockets] = useState<Docket[]>([]);
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api.listSources().then(setSources);
+    api.listDockets().then(setDockets);
+    api.listPlugins("source").then(setPlugins);
+  }, []);
+  useEffect(() => {
+    load();
+    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
+    return () => uns.forEach((u) => u.then((f) => f()));
+  }, [load]);
+  const run = (p: Promise<unknown>) => {
+    setError(null);
+    p.then(load).catch((e) => setError(String(e)));
+  };
+  return (
+    <>
+      <div className="sources-head">
+        <h3>Docket sources</h3>
+        <div className="actions">
+          {dockets.length ? (
+            <select aria-label="Add source" value="" onChange={(e) => onOpen({ kind: "source", docket: e.target.value, name: null })}>
+              <option value="" disabled>
+                Add source to…
+              </option>
+              {dockets.map((d) => (
+                <option key={d.name}>{d.name}</option>
+              ))}
+            </select>
+          ) : (
+            <button onClick={() => onOpen({ kind: "new-docket" })}>New docket</button>
+          )}
+        </div>
+      </div>
+      <p className="muted">
+        A source fills a docket with work items from a service, using a source plugin, and says which workspace they're worked in.
+      </p>
+      {error && <p className="error">{error}</p>}
+      {sources?.length ? (
+        <SourcesTable showDocket sources={sources} plugins={plugins} onOpen={onOpen} run={run} />
+      ) : (
+        sources && <p className="muted">{dockets.length ? "No sources yet." : "No dockets yet. Make one, then add a source to it."}</p>
+      )}
+    </>
   );
 }

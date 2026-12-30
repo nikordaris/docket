@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, type Page, type PluginInfo } from "./lib/api";
-import { PluginsTable } from "./Plugins";
+import type { Page } from "./lib/api";
+import { AgentsSection } from "./Agents";
+import { PluginsSection } from "./Plugins";
 import { ToolsSection } from "./Setup";
+import { SourcesSection } from "./Sources";
 import { Term } from "./Term";
 import { WorkspacesSection } from "./Workspaces";
 
@@ -14,49 +15,49 @@ export type AgentSessionState =
   | { state: "ended" }
   | { state: "error"; msg: string };
 
-/** Global settings page: the tools Docket runs, the workspaces, and the source and workspace plugins. The
- * orchestrator, in the Claude panel, can write plugins and change all of this too. */
-export function SettingsPage({ onOpen }: { onOpen: (p: Page) => void }) {
-  const [sourcePlugins, setSourcePlugins] = useState<PluginInfo[]>([]);
-  const [workspacePlugins, setWorkspacePlugins] = useState<PluginInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
+const SECTIONS = { sources: "Docket sources", workspaces: "Workspaces", agents: "Agents", plugins: "Plugins", tools: "Tools" };
+type Section = keyof typeof SECTIONS;
+const STORE = "docket.settings.section";
 
-  const load = useCallback(() => {
-    api.listPlugins("source").then(setSourcePlugins);
-    api.listPlugins("workspace").then(setWorkspacePlugins);
-  }, []);
-  useEffect(() => {
-    load();
-    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
-    return () => uns.forEach((u) => u.then((f) => f()));
-  }, [load]);
+/** Have Settings open on `section` next time. */
+export const pickSection = (section: Section) => localStorage.setItem(STORE, section);
 
+/** Settings: Docket's four kinds of configuration, and the tools it runs, one at a time. The
+ * orchestrator, in the Claude panel, can change all of it too. `onFile` opens a file in the editor. */
+export function SettingsPage({ onOpen, onFile }: { onOpen: (p: Page) => void; onFile: (path: string) => void }) {
+  const [section, setSection] = useState<Section>(() => {
+    const s = localStorage.getItem(STORE);
+    return s && s in SECTIONS ? (s as Section) : "sources";
+  });
   return (
     <div className="page">
       <h2>Settings</h2>
-      {error && <p className="error">{error}</p>}
-      <p className="muted">Claude, in the panel, can do all of this for you: write a plugin, turn one on once you approve, and change these settings.</p>
-      <h3>Tools</h3>
-      <ToolsSection />
-      <WorkspacesSection onOpen={onOpen} />
-      <h3>Source plugins</h3>
-      <p className="muted">Source plugins know how to read a service, such as GitHub. Sources made from them put work items in the queue.</p>
-      <PluginsTable
-        kind="source"
-        plugins={sourcePlugins}
-        enabling="Enabling lets every source made from this plugin run its program on a timer."
-        onChange={load}
-        onError={setError}
-      />
-      <h3>Workspace plugins</h3>
-      <p className="muted">Workspace plugins set up what an item is worked on in, such as a git worktree.</p>
-      <PluginsTable
-        kind="workspace"
-        plugins={workspacePlugins}
-        enabling="Enabling lets this plugin set up the workspaces you make from it and prepare directories for each item you open."
-        onChange={load}
-        onError={setError}
-      />
+      <nav className="sections">
+        {(Object.keys(SECTIONS) as Section[]).map((s) => (
+          <button
+            key={s}
+            className={s === section ? "on" : ""}
+            aria-current={s === section ? "page" : undefined}
+            onClick={() => {
+              pickSection(s);
+              setSection(s);
+            }}
+          >
+            {SECTIONS[s]}
+          </button>
+        ))}
+      </nav>
+      {section === "sources" && <SourcesSection onOpen={onOpen} />}
+      {section === "workspaces" && <WorkspacesSection onOpen={onOpen} />}
+      {section === "agents" && <AgentsSection onFile={onFile} />}
+      {section === "plugins" && <PluginsSection onFile={onFile} />}
+      {section === "tools" && (
+        <>
+          <h3>Tools</h3>
+          <ToolsSection />
+        </>
+      )}
+      <p className="muted">Claude, in the panel, can do all of this for you. It asks before it turns a plugin on or changes what sessions may do.</p>
     </div>
   );
 }

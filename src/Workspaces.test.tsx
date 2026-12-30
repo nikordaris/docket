@@ -21,6 +21,9 @@ const git = {
 const api = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
   listPlugins: vi.fn(),
+  listAgents: vi.fn(),
+  setWorkspaceAgents: vi.fn(async () => {}),
+  configFile: vi.fn(async (_o: string, n: string, p: string) => `/dk/workspaces/${n}/${p}`),
   createWorkspace: vi.fn(async () => {}),
   updateWorkspaceConfig: vi.fn(async () => {}),
   retryWorkspace: vi.fn(),
@@ -33,7 +36,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 import { WorkspacePage, WorkspacePicker, WorkspacesSection } from "./Workspaces";
 
+const onFile = vi.fn();
+const agent = (name: string) => ({ name, description: "", model: null, dir: "", builtin: true, usedBy: [], error: null });
 beforeEach(() => {
+  api.listAgents.mockResolvedValue([agent("build"), agent("plan")]);
   Element.prototype.scrollIntoView = vi.fn();
   api.listWorkspaces.mockResolvedValue([code]);
   api.listPlugins.mockResolvedValue([git]);
@@ -45,7 +51,7 @@ afterEach(() => {
 
 describe("WorkspacePage", () => {
   it("edits a workspace's settings", async () => {
-    render(<WorkspacePage name="code" onGone={() => {}} />);
+    render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
     expect(await screen.findByText("Git repository")).toBeTruthy();
     fireEvent.click(screen.getByText("Edit"));
     fireEvent.change(screen.getByDisplayValue("o/n"), { target: { value: "o/other" } });
@@ -54,9 +60,23 @@ describe("WorkspacePage", () => {
     await waitFor(() => expect(screen.queryByText("Save")).toBeNull());
   });
 
+  it("gives a stage to another agent, one Docket doesn't run yet included", async () => {
+    api.listWorkspaces.mockResolvedValue([{ ...code, agents: { plan: "build", build: "build", review: "build" } }]);
+    render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
+    await screen.findAllByRole("option", { name: "plan" });
+    fireEvent.change(screen.getByLabelText("Review"), { target: { value: "plan" } });
+    await waitFor(() => expect(api.setWorkspaceAgents).toHaveBeenCalledWith("code", { review: "plan" }));
+  });
+
+  it("opens the skill an event sends", async () => {
+    render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "You accept the work" }));
+    await waitFor(() => expect(onFile).toHaveBeenCalledWith("/dk/workspaces/code/skills/on-work-accepted/SKILL.md"));
+  });
+
   it("says when the workspace is gone", async () => {
     api.listWorkspaces.mockResolvedValue([]);
-    render(<WorkspacePage name="code" onGone={() => {}} />);
+    render(<WorkspacePage name="code" onFile={onFile} onGone={() => {}} />);
     expect(await screen.findByText("This workspace no longer exists.")).toBeTruthy();
   });
 });

@@ -72,13 +72,24 @@ pub fn skill(store: &Store, slug: &str, event: &str) -> Result<(String, &'static
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("couldn't read {}: {e}", p.display()));
     if let Some(w) = ws {
         let own = store.workspace_dir(&w.name).join(crate::workspace::SKILLS).join(&rel);
+        // One the user opened and never changed follows Docket's.
         if own.is_file() {
-            return Ok((read(&own)?, "the workspace's"));
+            let text = read(&own)?;
+            if !is_default(&skill_name(event), &text) {
+                return Ok((text, "the workspace's"));
+            }
         }
     }
     let dir = store.root.join(SKILLS);
     ensure_skills(&dir).map_err(|e| format!("couldn't write the default skills: {e}"))?;
     Ok((read(&dir.join(&rel))?, "Docket's"))
+}
+
+/// The text of default skill `name` (`on-work-accepted`) as it is now, the user's edits of it
+/// included; none if no event has it.
+pub(crate) fn current_default(store: &Store, name: &str) -> Result<Option<String>, String> {
+    let Some((_, text)) = DEFAULT_SKILLS.iter().find(|(e, _)| skill_name(e) == name) else { return Ok(None) };
+    Ok(Some(std::fs::read_to_string(store.root.join(SKILLS).join(name).join("SKILL.md")).unwrap_or_else(|_| text.to_string())))
 }
 
 /// Write the default skills missing from `dir`, and bring ones nobody edited up to date.
@@ -165,6 +176,8 @@ mod tests {
         let p = prompt(&store, SLUG, WORK_ACCEPTED, serde_json::json!({})).unwrap();
         assert!(p.starts_with("Docket event `work.accepted` (the workspace's `on-work-accepted` skill)"), "{p}");
         assert!(p.contains("CONTRIBUTING.md says. The event:\n\n```json\n{") && p.matches("The event:").count() == 1, "{p}");
+        std::fs::write(dir.join("SKILL.md"), include_str!("../skills/on-work-accepted/SKILL.md")).unwrap();
+        assert!(prompt(&store, SLUG, WORK_ACCEPTED, serde_json::json!({})).unwrap().contains("(Docket's"), "unedited");
         // The others are still Docket's.
         assert!(prompt(&store, SLUG, PLAN_APPROVED, serde_json::json!({})).unwrap().contains("(Docket's `on-plan-approved` skill)"));
     }

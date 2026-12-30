@@ -160,7 +160,7 @@ describe("docketVisible", () => {
     for (const p of ["source-plugins", "source-plugins/github/plugin.py", "workspace-plugins/README.md", "dockets", "dockets/web", "dockets/web/sources.json", "agents", "agents/plan/AGENTS.md", "agents/plan/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
       expect(v(p), p).toBe(true);
     }
-    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/checkout", "workspaces/code/checkout/repo/a.ts"]) {
+    for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/checkout", "workspaces/code/items", "workspaces/code/checkout/repo/a.ts"]) {
       expect(v(p), p).toBe(false);
     }
     expect(docketVisible("/dk", "/other/sources", "all")).toBe(false);

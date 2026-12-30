@@ -14,7 +14,7 @@ import { SourcePage } from "./Sources";
 import { WorkspacePage } from "./Workspaces";
 import { ChatIcon, FilterIcon, FolderIcon, PanelLeftIcon, TerminalIcon } from "./Icons";
 import { DocketPage, NewDocketPage } from "./Dockets";
-import { AgentChat, SettingsPage, useAgentSession } from "./Settings";
+import { AgentChat, SettingsPage, pickSection, useAgentSession } from "./Settings";
 import { SetupBanner } from "./Setup";
 import { UpdateButton, UpdatePopup, useUpdate } from "./Update";
 import { AllDocketsPage } from "./Home";
@@ -217,6 +217,8 @@ export default function App() {
     if (p.kind === "item") return;
     show(pageTab(p, docket));
   };
+  /** Open a file in the editor, in the shown tab's context. */
+  const openFile = (path: string) => go({ ctx: nav.ctx, tab: path });
   /** Close a tab; if it was showing, show its neighbour. */
   const closeTab = (id: string) => {
     const { open, next } = closeTabIn(openTabs, id);
@@ -611,7 +613,7 @@ export default function App() {
     return (
       <div className="page-area">
         {p.kind === "settings" ? (
-          <SettingsPage onOpen={setPage} />
+          <SettingsPage onOpen={setPage} onFile={openFile} />
         ) : p.kind === "new-docket" ? (
           <NewDocketPage
             onCreated={async (n) => {
@@ -625,7 +627,7 @@ export default function App() {
         ) : p.kind === "source" ? (
           <SourcePage docket={p.docket} name={p.name} onOpen={openFromPage} onDocket={openDocket} onGone={() => closeTab(id)} />
         ) : p.kind === "workspace" ? (
-          <WorkspacePage name={p.name} onGone={() => closeTab(id)} />
+          <WorkspacePage name={p.name} onFile={openFile} onGone={() => closeTab(id)} />
         ) : name ? (
           <DocketPage key={name} name={name} items={items} onOpen={setPage} onGone={() => closeTab(id)} />
         ) : (
@@ -674,7 +676,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        {!onSettings && <SetupBanner onOpen={() => show(SETTINGS)} />}
+        {!onSettings && <SetupBanner onOpen={() => (pickSection("tools"), show(SETTINGS))} />}
         <main className="work" style={grid}>
           <Viewer
             tabs={contentTabs}

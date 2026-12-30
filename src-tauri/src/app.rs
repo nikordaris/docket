@@ -509,6 +509,9 @@ impl Inner {
                 config: m.as_ref().map(|m| m.config.clone()).unwrap_or_default(),
                 interval_seconds: m.as_ref().ok().and_then(|m| m.interval_seconds),
                 manifest_error: m.as_ref().err().cloned(),
+                dir: e.path(),
+                bundled: plugin::bundled(kind, &id),
+                used_by: plugin::used_by(st, kind, &id).map_err(err)?,
                 id,
             });
         }
@@ -1163,6 +1166,12 @@ pub struct PluginInfo {
     pub config: Vec<plugin::ConfigField>,
     pub interval_seconds: Option<u64>,
     pub manifest_error: Option<String>,
+    /// Its folder.
+    pub dir: std::path::PathBuf,
+    /// It comes with Docket, so it can be turned off but not removed.
+    pub bundled: bool,
+    /// The sources or workspaces made from it. While there are any, it can't be removed.
+    pub used_by: Vec<String>,
 }
 
 fn load_kind_manifest(store: &Store, kind: PluginKind, id: &str) -> Result<plugin::Manifest, String> {
@@ -1223,6 +1232,18 @@ pub fn enable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Re
 #[tauri::command]
 pub fn disable_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Result<(), String> {
     state.0.disable_plugin(kind, &id)
+}
+
+/// Make a plugin from a starter, off until it's enabled.
+#[tauri::command]
+pub fn create_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Result<(), String> {
+    plugin::create(&state.0.store, kind, &id)
+}
+
+/// Delete a plugin's folder. Refused while a source or workspace uses it.
+#[tauri::command]
+pub fn remove_plugin(state: State<AppState>, kind: PluginKind, id: String) -> Result<(), String> {
+    plugin::remove(&state.0.store, kind, &id)
 }
 
 // ---- Sources ----------------------------------------------------------------
@@ -1425,6 +1446,29 @@ impl Inner {
         };
         crate::agent::names(&self.store).into_iter().map(info).collect()
     }
+}
+
+#[tauri::command]
+pub fn list_agents(state: State<AppState>) -> Result<Vec<AgentInfo>, String> {
+    state.0.agent_infos()
+}
+
+/// Make agent `name`, a copy of `from`.
+#[tauri::command]
+pub fn create_agent(state: State<AppState>, name: String, from: String) -> Result<(), String> {
+    crate::agent::copy(&state.0.store, &from, &name)
+}
+
+/// Delete an agent. Refused for Docket's own, and while a workspace runs it.
+#[tauri::command]
+pub fn remove_agent(state: State<AppState>, name: String) -> Result<(), String> {
+    crate::agent::remove(&state.0.store, &name)
+}
+
+/// The path of an agent's or a workspace's file, made if it isn't there, for the editor to open.
+#[tauri::command]
+pub fn config_file(state: State<AppState>, owner: crate::configfile::Owner, name: String, path: String) -> Result<std::path::PathBuf, String> {
+    crate::configfile::ensure(&state.0.store, owner, &name, &path)
 }
 
 /// The orchestrator, the app-wide Claude session. Starts it, or reuses the live one.

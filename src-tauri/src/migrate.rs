@@ -155,12 +155,17 @@ fn move_instance(store: &Store, d: &str, i: &Instance, build: &str) -> Result<St
 }
 
 /// Make the links between each clone in `checkout` and its worktrees name where they are now, as
-/// `git worktree repair` would. A link that leads nowhere is left alone.
+/// `git worktree repair` would. A link that leads nowhere or outside `checkout` (into the folder this one
+/// was copied from, say) is left alone.
 fn relink_worktrees(checkout: &Path) -> std::io::Result<()> {
+    let base = fs::canonicalize(checkout)?;
     for clone in fs::read_dir(checkout)?.flatten() {
         for wt in fs::read_dir(clone.path().join(".git/worktrees")).into_iter().flatten().flatten() {
             let to_wt = wt.path().join("gitdir");
             let Some(dot_git) = fs::read_to_string(&to_wt).ok().and_then(|p| fs::canonicalize(p.trim()).ok()) else { continue };
+            if !dot_git.starts_with(&base) {
+                continue;
+            }
             let gitdir = fs::canonicalize(wt.path())?;
             crate::store::write_atomic(&to_wt, format!("{}\n", dot_git.display()).as_bytes())?;
             crate::store::write_atomic(&dot_git, format!("gitdir: {}\n", gitdir.display()).as_bytes())?;
@@ -396,13 +401,19 @@ mod tests {
         assert!(git(&old.join("repo"), &["add", "."]).0 && git(&old.join("repo"), &["commit", "-qm", "a"]).0);
         assert!(git(&old.join("repo"), &["worktree", "add", "-q", "--detach", old.join("worktrees/one").to_str().unwrap()]).0);
 
+        // A worktree made outside the folder isn't Docket's to change.
+        let outside = t.path().join("outside");
+        assert!(git(&old.join("repo"), &["worktree", "add", "-q", "--detach", outside.to_str().unwrap()]).0);
+        let outside_was = fs::read_to_string(outside.join(".git")).unwrap();
+
         assert!(dockets(&store).is_empty());
+        assert_eq!(fs::read_to_string(outside.join(".git")).unwrap(), outside_was);
         let checkout = workspace::checkout_dir(&store, "site");
         // A session's sandbox can't read the link left at the old path.
         fs::remove_file(&old).unwrap();
         assert_eq!(git(&checkout.join("worktrees/one"), &["status", "--porcelain"]), (true, String::new()));
         let list = git(&checkout.join("repo"), &["worktree", "list"]).1;
-        assert!(list.lines().count() == 2 && !list.contains("prunable") && !list.contains("dockets/"), "{list}");
+        assert!(list.lines().count() == 3 && !list.contains("dockets/"), "{list}");
     }
 
     #[test]

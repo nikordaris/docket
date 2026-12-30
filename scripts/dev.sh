@@ -8,8 +8,8 @@
 # two checkouts don't replace each other's orchestrator or share an item's session. The name is
 # short because macOS limits a socket path, which holds it twice, to 104 bytes.
 #
-# When dev ends (not on a Rust rebuild, which `tauri dev` stays up for), its orchestrator and Settings
-# sessions end too: they hold no work, and the next run starts them again. Item sessions keep
+# When dev ends (not on a Rust rebuild, which `tauri dev` stays up for), its orchestrator ends
+# too: it holds no work, and the next run starts it again. Item sessions keep
 # running, since starting one again begins a new conversation. `stop` ends those as well.
 #
 # `hc` starts a core for any command, so the core is stopped whenever nothing is left in it.

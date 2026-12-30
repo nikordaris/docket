@@ -155,7 +155,7 @@ vi.mock("./Queue", () => ({
     </ul>
   ),
 }));
-vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div> }));
+vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div>, SourcesSection: () => null }));
 vi.mock("./Dockets", () => ({
   DocketPage: ({ name, onOpen }: { name: string; onOpen: (p: { kind: string; docket: string; name: string }) => void }) => (
     <div>

@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, STATUS_LABEL, STATUSES, type Docket, type Item, type Page, type PluginInfo, type SourceInfo } from "./lib/api";
-import { sourceDot } from "./lib/dots";
 import { ask } from "./lib/ask";
-import { removeSource } from "./lib/removeSource";
-import { ConfigSummary, NAME_RE } from "./Plugins";
+import { NAME_RE } from "./Plugins";
+import { SourcesTable } from "./Sources";
 
 /** The form to make a docket. */
 export function NewDocketPage({ onCreated, onCancel }: { onCreated: (name: string) => void; onCancel: () => void }) {
@@ -140,67 +139,7 @@ export function DocketPage({
       </div>
       <h3>Sources</h3>
       {mine.length ? (
-        <table>
-          <thead>
-            <tr>
-              <th>Source</th>
-              <th>Settings</th>
-              <th>Workspace</th>
-              <th>Status</th>
-              <th>Last sync</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {mine.map((s) => (
-              <tr key={s.name}>
-                <td>
-                  <button className="link row-name" onClick={() => onOpen({ kind: "source", docket: w.name, name: s.name })}>
-                    <span className={`dot ${sourceDot(s)}`} />
-                    <strong>{s.name}</strong>
-                  </button>
-                  <div className="muted">
-                    {sourcePlugins.find((p) => p.id === s.plugin)?.name ?? s.plugin}
-                    {s.intervalSeconds ? ` · every ${Math.round(s.intervalSeconds / 60)} min` : ""}
-                  </div>
-                </td>
-                <td className="muted">
-                  <ConfigSummary compact config={s.config} fields={sourcePlugins.find((p) => p.id === s.plugin)?.config} />
-                </td>
-                <td>
-                  {s.workspace ? (
-                    <button className="link" onClick={() => onOpen({ kind: "workspace", name: s.workspace! })}>
-                      {s.workspace}
-                    </button>
-                  ) : (
-                    <span className="muted">None</span>
-                  )}
-                </td>
-                <td>
-                  {!s.pluginReady ? <span className="warn">Plugin off</span> : s.paused ? "Paused" : "Active"}
-                  {s.status.lastError && <pre className="error small">{s.status.lastError}</pre>}
-                </td>
-                <td className="muted">
-                  {s.status.lastSync ? new Date(s.status.lastSync * 1000).toLocaleTimeString() : "—"}
-                  {s.status.lastReport && (
-                    <div>
-                      +{s.status.lastReport.added} ~{s.status.lastReport.updated} ✓{s.status.lastReport.closed}
-                    </div>
-                  )}
-                </td>
-                <td className="actions">
-                  {s.pluginReady && !s.paused && <button onClick={() => run(api.syncNow(w.name, s.name))}>Sync now</button>}
-                  <button onClick={() => run(api.setSourcePaused(w.name, s.name, !s.paused))}>{s.paused ? "Resume" : "Pause"}</button>
-                  <button
-                    onClick={() => run(removeSource(w.name, s.name))}
-                  >
-                    Remove
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <SourcesTable sources={mine} plugins={sourcePlugins} onOpen={onOpen} run={run} />
       ) : (
         <p className="muted">No sources yet. Add one to fill this docket.</p>
       )}

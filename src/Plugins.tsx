@@ -1,16 +1,20 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api, type ConfigField, type DocTab, type PluginInfo, type PluginKind } from "./lib/api";
 import { PluginReview } from "./PluginReview";
+import { message, removeUnused } from "./lib/remove";
 import { useReveal } from "./lib/reveal";
 
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** The plugins of one kind: status, Review & enable, Disable. */
+/** The plugins of one kind: status and what uses them, with Review & enable, Disable, Edit (its folder's
+ * files, in the editor) and Remove. */
 export function PluginsTable(props: {
   kind: PluginKind;
   plugins: PluginInfo[];
   /** What enabling lets the plugin do, shown in the review. */
   enabling: string;
+  onFile: (path: string) => void;
   onChange: () => void;
   onError: (e: string) => void;
 }) {
@@ -18,7 +22,7 @@ export function PluginsTable(props: {
   const reviewed = review && props.plugins.find((p) => p.id === review.id);
   // The review opens below the table, often off screen: scroll to its top.
   const reviewPanel = useReveal<HTMLDivElement>(review?.id, "start");
-  const fail = (e: unknown) => props.onError(String(e));
+  const fail = (e: unknown) => props.onError(message(e));
   return (
     <>
       <table>
@@ -26,6 +30,7 @@ export function PluginsTable(props: {
           <tr>
             <th>Plugin</th>
             <th>Status</th>
+            <th>Used by</th>
             <th />
           </tr>
         </thead>
@@ -50,6 +55,7 @@ export function PluginsTable(props: {
                   "Off"
                 )}
               </td>
+              <td className="muted">{p.usedBy.length ? p.usedBy.map((u) => <div key={u}>{u}</div>) : "—"}</td>
               <td className="actions">
                 {p.enabled ? (
                   <button onClick={() => api.disablePlugin(props.kind, p.id).then(props.onChange).catch(fail)}>Disable</button>
@@ -63,12 +69,24 @@ export function PluginsTable(props: {
                     </button>
                   ))
                 )}
+                <button onClick={() => props.onFile(`${p.dir}/plugin.json`)}>Edit</button>
+                {!p.bundled && (
+                  <button
+                    onClick={() =>
+                      removeUnused("plugin", p.id, p.usedBy, "This deletes its folder.", () => api.removePlugin(props.kind, p.id))
+                        .then(props.onChange)
+                        .catch(fail)
+                    }
+                  >
+                    Remove
+                  </button>
+                )}
               </td>
             </tr>
           ))}
           {!props.plugins.length && (
             <tr>
-              <td colSpan={3} className="muted">
+              <td colSpan={4} className="muted">
                 No plugins installed.
               </td>
             </tr>
@@ -105,6 +123,112 @@ export function PluginsTable(props: {
           />
         </div>
       )}
+    </>
+  );
+}
+
+/** Settings → Plugins: both kinds, and the form to start one. */
+export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
+  const [plugins, setPlugins] = useState<Record<PluginKind, PluginInfo[]>>({ source: [], workspace: [] });
+  const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [kind, setKind] = useState<PluginKind>("source");
+  const [id, setId] = useState("");
+  const form = useReveal<HTMLDivElement>(adding);
+  const load = useCallback(
+    () =>
+      Promise.all([api.listPlugins("source"), api.listPlugins("workspace")]).then(([source, workspace]) => {
+        setPlugins({ source, workspace });
+        return { source, workspace };
+      }),
+    [],
+  );
+  useEffect(() => {
+    void load();
+    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
+    return () => uns.forEach((u) => u.then((f) => f()));
+  }, [load]);
+  const reload = () => {
+    setError(null);
+    void load();
+  };
+  const create = () => {
+    setError(null);
+    api
+      .createPlugin(kind, id)
+      .then(load)
+      .then((all) => {
+        setAdding(false);
+        const made = all[kind].find((p) => p.id === id);
+        if (made) onFile(`${made.dir}/plugin.py`);
+      })
+      .catch((e) => setError(message(e)));
+  };
+  return (
+    <>
+      <div className="sources-head">
+        <h3>Plugins</h3>
+        <div className="actions">
+          <button
+            onClick={() => {
+              setId("");
+              setAdding(true);
+            }}
+          >
+            Add plugin
+          </button>
+        </div>
+      </div>
+      <p className="muted">
+        A plugin connects Docket to something outside it. It runs only once you've reviewed and enabled it, and changing its files turns it off again.
+      </p>
+      {error && <p className="error">{error}</p>}
+      {adding && (
+        <div className="review" ref={form}>
+          <h3>New plugin</h3>
+          <p className="muted">
+            It starts as a program that does nothing, for you to write. Or ask Claude, in the panel, to write the whole plugin.
+          </p>
+          <div className="form">
+            <label>
+              Kind
+              <select value={kind} onChange={(e) => setKind(e.target.value as PluginKind)}>
+                <option value="source">Source: where items come from</option>
+                <option value="workspace">Workspace: where items are worked on</option>
+              </select>
+            </label>
+            <label>
+              Name
+              <input autoFocus value={id} placeholder="e.g. linear" onChange={(e) => setId(e.target.value.trim())} />
+            </label>
+          </div>
+          {id && !NAME_RE.test(id) && <p className="warn">Lowercase letters, digits and dashes, starting with a letter.</p>}
+          <div className="review-actions">
+            <button className="primary" disabled={!NAME_RE.test(id)} onClick={create}>
+              Add
+            </button>
+            <button onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <h4>Source plugins</h4>
+      <PluginsTable
+        kind="source"
+        plugins={plugins.source}
+        enabling="Enabling lets every source made from this plugin run its program on a timer."
+        onFile={onFile}
+        onChange={reload}
+        onError={setError}
+      />
+      <h4>Workspace plugins</h4>
+      <PluginsTable
+        kind="workspace"
+        plugins={plugins.workspace}
+        enabling="Enabling lets this plugin set up the workspaces you make from it and prepare directories for each item you open."
+        onFile={onFile}
+        onChange={reload}
+        onError={setError}
+      />
     </>
   );
 }

@@ -1,7 +1,8 @@
 //! Changing the files of an agent (`agent.rs`) or a workspace (`workspace.rs`) from a Claude session.
 //! In the app the user edits them as files; the orchestrator, which can't, goes through
 //! [`write`] (its `write_config_file` tool), so what it writes is checked first and lands only in
-//! the files that are the user's: `AGENTS.md`, `settings.json`, `rules/` and `skills/`.
+//! the files that are the user's: `AGENTS.md`, `settings.json`, `rules/` and `skills/`. [`ensure`] is for
+//! the app: it makes a file that isn't there yet, for the editor to open.
 use crate::agent;
 use crate::store::{Store, write_atomic};
 use crate::workspace::{self, GUIDANCE, RULES, SETTINGS, SKILLS};
@@ -63,6 +64,22 @@ pub fn write(store: &Store, owner: Owner, name: &str, rel: &str, text: Option<&s
     write_atomic(&path, text.as_bytes()).map_err(|e| format!("{rel}: {e}"))
 }
 
+/// The path of an agent's or a workspace's file `rel`. One that isn't there starts as the least that
+/// works; an event's skill starts as the one Docket uses now, to change from there.
+pub fn ensure(store: &Store, owner: Owner, name: &str, rel: &str) -> Result<PathBuf, String> {
+    let path = file(store, owner, name, rel)?;
+    if !path.exists() {
+        let event = rel.strip_prefix("skills/").and_then(|r| r.strip_suffix("/SKILL.md"));
+        let text = match event.map(|name| crate::events::current_default(store, name)).transpose()?.flatten() {
+            Some(skill) => skill,
+            None if rel == SETTINGS => "{}\n".into(),
+            None => String::new(),
+        };
+        write_atomic(&path, text.as_bytes()).map_err(|e| format!("{rel}: {e}"))?;
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +103,12 @@ mod tests {
         assert!(w("AGENTS.md", None).is_err());
         std::os::unix::fs::symlink("/tmp", store.workspace_dir("code").join("rules/out")).unwrap();
         assert!(w("rules/out/x.md", Some("x")).unwrap_err().contains("link"));
+
+        // Opening a file to edit makes it, and leaves one that's there alone.
+        let open = |rel: &str| std::fs::read_to_string(ensure(&store, Owner::Workspace, "code", rel).unwrap()).unwrap();
+        assert_eq!((open("rules/new.md"), open("skills/on-work-accepted/SKILL.md")), (String::new(), "Push.".into()));
+        assert!(open("skills/on-plan-approved/SKILL.md").contains("ExitPlanMode"), "an event's skill starts as Docket's");
+        assert!(ensure(&store, Owner::Workspace, "code", "workspace.json").is_err());
 
         let a = |rel: &str, text| write(&store, Owner::Agent, "build", rel, text);
         a("AGENTS.md", Some("---\nmodel: sonnet\n---\nBuild it.")).unwrap();

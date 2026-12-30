@@ -105,7 +105,7 @@ Some topics:
 ## First run
 
 1. Settings → Tools: install anything marked missing (or give its path), and run `gh auth login`. Then Review &
-   enable the GitHub plugin and Git repository.
+   enable the GitHub plugin and Git repository under Settings → Plugins.
 2. Settings → Workspaces → Add workspace: Git repository, named e.g. `code`, repository `owner/docket`. Docket
    clones it into `~/.docket/workspaces/code/checkout/repo`.
 3. `+` at the top of the queue → a name (e.g. `docket`). On its page, Add source: a name, `owner/name`, what becomes
