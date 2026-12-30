@@ -1,30 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type Page, type Workspace } from "./lib/api";
+import { api, type Docket, type Page, type Workspace } from "./lib/api";
 import { pickFolder } from "./lib/ask";
 import { workspaceDot } from "./lib/dots";
 import { MAX_TITLE, titleOf } from "./lib/names";
 import { message, removeUnused } from "./lib/remove";
-import { useReveal } from "./lib/reveal";
 import { AgentPicker } from "./Agents";
+import { DocketsTable } from "./Dockets";
 
-/** The workspaces, kept up to date. `null` until loaded. */
+/** The workspaces and their dockets, kept up to date. `workspaces` is `null` until loaded. */
 function useWorkspaces() {
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
+  const [dockets, setDockets] = useState<Docket[]>([]);
   const load = useCallback(() => {
     api.listWorkspaces().then(setWorkspaces);
+    api.listDockets().then(setDockets);
   }, []);
   useEffect(() => {
     load();
-    // Sources and items count as uses.
-    const uns = (["dockets-changed", "sources-changed", "items-changed"] as const).map((e) => listen(e, load));
+    // Which items are open is part of a workspace.
+    const uns = (["dockets-changed", "items-changed"] as const).map((e) => listen(e, load));
     return () => uns.forEach((u) => u.then((f) => f()));
   }, [load]);
-  return { workspaces, load };
+  return { workspaces, dockets, load };
 }
 
-const removeWorkspace = (w: Workspace) =>
-  removeUnused("workspace", titleOf(w), w.usedBy, `This deletes its instructions, permissions, rules and skills from Docket. ${w.folder} stays as it is.`, () => api.removeWorkspace(w.name));
+const docketsOf = (w: Workspace, dockets: Docket[]) => dockets.filter((d) => d.workspace === w.name);
+
+const removeWorkspace = (w: Workspace, dockets: Docket[]) =>
+  removeUnused("workspace", titleOf(w), docketsOf(w, dockets).map((d) => `docket ${titleOf(d)}`), `This deletes its instructions, permissions, rules and skills from Docket. ${w.folder} stays as it is.`, () => api.removeWorkspace(w.name));
 
 /** The events a workspace can handle its own way, by skill (`docs/lifecycle.md`). */
 const EVENT_SKILLS = [
@@ -73,7 +77,7 @@ function WorkspaceForm(props: {
       </div>
       <p className="muted">
         {w
-          ? "A new folder counts from the next item you open, and can't be set while one is open. A new agent counts from the next session."
+          ? "The folder can't change while an item is open. A new agent counts from the next session."
           : "Claude can change files in this folder. If it's a git repo, each item gets its own worktree, and your checkout stays as it is."}
       </p>
       <div className="review-actions">
@@ -93,12 +97,38 @@ function WorkspaceForm(props: {
   );
 }
 
-/** Settings → Workspaces: every workspace, and the form to add one. */
-export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
-  const { workspaces, load } = useWorkspaces();
-  const [adding, setAdding] = useState(false);
+/** The form to add a workspace. `onCreated` gets the id made from its name. */
+export function NewWorkspacePage({ onCreated, onCancel }: { onCreated: (name: string) => void; onCancel: () => void }) {
   const [error, setError] = useState<string | null>(null);
-  const form = useReveal<HTMLDivElement>(adding);
+  return (
+    <div className="page">
+      <h2>New workspace</h2>
+      <p className="muted">
+        A workspace is a folder you already have, such as a git repo, with the agent that works there. Add dockets to it to bring in work items.
+      </p>
+      {error && <p className="error">{error}</p>}
+      <WorkspaceForm
+        onSave={async (title, folder, agent) => {
+          setError(null);
+          try {
+            const name = await api.createWorkspace(title, folder);
+            // A new one already has Docket's.
+            if (agent !== "build") await api.setWorkspaceAgent(name, agent);
+            onCreated(name);
+          } catch (e) {
+            setError(message(e));
+          }
+        }}
+        onCancel={onCancel}
+      />
+    </div>
+  );
+}
+
+/** Settings → Workspaces: every workspace. */
+export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
+  const { workspaces, dockets, load } = useWorkspaces();
+  const [error, setError] = useState<string | null>(null);
   const run = (p: Promise<unknown>) => {
     setError(null);
     return p.then(load).catch((e) => setError(message(e)));
@@ -108,37 +138,21 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
       <div className="sources-head">
         <h3>Workspaces</h3>
         <div className="actions">
-          <button onClick={() => setAdding(true)}>Add workspace</button>
+          <button onClick={() => onOpen({ kind: "new-workspace" })}>Add workspace</button>
         </div>
       </div>
       <p className="muted">
-        A workspace is a folder where items are worked on, such as a git repo, with the agent that works on them and the instructions, rules and
-        permissions it works under. Sources in any docket can use it.
+        A workspace is a folder where items are worked on, such as a git repo, with the agent that works on them, the instructions, rules and
+        permissions it works under, and the dockets that bring them in.
       </p>
       {error && <p className="error">{error}</p>}
-      {adding && (
-        <div ref={form}>
-          <WorkspaceForm
-            onSave={(title, folder, agent) =>
-              run(
-                api
-                  .createWorkspace(title, folder)
-                  // A new one already has Docket's.
-                  .then((name) => (agent === "build" ? undefined : api.setWorkspaceAgent(name, agent)))
-                  .then(() => setAdding(false)),
-              )
-            }
-            onCancel={() => setAdding(false)}
-          />
-        </div>
-      )}
       {workspaces?.length ? (
         <table>
           <thead>
             <tr>
               <th>Workspace</th>
               <th>Agent</th>
-              <th>Used by</th>
+              <th>Dockets</th>
               <th />
             </tr>
           </thead>
@@ -154,26 +168,44 @@ export function WorkspacesSection({ onOpen }: { onOpen: (p: Page) => void }) {
                   {w.problem && <div className="error small">{w.problem}</div>}
                 </td>
                 <td className="muted">{agentOf(w)}</td>
-                <td className="muted">{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "—"}</td>
+                <td>
+                  {docketsOf(w, dockets).map((d) => (
+                    <div key={d.name}>
+                      <button className="link" onClick={() => onOpen({ kind: "docket", name: d.name })}>
+                        {titleOf(d)}
+                      </button>
+                    </div>
+                  ))}
+                </td>
                 <td className="actions">
                   <button onClick={() => onOpen({ kind: "workspace", name: w.name })}>Edit</button>
-                  <button onClick={() => run(removeWorkspace(w))}>Remove</button>
+                  <button onClick={() => run(removeWorkspace(w, dockets))}>Remove</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       ) : (
-        workspaces && !adding && <p className="muted">No workspaces yet. Without one, an item is worked on in its own folder of notes and files.</p>
+        workspaces && <p className="muted">No workspaces yet. Add one to get started.</p>
       )}
     </>
   );
 }
 
-/** One workspace: its folder, its agent and what uses it, and the files that say how Claude works there, which
+/** One workspace: its folder, its agent and its dockets, and the files that say how Claude works there, which
  * open in the editor (`onFile`). */
-export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: (path: string) => void; onGone: () => void }) {
-  const { workspaces, load } = useWorkspaces();
+export function WorkspacePage({
+  name,
+  onOpen,
+  onFile,
+  onGone,
+}: {
+  name: string;
+  onOpen: (p: Page) => void;
+  onFile: (path: string) => void;
+  onGone: () => void;
+}) {
+  const { workspaces, dockets, load } = useWorkspaces();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -210,7 +242,7 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
           <button
             onClick={() => {
               setError(null);
-              removeWorkspace(w)
+              removeWorkspace(w, dockets)
                 .then((gone) => gone && onGone())
                 .catch(fail);
             }}
@@ -248,15 +280,19 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
                 : "Not a git repo with commits: items are worked on in this folder itself, so two open at once share its files."}
             </div>
           )}
+          {!w.worktrees && !w.problem && w.openItems.length > 1 && (
+            <div className="warn">
+              {w.openItems.length} open items share it now: {w.openItems.join(", ")}.
+            </div>
+          )}
         </dd>
         <dt>Agent</dt>
         <dd>
           {agentOf(w)}
           <div className="muted">Takes an item from plan to review, in one session.</div>
         </dd>
-        <dt>Used by</dt>
-        <dd>{w.usedBy.length ? w.usedBy.map((u) => <div key={u}>{u}</div>) : "Nothing yet. Pick it in a source."}</dd>
       </dl>
+      <DocketsTable workspace={w.name} onOpen={onOpen} />
       <h3>How Claude works here</h3>
       <p className="muted">
         For every session in this workspace, on top of its agent's own. Docket keeps these in <code>{w.dir}</code>, never in your folder. They can
@@ -292,23 +328,5 @@ export function WorkspacePage({ name, onFile, onGone }: { name: string; onFile: 
         ))}
       </ul>
     </div>
-  );
-}
-
-/** The field that picks a source's workspace. */
-export function WorkspacePicker({ value, onChange }: { value: string | null; onChange: (w: string | null) => void }) {
-  const { workspaces } = useWorkspaces();
-  return (
-    <label>
-      Workspace
-      <select value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
-        <option value="">None: each item gets only its own folder</option>
-        {workspaces?.map((w) => (
-          <option key={w.name} value={w.name}>
-            {titleOf(w)}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }

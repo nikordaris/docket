@@ -1,9 +1,8 @@
 # Docket source plugins (API version 1)
 
-A **source plugin** knows how to read a service: GitHub, Jira, a calendar. A **source** is one use of it with
-settings, for example the GitHub plugin with `repo=owner/docket` and "issues assigned to me". A source belongs to
-a docket: you add it on the docket's page (or with + next to the docket in Docket's sidebar), and its
-items land in that docket.
+A **source plugin** knows how to read a service: GitHub, Jira, a calendar. A **docket** uses one with settings,
+for example the GitHub plugin with `repo=owner/docket` and "issues assigned to me", and its items land in that
+docket. You pick the plugin when you add a docket to a workspace.
 
 A plugin is a folder in `~/.docket/source-plugins/<id>/` with a manifest and one program, in any language. The
 program answers three questions: what needs me (`list`), what does this item say (`render`), and is it still
@@ -11,8 +10,7 @@ open (`check`).
 
 `github/` is a complete example, with tests that use a fake `gh` on `PATH`.
 
-Where an item is worked on is decided by the workspace the source names, not by the plugin. Every item a
-source lists goes in its docket. The plugin API is the same either way; a plugin never needs to know
+Where an item is worked on is decided by the docket's workspace, not by the plugin: a plugin never needs to know
 which workspace it serves.
 
 ## Manifest: `<id>/plugin.json`
@@ -33,14 +31,13 @@ which workspace it serves.
 }
 ```
 
-- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name. A source's `name` follows the same rule;
-  Docket makes it from whatever the user calls the source (`title`).
+- `id` matches `^[a-z][a-z0-9-]{0,31}$` and equals the folder name.
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
-- `intervalSeconds` is at least 60; every source made from the plugin syncs this often.
-- `config` lists the settings Docket asks for when you make a source. Each field has `key` and `label`, and
+- `intervalSeconds` is at least 60; every docket that uses the plugin syncs this often.
+- `config` lists the settings Docket asks for when you make a docket. Each field has `key` and `label`, and
   optionally `type` (`text`, the default, or `choices` with `options`), `multiple` (choices: the value is the
   picked values joined by commas), `default`, `placeholder` and `required` (default `true`).
-- The program gets `PATH`, `HOME`, `DOCKET_SOURCE` (the source's name), `DOCKET_CONFIG` (its settings, a JSON
+- The program gets `PATH`, `HOME`, `DOCKET_NAME` (the docket's id), `DOCKET_CONFIG` (its settings, a JSON
   object of strings) and only the environment variables named in `env` (for example an API token the user
   exports in their shell). It runs with the plugin folder as its working directory.
 
@@ -64,8 +61,8 @@ which workspace it serves.
 }
 ```
 
-- `id` is stable and unique within the source. Docket's item slug is `<source name>-<hash>`, hashed over the
-  docket, the source name and `id`, so two dockets listing the same item each get their own.
+- `id` is stable and unique within the docket. Docket's item slug is `<docket>-<hash>`, hashed over the
+  docket's id and `id`, so two dockets listing the same item each get their own.
 - `updatedAt` is any string that changes when the item changes; Docket re-renders when it differs.
 - `tags` values are strings. They are context for Claude, and two of them decide what an item starts from:
   when `repo` (`owner/name`) is one of the remotes of the workspace's folder, Docket checks out pull request `pr` (its

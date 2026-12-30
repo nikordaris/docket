@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn, userEvent, within } from "storybook/test";
 import type { ReactNode } from "react";
-import { SourcePage } from "./Sources";
-import { WorkspacePage } from "./Workspaces";
+import { NewWorkspacePage, WorkspacePage } from "./Workspaces";
 import { DocketPage, NewDocketPage } from "./Dockets";
+import { AllDocketsPage } from "./Home";
 import { SettingsPage } from "./Settings";
-import { defaultState, type State } from "./mocks/fixtures";
+import { defaultState, docket, type State } from "./mocks/fixtures";
 
 /** The main area's pages, each on its own. They load from the fake backend. */
 const meta: Meta = {
@@ -18,45 +18,48 @@ type Story = StoryObj;
 const items = defaultState().items;
 
 export const Docket: Story = { render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} /> };
-/** Its source failed to sync. */
+/** Its last sync failed. */
 export const DocketSyncError: Story = { render: () => <DocketPage name="api" items={items} onOpen={fn()} onGone={fn()} /> };
-/** A docket shown by the name you typed, being renamed. */
-export const DocketRename: Story = {
-  render: () => <DocketPage name="web-app" items={items} onOpen={fn()} onGone={fn()} />,
+export const DocketPaused: Story = { render: () => <DocketPage name="design-reviews" items={items} onOpen={fn()} onGone={fn()} /> };
+/** Changing a docket's name and what it brings in. */
+export const DocketEdit: Story = {
+  ...Docket,
   parameters: { demo: { state: (s: State) => void (s.dockets.find((d) => d.name === "web-app")!.title = "Web app & design") } },
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByRole("button", { name: "Rename" }));
+    await c.findByText(/GitHub · every/);
+    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
   },
 };
-export const NewDocket: Story = { render: () => <NewDocketPage onCreated={fn()} onCancel={fn()} /> };
-export const Source: Story = {
-  render: () => <SourcePage docket="web-app" name="web-app" onOpen={fn()} onDocket={fn()} onGone={fn()} />,
-};
-export const SourceSyncError: Story = { render: () => <SourcePage docket="api" name="api" onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
-export const NewSource: Story = { render: () => <SourcePage docket="web-app" name={null} onOpen={fn()} onDocket={fn()} onGone={fn()} /> };
-/** Any name will do: the id comes from it. */
-export const NewSourceNamed: Story = {
-  ...NewSource,
+/** Adding a docket to a workspace. Any name will do: the id comes from it. */
+export const NewDocket: Story = {
+  render: () => <NewDocketPage workspace="notes" onCreated={fn()} onCancel={fn()} />,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.type(await c.findByLabelText("Name"), "Design PRs & issues");
   },
 };
-/** Editing a source, with the workspace its items are worked in. */
-export const SourceEdit: Story = {
-  render: () => <SourcePage docket="web-app" name="web-app" onOpen={fn()} onDocket={fn()} onGone={fn()} />,
-  play: async ({ canvasElement }) => {
-    const c = within(canvasElement);
-    await userEvent.click(await c.findByRole("button", { name: "Edit" }));
-    await c.findByRole("option", { name: "Design system" });
+/** Every workspace and its dockets at a glance. */
+export const AllDockets: Story = { render: () => <AllDocketsPage items={items} onOpen={fn()} /> };
+export const AllDocketsEmpty: Story = {
+  render: () => <AllDocketsPage items={[]} onOpen={fn()} />,
+  parameters: { demo: { state: (s: State) => void Object.assign(s, { items: [], dockets: [], workspaces: [] }) } },
+};
+export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onOpen={fn()} onFile={fn()} onGone={fn()} /> };
+/** Its folder isn't a git repo, so the two items open there share it. */
+export const WorkspacePlainFolder: Story = {
+  render: () => <WorkspacePage name="notes" onOpen={fn()} onFile={fn()} onGone={fn()} />,
+  parameters: {
+    demo: {
+      state: (s: State) => {
+        s.dockets.push(docket("notes", "launch", { repo: "acme/launch", events: "issue-assigned" }, { title: "Launch tasks" }));
+        for (const i of s.items.slice(-2)) i.docket = { ...i.docket!, name: "launch", dirs: ["/Users/demo/Documents/Launch"] };
+      },
+    },
   },
 };
-export const Workspace: Story = { render: () => <WorkspacePage name="web-app" onFile={fn()} onGone={fn()} /> };
-/** Its folder isn't a git repo, so items share it. */
-export const WorkspacePlainFolder: Story = { render: () => <WorkspacePage name="notes" onFile={fn()} onGone={fn()} /> };
 /** Its folder is gone. */
-export const WorkspaceProblem: Story = { render: () => <WorkspacePage name="design-system" onFile={fn()} onGone={fn()} /> };
+export const WorkspaceProblem: Story = { render: () => <WorkspacePage name="design-system" onOpen={fn()} onFile={fn()} onGone={fn()} /> };
 export const WorkspaceEdit: Story = {
   ...Workspace,
   play: async ({ canvasElement }) => {
@@ -71,31 +74,29 @@ const settings = (section: string, state?: (s: State) => void): Story => ({
   render: () => <SettingsPage onOpen={fn()} onFile={fn()} />,
   parameters: { demo: { storage: { "docket.settings.section": section }, state } },
 });
-export const SettingsSources: Story = settings("sources");
 export const SettingsWorkspaces: Story = settings("workspaces");
 export const SettingsAgents: Story = settings("agents");
 export const SettingsPlugins: Story = settings("plugins");
 export const SettingsTools: Story = settings("tools");
 
 /** Adding a workspace: pick its folder, and it's called what the folder is. */
-export const SettingsNewWorkspace: Story = {
-  ...settings("workspaces"),
+export const NewWorkspace: Story = {
+  render: () => <NewWorkspacePage onCreated={fn()} onCancel={fn()} />,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.click(await c.findByRole("button", { name: "Add workspace" }));
     await userEvent.click(await c.findByRole("button", { name: "Choose…" }));
     await c.findByDisplayValue("mobile-app");
   },
 };
 
-/** Removing a workspace that a source uses is refused, and says which. */
+/** Removing a workspace that has dockets is refused, and says which. */
 export const SettingsWorkspaceInUse: Story = {
   ...settings("workspaces"),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    const row = (await c.findByRole("button", { name: "web-app" })).closest("tr") as HTMLElement;
+    const row = (await c.findByRole("button", { name: "Design reviews" })).closest("tr") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Remove" }));
-    await c.findByText(/web-app is in use by source web-app\/web-app/);
+    await c.findByText(/web-app is in use by docket web-app, docket Design reviews/);
   },
 };
 

@@ -13,9 +13,8 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
-import { docketTitle, titleOf } from "../lib/names";
-import { removalOf } from "../lib/removeSource";
+import { HOME, defaultState, emptyFlow, docket, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
+import { titleOf, workspaceTitle } from "../lib/names";
 import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
 import { play, progress, termKey, welcome, shell, type Transcripts } from "./term";
@@ -34,7 +33,7 @@ interface Ctx {
   nextPty: { n: number };
 }
 
-const changed = (event: "items-changed" | "dockets-changed" | "sources-changed") => {
+const changed = (event: "items-changed" | "dockets-changed") => {
   void emit(event);
 };
 
@@ -52,7 +51,7 @@ const workspaceOf = (s: State, name: string) => {
 const agentUses = (s: State, name: string) => s.workspaces.filter((w) => Object.values(w.agents).includes(name)).map(titleOf);
 /** What's made from a plugin, as `plugin::used_by`. */
 const pluginUses = (s: State, id: string) =>
-  s.sources.filter((x) => x.plugin === id).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`);
+  s.dockets.filter((d) => d.plugin === id).map((d) => `docket ${workspaceTitle(s.workspaces, d.workspace)}/${titleOf(d)}`);
 /** A new name's id and title, as `names.rs`: refused when `others` has one called that. */
 const named = (typed: string, others: { name: string; title?: string }[]) => {
   if (others.some((o) => titleOf(o).toLowerCase() === typed.toLowerCase())) throw new Error(`\`${typed}\` already exists`);
@@ -65,12 +64,13 @@ const rename = <T extends { name: string; title?: string }>(it: T, typed: string
   const { title } = named(typed, all.filter((o) => o !== it));
   it.title = typed === it.name ? undefined : (title ?? typed);
 };
-/** What uses a workspace, as `workspace::used_by`. */
-const usesOf = (s: State, name: string) => s.sources.filter((x) => x.workspace === name).map((x) => `source ${docketTitle(s.dockets, x.docket)}/${titleOf(x)}`);
-const sourceOf = (s: State, docket: string, name: string) => {
-  const x = s.sources.find((y) => y.docket === docket && y.name === name);
-  if (!x) throw new Error(`no source ${docket}/${name}`);
-  return x;
+/** The items open in a workspace, as `workspace::open_items`. */
+const openItems = (s: State, name: string) =>
+  s.items.filter((i) => i.docket?.dirs.length && s.dockets.some((d) => d.name === i.docket!.name && d.workspace === name)).map((i) => i.title);
+const docketOf = (s: State, name: string) => {
+  const d = s.dockets.find((x) => x.name === name);
+  if (!d) throw new Error(`no docket ${name}`);
+  return d;
 };
 
 const flowOf = (s: State, slug: string): Flow => (s.flows[slug] ??= emptyFlow());
@@ -351,97 +351,56 @@ export const handlers = {
   enablePlugin: ({ id }, s) => {
     const p = s.plugins.find((x) => x.id === id);
     if (p) Object.assign(p, { enabled: true, changed: false });
-    changed("sources-changed");
+    changed("dockets-changed");
   },
   disablePlugin: ({ id }, s) => {
     const p = s.plugins.find((x) => x.id === id);
     if (p) p.enabled = false;
-    changed("sources-changed");
+    changed("dockets-changed");
   },
   createPlugin: ({ id }, s) => {
     if (s.plugins.some((p) => p.id === id)) throw new Error(`plugin \`${id}\` already exists`);
     const p = pluginInfo(id, { name: id });
     s.plugins.push(p);
     Object.assign(s.files, { [`${p.dir}/plugin.json`]: `{ "id": "${id}" }\n`, [`${p.dir}/plugin.py`]: "#!/usr/bin/env python3\n" });
-    changed("sources-changed");
+    changed("dockets-changed");
   },
   removePlugin: ({ id }, s) => {
     const uses = pluginUses(s, id);
     if (uses.length) throw new Error(`plugin \`${id}\` is in use by ${uses.join(", ")}`);
     s.plugins = s.plugins.filter((p) => p.id !== id);
-    changed("sources-changed");
-  },
-  listSources: (_a, s) => structuredClone(s.sources.map((x) => ({ ...x, docketTitle: s.dockets.find((d) => d.name === x.docket)?.title, workspaceTitle: s.workspaces.find((w) => w.name === x.workspace)?.title }))),
-  createSource: ({ docket, title, plugin, config, workspace }, s) => {
-    const id = named(title, s.sources.filter((x) => x.docket === docket));
-    s.sources.push({
-      docket,
-      ...id,
-      plugin,
-      config,
-      workspace: workspace ?? null,
-      paused: false,
-      pluginReady: true,
-      intervalSeconds: 300,
-      status: { lastSync: null, lastError: null, lastReport: null },
-    });
-    changed("sources-changed");
-    return id.name;
-  },
-  renameSource: ({ docket, name, title }, s) => {
-    rename(sourceOf(s, docket, name), title, s.sources.filter((x) => x.docket === docket));
-    changed("sources-changed");
-  },
-  setSourcePaused: ({ docket, name, paused }, s) => {
-    sourceOf(s, docket, name).paused = paused;
-    changed("sources-changed");
-  },
-  deleteSource: ({ docket, name }, s) => {
-    s.sources = s.sources.filter((x) => !(x.docket === docket && x.name === name));
-    const { removed, kept } = removalOf(s.items, docket, name);
-    s.items = s.items.filter((i) => {
-      if (i.source !== name || i.docket?.name !== docket) return true;
-      if (i.status === "triage" && !i.session && !i.docket?.dirs.length) return false;
-      i.source = `${name} (removed)`;
-      return true;
-    });
-    changed("sources-changed");
-    changed("items-changed");
-    return { removed, kept };
-  },
-  updateSourceConfig: ({ docket, name, config }, s) => {
-    sourceOf(s, docket, name).config = config;
-    changed("sources-changed");
-  },
-  setSourceWorkspace: ({ docket, name, workspace }, s) => {
-    sourceOf(s, docket, name).workspace = workspace;
-    changed("sources-changed");
-  },
-  syncNow: ({ docket, name }, s) => {
-    sourceOf(s, docket, name).status.lastError = null;
-    changed("sources-changed");
+    changed("dockets-changed");
   },
   listDockets: (_a, s) => structuredClone(s.dockets),
-  createDocket: ({ title }, s) => {
-    const id = named(title, s.dockets);
-    s.dockets.push(id);
+  createDocket: ({ workspace: w, title, plugin, config }, s) => {
+    workspaceOf(s, w);
+    // Ids are unique across the app, names within a workspace.
+    const { name } = named(title, s.dockets.filter((d) => d.workspace === w).concat(s.dockets.map((d) => ({ ...d, title: "\0" }))));
+    s.dockets.push(docket(w, name, config, { plugin, title: title === name ? undefined : title }));
     changed("dockets-changed");
-    return id.name;
+    return name;
   },
-  renameDocket: ({ name, title }, s) => {
-    const d = s.dockets.find((x) => x.name === name);
-    if (!d) throw new Error(`no docket ${name}`);
-    rename(d, title, s.dockets);
+  updateDocket: ({ name, title, config }, s) => {
+    const d = docketOf(s, name);
+    if (title !== null) rename(d, title, s.dockets.filter((x) => x.workspace === d.workspace));
+    Object.assign(d.config, config);
+    changed("dockets-changed");
+  },
+  setDocketPaused: ({ name, paused }, s) => {
+    docketOf(s, name).paused = paused;
+    changed("dockets-changed");
+  },
+  syncNow: ({ docket: name }, s) => {
+    docketOf(s, name).status.lastError = null;
     changed("dockets-changed");
   },
   deleteDocket: ({ name }, s) => {
     s.dockets = s.dockets.filter((d) => d.name !== name);
     s.items = s.items.filter((i) => i.docket?.name !== name);
-    s.sources = s.sources.filter((x) => x.docket !== name);
     changed("dockets-changed");
     changed("items-changed");
   },
-  listWorkspaces: (_a, s) => structuredClone(s.workspaces.map((w) => ({ ...w, usedBy: usesOf(s, w.name) }))),
+  listWorkspaces: (_a, s) => structuredClone(s.workspaces.map((w) => ({ ...w, openItems: openItems(s, w.name) }))),
   createWorkspace: ({ title, folder }, s) => {
     const id = named(title, s.workspaces);
     s.workspaces.push(workspace(id.name, { ...id, folder }));
@@ -479,8 +438,8 @@ export const handlers = {
     return p;
   },
   removeWorkspace: ({ name }, s) => {
-    const uses = usesOf(s, name);
-    if (uses.length) throw new Error(`${name} is in use: ${uses.join(", ")}`);
+    const uses = s.dockets.filter((d) => d.workspace === name).map((d) => `docket ${titleOf(d)}`);
+    if (uses.length) throw new Error(`${name} is in use by ${uses.join(", ")}`);
     s.workspaces = s.workspaces.filter((w) => w.name !== name);
     changed("dockets-changed");
   },

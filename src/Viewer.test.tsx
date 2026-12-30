@@ -27,7 +27,7 @@ afterEach(() => {
 const nav = { canBack: true, canForward: false, back: vi.fn(), forward: vi.fn() };
 const tabs = [
   { id: "docket:web", label: "web", render: () => <p>overview body</p> },
-  { id: "source:web:gh", label: "Source · gh", render: () => <p>gh body</p> },
+  { id: "workspace:app", label: "Workspace · app", render: () => <p>workspace body</p> },
 ];
 const files = { loadRoots: async () => [{ label: "Docket", path: "/dk" }], rootsKey: "web", guardDataDir: false, bound: true };
 
@@ -40,20 +40,20 @@ function view(active: string, ctx = "docket:web", onActivate = vi.fn(), onClose 
 
 describe("Viewer", () => {
   it("shows the active tab in one strip where every tab closes", () => {
-    const { onActivate, onClose } = view("source:web:gh", "source:web:gh");
-    expect(screen.getByText("gh body")).toBeTruthy();
+    const { onActivate, onClose } = view("workspace:app", "workspace:app");
+    expect(screen.getByText("workspace body")).toBeTruthy();
     fireEvent.click(screen.getByText("web"));
     expect(onActivate).toHaveBeenCalledWith("docket:web", "docket:web");
-    fireEvent.click(screen.getByRole("button", { name: "Close Source · gh" }));
-    expect(onClose).toHaveBeenCalledWith("source:web:gh");
+    fireEvent.click(screen.getByRole("button", { name: "Close Workspace · app" }));
+    expect(onClose).toHaveBeenCalledWith("workspace:app");
     expect(screen.getByRole("button", { name: "Close web" })).toBeTruthy();
   });
 
   it("opens a file in the active context when its path is the active tab (e.g. from history)", async () => {
-    view("/dk/sources/gh/source.json");
-    expect(await screen.findByText("editor:sources/gh/source.json")).toBeTruthy();
-    fireEvent.click(screen.getByText("sources/gh/source.json"));
-    expect(screen.getByRole("button", { name: "Close sources/gh/source.json" })).toBeTruthy();
+    view("/dk/dockets/web/docket.json");
+    expect(await screen.findByText("editor:dockets/web/docket.json")).toBeTruthy();
+    fireEvent.click(screen.getByText("dockets/web/docket.json"));
+    expect(screen.getByRole("button", { name: "Close dockets/web/docket.json" })).toBeTruthy();
   });
 
   it("gives up on a file that's gone or outside the context's folders", async () => {

@@ -30,9 +30,9 @@ export interface Item {
   status: Status;
   sourceState: SourceState;
   session: string | null;
-  /** The docket the item is in (its source belongs to that docket). `dirs` are what its
+  /** The docket the item is in `dirs` are what its
    * workspace prepared when the item was opened; empty until then. `null` only for old items
-   * whose source is gone. */
+   * whose docket is gone. */
   docket: { name: string; cwd: string; dirs: string[] } | null;
 }
 
@@ -46,32 +46,11 @@ export interface Session {
   cwd: string;
 }
 
-export interface SourceStatus {
+/** How a docket's syncs are going. */
+export interface SyncStatus {
   lastSync: number | null;
   lastError: string | null;
   lastReport: { added: number; updated: number; closed: number } | null;
-}
-
-/** A queue source: one use of a source plugin, with settings. It fills its docket. */
-export interface SourceInfo {
-  docket: string;
-  /** What you call that docket, when that isn't its `name`. */
-  docketTitle?: string;
-  /** Its id. Show `titleOf` it (`names.ts`). */
-  name: string;
-  /** What you call it, when that isn't `name`. */
-  title?: string;
-  plugin: string;
-  config: Record<string, string>;
-  /** The workspace its items are worked in; none gives them only their own folder. */
-  workspace: string | null;
-  /** What you call that workspace, when that isn't its `name`. */
-  workspaceTitle?: string;
-  paused: boolean;
-  /** The plugin is installed, valid and enabled. */
-  pluginReady: boolean;
-  intervalSeconds: number | null;
-  status: SourceStatus;
 }
 
 export interface ConfigField {
@@ -99,12 +78,12 @@ export interface PluginInfo {
   dir: string;
   /** It comes with Docket: it can be turned off, not removed. */
   bundled: boolean;
-  /** The sources made from it, in words. While there are any, it can't be removed. */
+  /** The dockets made from it, in words. While there are any, it can't be removed. */
   usedBy: string[];
 }
 
 /** A workspace: a folder of yours where items are worked on, the agent that works on them, and the rules it
- * works under there. Any docket's sources can use it. Docket keeps those rules in `workspaces/<name>/`. */
+ * works under there. Its dockets fill it with items. Docket keeps those rules in `workspaces/<name>/`. */
 export interface Workspace {
   /** Its id and folder name. Show `titleOf` it (`names.ts`). */
   name: string;
@@ -120,8 +99,8 @@ export interface Workspace {
   worktrees: boolean;
   /** Why items can't be worked on there, such as the folder being gone. */
   problem: string | null;
-  /** The sources and open items using it, in words. While there are any, it can't be removed. */
-  usedBy: string[];
+  /** What the items open in it are called. While there are any, its folder can't change. */
+  openItems: string[];
 }
 
 /** An agent: what a session is for and what it may do. Its folder, `agents/<name>/`, is in Claude Code's formats. */
@@ -141,12 +120,23 @@ export interface AgentInfo {
 /** Whose file `configFile` opens. */
 export type ConfigOwner = "agent" | "workspace";
 
-/** A docket: a queue of work items filled by its sources. */
+/** A docket: a queue of work items in a workspace, filled from a service by one plugin with some settings. */
 export interface Docket {
   /** Its id and folder name. Show `titleOf` it (`names.ts`). */
   name: string;
   /** What you call it, when that isn't `name`. */
   title?: string;
+  /** The workspace it's in, where its items are worked on. It never changes. */
+  workspace: string;
+  /** The plugin that finds its items. It never changes. */
+  plugin: string;
+  /** The plugin's settings. */
+  config: Record<string, string>;
+  paused: boolean;
+  /** The plugin is installed, valid and enabled. */
+  pluginReady: boolean;
+  intervalSeconds: number | null;
+  status: SyncStatus;
 }
 
 /** A folder the file explorer shows for an item (what Claude can see). */
@@ -156,13 +146,14 @@ export interface Root {
 }
 
 /** What the main area shows: the current docket's page (or every docket's, when none is picked), the
- * selected item, Settings, the new-docket form, one of a docket's sources (`name: null` is "new"), or a workspace. */
+ * selected item, Settings, a docket's page (by name, to link to it), a workspace, or the form to add a workspace or a docket (to `workspace`). */
 export type Page =
   | { kind: "home" }
   | { kind: "item" }
   | { kind: "settings" }
-  | { kind: "new-docket" }
-  | { kind: "source"; docket: string; name: string | null }
+  | { kind: "new-workspace" }
+  | { kind: "new-docket"; workspace: string }
+  | { kind: "docket"; name: string }
   | { kind: "workspace"; name: string };
 
 export type Author = "you" | "claude";
@@ -430,29 +421,17 @@ export const api = {
   disablePlugin: (id: string) => invoke<void>("disable_plugin", { id }),
   /** Make a plugin from a starter, off until it's enabled. */
   createPlugin: (id: string) => invoke<void>("create_plugin", { id }),
-  /** Refused while a source uses it. */
+  /** Refused while a docket uses it. */
   removePlugin: (id: string) => invoke<void>("remove_plugin", { id }),
-  listSources: () => invoke<SourceInfo[]>("list_sources"),
-  /** `title` is any name; resolves to the source's `name`, the id made from it. */
-  createSource: (docket: string, title: string, plugin: string, config: Record<string, string>, workspace: string | null) =>
-    invoke<string>("create_source", { docket, title, plugin, config, workspace }),
-  /** Call it something else. Its `name` stays, and so do its items. */
-  renameSource: (docket: string, name: string, title: string) => invoke<void>("rename_source", { docket, name, title }),
-  /** Items already open keep the workspace they were opened in. */
-  setSourceWorkspace: (docket: string, name: string, workspace: string | null) =>
-    invoke<void>("set_source_workspace", { docket, name, workspace }),
-  setSourcePaused: (docket: string, name: string, paused: boolean) => invoke<void>("set_source_paused", { docket, name, paused }),
-  /** Its triage items go with it; the rest stay, detached (their source becomes `<name> (removed)`). */
-  deleteSource: (docket: string, name: string) => invoke<{ removed: number; kept: number }>("delete_source", { docket, name }),
-  updateSourceConfig: (docket: string, name: string, config: Record<string, string>) =>
-    invoke<void>("update_source_config", { docket, name, config }),
-  syncNow: (docket: string, name: string) => invoke<void>("sync_now", { docket, name }),
   listDockets: () => invoke<Docket[]>("list_dockets"),
   /** `title` is any name; resolves to the docket's `name`, the id made from it. */
-  createDocket: (title: string) => invoke<string>("create_docket", { title }),
-  /** Call it something else. Its `name` and folder stay. */
-  renameDocket: (name: string, title: string) => invoke<void>("rename_docket", { name, title }),
-  /** Delete a docket with its items, sources, clones and worktrees. Refused while an item in it has
+  createDocket: (workspace: string, title: string, plugin: string, config: Record<string, string>) =>
+    invoke<string>("create_docket", { workspace, title, plugin, config }),
+  /** Call it something else (`null` keeps the name), and change the settings in `config`. Changed settings sync again. */
+  updateDocket: (name: string, title: string | null, config: Record<string, string>) => invoke<void>("update_docket", { name, title, config }),
+  setDocketPaused: (name: string, paused: boolean) => invoke<void>("set_docket_paused", { name, paused }),
+  syncNow: (docket: string) => invoke<void>("sync_now", { docket }),
+  /** Delete a docket with its items, their notes and their worktrees. Refused while an item in it has
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
@@ -464,7 +443,7 @@ export const api = {
   setWorkspaceFolder: (name: string, folder: string) => invoke<void>("set_workspace_folder", { name, folder }),
   /** Which agent works on its items, from their next session. */
   setWorkspaceAgent: (name: string, agent: string) => invoke<void>("set_workspace_agent", { name, agent }),
-  /** Refused while a source or an open item uses it. */
+  /** Refused while it has dockets. Your folder stays as it is. */
   removeWorkspace: (name: string) => invoke<void>("remove_workspace", { name }),
   listAgents: () => invoke<AgentInfo[]>("list_agents"),
   /** Make agent `name`, a copy of `from`. */

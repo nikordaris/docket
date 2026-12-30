@@ -1,9 +1,8 @@
-//! Queue sources. A source plugin (`source-plugins/<id>/`: `plugin.json` and one program) knows how
-//! to talk to a service; a source is one use of it with settings, such as one GitHub repo and which
-//! events make an item. A source belongs to a docket (it is kept in its `sources.json`) and fills
-//! that docket.
+//! Running a docket's source plugin. A source plugin (`source-plugins/<id>/`: `plugin.json` and one
+//! program) knows how to talk to a service; a docket uses one with settings, such as which GitHub repo
+//! and which events make an item.
 use crate::plugin;
-use crate::store::{Store, Tags};
+use crate::store::{DocketRecord, Store, Tags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -17,10 +16,10 @@ pub enum SourceError {
     Manifest(String),
     #[error("source plugin `{0}` is not enabled (new or changed since it was enabled); review it in Settings")]
     Disabled(String),
-    #[error("source `{0}` is paused")]
+    #[error("docket `{0}` is paused")]
     Paused(String),
-    #[error("no source `{1}` in docket `{0}`")]
-    NoSource(String, String),
+    #[error("no docket `{0}`")]
+    NoDocket(String),
     #[error("`{cmd}` exited with {code:?}: {stderr}")]
     Exit { cmd: String, code: Option<i32>, stderr: String },
     #[error("`{0}` timed out")]
@@ -74,43 +73,41 @@ pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, SourceError> {
     }
 }
 
-/// Workspace `ws`'s source `name`: its program and its plugin's manifest, if the plugin is enabled
-/// and the source is not paused. The program runs in the plugin folder, with the source's name and
-/// settings in `DOCKET_SOURCE` and `DOCKET_CONFIG` (a JSON object).
-pub fn program(store: &Store, ws: &str, name: &str) -> Result<(Program, plugin::Manifest), SourceError> {
-    let rec = store.read_source(ws, name)?.ok_or_else(|| SourceError::NoSource(ws.into(), name.into()))?;
+/// Docket `name`'s program and its plugin's manifest. Refused unless the plugin is enabled and the docket
+/// isn't paused. The program runs in the plugin folder, with the docket's `name` and settings in
+/// `DOCKET_NAME` and `DOCKET_CONFIG` (a JSON object).
+pub fn program(store: &Store, name: &str) -> Result<(Program, DocketRecord), SourceError> {
+    let rec = store.read_docket(name)?.ok_or_else(|| SourceError::NoDocket(name.into()))?;
     let dir = store.source_plugin_dir(&rec.plugin);
     let m = load_manifest(&dir)?;
     if !store.is_enabled(&rec.plugin)? {
         return Err(SourceError::Disabled(rec.plugin));
     }
     if rec.paused {
-        return Err(SourceError::Paused(name.into()));
+        return Err(SourceError::Paused(rec.label().into()));
     }
     let prog = Program {
         exec: dir.join(&m.exec),
         cwd: dir,
-        env: m.env.clone(),
+        env: m.env,
         extra_env: vec![
-            ("DOCKET_SOURCE".into(), rec.name.clone()),
+            ("DOCKET_NAME".into(), rec.name.clone()),
             ("DOCKET_CONFIG".into(), serde_json::to_string(&rec.config).expect("serializable")),
         ],
     };
-    Ok((prog, m))
+    Ok((prog, rec))
 }
 
-/// `<source name>-<first 12 hex of sha256(docket, source name, item id)>`. The docket is in
-/// the hash because source names are only unique within a docket, and two dockets' sources can
-/// list the same item (each docket keeps its own copy). Items synced before sources belonged to
-/// dockets keep their old slugs (hash of the item id alone); sync finds them by id.
-pub fn item_slug(ws: &str, source: &str, id: &str) -> String {
+/// `<docket>-<first 12 hex of sha256(docket, item id)>`. The docket is in the hash too, since two can list
+/// the same item, each with its own copy, and Herdr agents are named by it (`session::agent_name`).
+pub fn item_slug(docket: &str, id: &str) -> String {
     let mut h = Sha256::new();
-    for part in [ws, source, id] {
+    for part in [docket, id] {
         h.update(part.as_bytes());
         h.update([0]);
     }
     let h = hex::encode(h.finalize());
-    format!("{source}-{}", &h[..12])
+    format!("{docket}-{}", &h[..12])
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -2,7 +2,7 @@
 //! sessions. Each module's own doc says what it owns:
 //!
 //! - [`store`]: all state as files under `~/.docket`, item status, and putting an older layout aside.
-//! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, sources, and plugin manifests.
+//! - [`docket`], [`source`], [`sync`], [`plugin`]: dockets, running the plugin that fills one, and plugin manifests.
 //! - [`session`], [`pty`]: opening items in Herdr, and terminals for the chat and shell panels.
 //! - [`hc`]: the typed herdr-core client, generated from its pinned API schema.
 //! - [`itemdoc`], [`flow`], [`delivery`], [`hooks`]: the versioned item doc, an item's session and
@@ -11,7 +11,7 @@
 //! - [`agent`]: the agents item sessions run.
 //! - [`workspace`]: a folder of the user's and how items are worked in it; [`worktree`] gives each item
 //!   its own copy of it.
-//! - [`names`]: what people call dockets, workspaces and sources, and the ids made from that.
+//! - [`names`]: what people call dockets and workspaces, and the ids made from that.
 //! - [`mcp`]: the MCP server sessions change Docket through.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`update`]: updating an installed app from `main`.
@@ -164,16 +164,11 @@ pub fn run() {
             app::read_plugin_files,
             app::enable_plugin,
             app::disable_plugin,
-            app::list_sources,
-            app::create_source,
-            app::rename_source,
-            app::update_source_config,
-            app::set_source_paused,
-            app::delete_source,
             app::sync_now,
             app::list_dockets,
             app::create_docket,
-            app::rename_docket,
+            app::update_docket,
+            app::set_docket_paused,
             app::delete_docket,
             app::list_workspaces,
             app::create_workspace,
@@ -181,7 +176,6 @@ pub fn run() {
             app::set_workspace_folder,
             app::set_workspace_agent,
             app::remove_workspace,
-            app::set_source_workspace,
             app::create_plugin,
             app::remove_plugin,
             app::list_agents,

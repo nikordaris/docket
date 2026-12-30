@@ -11,7 +11,7 @@ import { FileEditor } from "./FileEditor";
 
 const STORE = "docket.files.open";
 
-/** A tab the app provides (an item, a docket's overview, Settings, a source page…), as opposed to
+/** A tab the app provides (an item, a docket's overview, Settings, a workspace…), as opposed to
  * a file tab opened from the explorer. Ids never start with `/`; file tab ids are paths. Every
  * tab closes. */
 export type ContentTab = { id: string; label: string; title?: string; render: () => ReactNode };

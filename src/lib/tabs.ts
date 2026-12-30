@@ -3,18 +3,20 @@
  * One strip holds every tab you opened, and each closes:
  * - `item:<slug>`: an item (its Brief → Plan → Review). Several can be open.
  * - `docket:<name>`: a docket's overview; `docket:` is every docket at a glance.
- * - `settings`, `new-docket`.
- * - `source:<docket>:<name>`: a docket's source page (`source:<docket>:` is a new source).
  * - `workspace:<name>`: a workspace's page.
+ * - `settings`, `new-workspace`, `new-docket:<workspace>`.
  * File tabs are paths, opened in one of these as their context (`Viewer.tsx`). The active tab
  * decides the Claude panel's session (`panel.ts`) and the terminal (`shells.ts`). */
 import type { Item, Page } from "./api";
-import { docketTitle, sourceTitle, workspaceTitle, type Named } from "./names";
+import { docketTitle, workspaceTitle, type Named } from "./names";
 
 export const itemTab = (slug: string) => `item:${slug}`;
 export const docketTab = (name: string) => `docket:${name}`;
 export const SETTINGS = "settings";
-export const NEW_DOCKET = "new-docket";
+export const NEW_WORKSPACE = "new-workspace";
+
+/** Whether a saved tab is one the app still has. */
+export const isTab = (id: string) => id === SETTINGS || id === NEW_WORKSPACE || /^docket:|^(item|workspace|new-docket):[^:]+$/.test(id);
 
 /** What a tab shows: the page, and the item or docket it's about. */
 export function tabPage(id: string): { page: Page; slug: string | null; docket: string | null } {
@@ -22,34 +24,30 @@ export function tabPage(id: string): { page: Page; slug: string | null; docket: 
   const tail = rest.join(":");
   if (kind === "item") return { page: { kind: "item" }, slug: tail, docket: null };
   if (kind === "docket") return { page: { kind: "home" }, slug: null, docket: tail || null };
-  if (kind === "source") {
-    const [docket, ...name] = rest;
-    return { page: { kind: "source", docket, name: name.join(":") || null }, slug: null, docket };
-  }
-  // Tabs saved before workspaces left their dockets are `workspace:<docket>:<name>`.
-  if (kind === "workspace") return { page: { kind: "workspace", name: rest[rest.length - 1] }, slug: null, docket: null };
+  if (kind === "workspace") return { page: { kind: "workspace", name: tail }, slug: null, docket: null };
+  if (kind === "new-docket") return { page: { kind: "new-docket", workspace: tail }, slug: null, docket: null };
   if (id === SETTINGS) return { page: { kind: "settings" }, slug: null, docket: null };
-  if (id === NEW_DOCKET) return { page: { kind: "new-docket" }, slug: null, docket: null };
+  if (id === NEW_WORKSPACE) return { page: { kind: "new-workspace" }, slug: null, docket: null };
   return { page: { kind: "home" }, slug: null, docket: null };
 }
 
 /** The tab for a page (not an item: that's `itemTab`). */
 export function pageTab(p: Page, docket: string | null = null): string {
   if (p.kind === "settings") return SETTINGS;
-  if (p.kind === "new-docket") return NEW_DOCKET;
-  if (p.kind === "source") return `source:${p.docket}:${p.name ?? ""}`;
+  if (p.kind === "new-workspace") return NEW_WORKSPACE;
+  if (p.kind === "new-docket") return `new-docket:${p.workspace}`;
   if (p.kind === "workspace") return `workspace:${p.name}`;
-  return docketTab(docket ?? "");
+  return docketTab(p.kind === "docket" ? p.name : (docket ?? ""));
 }
 
 /** A tab's label in the strip. `noDocket` is the queue's id for items in no docket, and
- * `named` says what dockets, sources and workspaces are called. */
-export function tabLabel(id: string, items: Item[], noDocket: string, named: Named = { dockets: [], sources: [], workspaces: [] }): string {
+ * `named` says what dockets and workspaces are called. */
+export function tabLabel(id: string, items: Item[], noDocket: string, named: Named = { dockets: [], workspaces: [] }): string {
   const { page, slug, docket } = tabPage(id);
   if (slug !== null) return items.find((i) => i.slug === slug)?.title ?? slug;
   if (page.kind === "settings") return "Settings";
   if (page.kind === "new-docket") return "New docket";
-  if (page.kind === "source") return page.name ? `Source · ${sourceTitle(named.sources, page.docket, page.name)}` : "New source";
+  if (page.kind === "new-workspace") return "New workspace";
   if (page.kind === "workspace") return `Workspace · ${workspaceTitle(named.workspaces, page.name)}`;
   if (docket === noDocket) return "No docket";
   return docket ? docketTitle(named.dockets, docket) : "All dockets";

@@ -128,9 +128,8 @@ pub fn session_from_env() -> Option<String> {
     std::env::var("DOCKET_HERDR_SESSION").ok().filter(|s| !s.is_empty())
 }
 
-/// `dk-<first 12 hex of sha256(slug)>`. Hashes the whole slug, source included: the same work item
-/// (e.g. one PR) can come from two sources, or back under a new source name, and each item needs its
-/// own agent. A name shared with a stale agent made Open attach to that dead agent.
+/// `dk-<first 12 hex of sha256(slug)>`. Hashes the whole slug, docket included: the same work item
+/// (e.g. one PR) can be in two dockets, and each needs its own agent. A name shared with a stale agent made Open attach to that dead agent.
 pub fn agent_name(slug: &str) -> String {
     use sha2::{Digest, Sha256};
     let h = hex::encode(Sha256::digest(slug.as_bytes()));
@@ -167,8 +166,7 @@ pub fn item_agents(store: &Store, slug: &str) -> Vec<String> {
 /// Open (or attach to) the item's Claude session in its docket. A session that has gone is started
 /// again; it picks up from the plan and the item doc (see `flow.rs`). The
 /// item's workspace prepares its directories now (e.g. a git worktree). An item
-/// in no docket (from before sources belonged to dockets, with its source gone) runs in its own
-/// folder.
+/// in no docket runs in its own folder.
 pub fn open_item(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str) -> Result<Session, OpenError> {
     let lock = item_lock(store, slug);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,7 +198,7 @@ pub fn approve_plan(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str,
 
 /// Put right the Docket agents (`dk-*`) that items lost track of. Returns the names closed.
 ///
-/// - Claude has exited and no current item would use it (its source was removed or renamed): closed.
+/// - Claude has exited and no current item would use it (its docket was deleted): closed.
 /// - Claude is running for an item with no session on record: recorded again, so the item shows it
 ///   and End session reaches it. Its status is left alone.
 /// - Claude is running, no item has it and its folder is gone (its docket was deleted): closed.
@@ -321,7 +319,7 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
     let (cwd, ws, prepared) = match &ws_name {
         Some(w) => {
             let a = docket::attach(store, tools, w, &item)?;
-            (a.cwd, a.workspace, a.prepared)
+            (a.cwd, Some(a.workspace), a.prepared)
         }
         None => (item_dir.clone(), None, vec![]),
     };
@@ -330,7 +328,6 @@ fn open(store: &Store, tools: &Tools, herdr: &dyn Herdr, slug: &str, prompt: Opt
         name: w,
         cwd: cwd.clone(),
         dirs: dirs.clone(),
-        workspace: ws.as_ref().map(|w| w.name.clone()),
     });
     hooks::write_context(store, slug, binding.as_ref(), &prepared)?;
 
@@ -643,13 +640,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn same_item_id_from_two_sources_gets_two_agents() {
+    fn same_item_id_in_two_dockets_gets_two_agents() {
         let id = "62486e508c75";
-        let a = agent_name(&format!("source-a-{id}"));
-        let b = agent_name(&format!("source-b-{id}"));
+        let a = agent_name(&format!("docket-a-{id}"));
+        let b = agent_name(&format!("docket-b-{id}"));
         assert_ne!(a, b);
         assert!(a.starts_with("dk-") && a.len() == 15, "{a}");
-        assert_eq!(a, agent_name(&format!("source-a-{id}")));
+        assert_eq!(a, agent_name(&format!("docket-a-{id}")));
     }
 
     #[test]
@@ -866,11 +863,10 @@ pub(crate) mod tests {
     /// An item in docket `web`, open (its session running).
     fn docket_item() -> (tempfile::TempDir, Store, FakeHerdr, &'static str) {
         let t = tempfile::tempdir().unwrap();
-        let store = Store::new(t.path());
-        store.init().unwrap();
+        let store = Store::new(t.path().join("docket"));
+        docket::tests::ready_docket(&store, "web");
         let slug = "manual-0123456789ab";
         item(&store, slug, None);
-        docket::create(&store, "web").unwrap();
         let cwd = store.docket_item_dir("web", slug);
         std::fs::create_dir_all(&cwd).unwrap();
         store.update_item(slug, |r| r.map(|mut r| (r.docket = Some(docket::tests::binding(&store, "web", slug)), r).1)).unwrap();

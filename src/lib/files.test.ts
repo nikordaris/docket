@@ -113,7 +113,7 @@ describe("file helpers", () => {
     // A docket's index, from any context (the docket's tree has no data folder to guard).
     expect(isReadOnly("/d/dockets/web/items.json", null)).toBe(true);
     expect(readOnlyReason("/d/dockets/web/items.json")).toMatch(/index Docket rebuilds/);
-    expect(isReadOnly("/d/dockets/web/sources.json", null)).toBe(false);
+    expect(isReadOnly("/d/dockets/web/docket.json", null)).toBe(false);
     expect(isReadOnly("/d/dockets/web/items/s/items.json", null)).toBe(false);
   });
 
@@ -152,12 +152,12 @@ describe("revealStep", () => {
 describe("docketVisible", () => {
   it("in a docket, shows its own files only", () => {
     const v = (rel: string) => docketVisible("/dk/dockets/web", `/dk/dockets/web/${rel}`, "docket");
-    for (const p of ["docket.json", "sources.json", "items.json"]) expect(v(p), p).toBe(true);
+    for (const p of ["docket.json", "items.json"]) expect(v(p), p).toBe(true);
     for (const p of ["items", "items/a/item.json", "code", "code/repo/README.md", ".claude"]) expect(v(p), p).toBe(false);
   });
   it("for every docket, shows plugins, agents, workspaces' rules and each docket's files", () => {
     const v = (rel: string) => docketVisible("/dk", `/dk/${rel}`, "all");
-    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "dockets", "dockets/web", "dockets/web/sources.json", "agents", "agents/build/AGENTS.md", "agents/build/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
+    for (const p of ["source-plugins", "source-plugins/github/plugin.py", "dockets", "dockets/web", "dockets/web/docket.json", "agents", "agents/build/AGENTS.md", "agents/build/skills/x/SKILL.md", "workspaces", "workspaces/code", "workspaces/code/AGENTS.md", "workspaces/code/rules/a.md"]) {
       expect(v(p), p).toBe(true);
     }
     for (const p of [".internal", ".internal/bin/session_start.py", "items", "run", "legacy", "dockets/web/items", "dockets/web/code", "workspaces/code/worktrees", "workspaces/code/items", "workspaces/code/worktrees/web-1/a.ts"]) {

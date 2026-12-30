@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ConfigField, type DocTab, type PluginInfo } from "./lib/api";
 import { MAX_TITLE } from "./lib/names";
@@ -99,7 +99,7 @@ export function PluginsTable(props: {
             intro={
               <>
                 <p>
-                  Enabling lets every source made from this plugin run its program on a timer. It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
+                  Enabling lets every docket that uses this plugin run its program on a timer. It runs as your user account. This is a review step, not a sandbox: an enabled plugin can do anything you
                   can.
                 </p>
                 <p>
@@ -143,8 +143,8 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
   );
   useEffect(() => {
     void load();
-    const uns = [listen("sources-changed", load), listen("dockets-changed", load)];
-    return () => uns.forEach((u) => u.then((f) => f()));
+    const un = listen("dockets-changed", load);
+    return () => void un.then((f) => f());
   }, [load]);
   const reload = () => {
     setError(null);
@@ -178,7 +178,7 @@ export function PluginsSection({ onFile }: { onFile: (path: string) => void }) {
         </div>
       </div>
       <p className="muted">
-        A plugin brings items from a service, such as GitHub, into your dockets. It runs only once you've reviewed and enabled it, and changing its files turns it off again.
+        A plugin brings items from a service, such as GitHub, into a docket. It runs only once you've reviewed and enabled it, and changing its files turns it off again.
       </p>
       {error && <p className="error">{error}</p>}
       {adding && (
@@ -211,8 +211,7 @@ const initialConfig = (fields: ConfigField[]) => Object.fromEntries(fields.map((
 
 const missing = (fields: ConfigField[], config: Record<string, string>) => fields.some((f) => f.required && !(config[f.key] ?? "").trim());
 
-/** "New source": pick an enabled plugin, name it anything, fill in its settings. `children`
- * are more fields. */
+/** A new docket's fields: pick an enabled plugin, name it anything, fill in the plugin's settings. */
 export function NewFromPlugin(props: {
   title: string;
   plugins: PluginInfo[];
@@ -221,7 +220,6 @@ export function NewFromPlugin(props: {
   submitLabel?: string;
   onCreate: (title: string, plugin: string, config: Record<string, string>) => Promise<void>;
   onCancel: () => void;
-  children?: ReactNode;
 }) {
   const enabled = props.plugins.filter((p) => p.enabled);
   const [plugin, setPlugin] = useState(enabled[0]?.id ?? "");
@@ -257,7 +255,6 @@ export function NewFromPlugin(props: {
         {fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
-        {props.children}
       </div>
       <div className="review-actions">
         <button
@@ -327,8 +324,7 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
   );
 }
 
-/** Change an existing source's name (`name`: what it's called now) and settings. `note` says what saving does; `children` are more
- * fields. */
+/** Change a docket's name (`name`: what it's called now) and settings. `note` says what saving does. */
 export function EditConfig(props: {
   title: string;
   name: string;
@@ -338,7 +334,6 @@ export function EditConfig(props: {
   /** `changed`: whether you changed any of the settings. */
   onSave: (name: string, config: Record<string, string>, changed: boolean) => Promise<void>;
   onCancel: () => void;
-  children?: ReactNode;
 }) {
   const [name, setName] = useState(props.name);
   const [before] = useState<Record<string, string>>(() => ({ ...initialConfig(props.fields), ...props.config }));
@@ -355,7 +350,6 @@ export function EditConfig(props: {
         {props.fields.map((f) => (
           <ConfigInput key={f.key} field={f} value={config[f.key] ?? ""} onChange={(v) => setConfig({ ...config, [f.key]: v })} />
         ))}
-        {props.children}
       </div>
       {props.note && <p className="muted">{props.note}</p>}
       <div className="review-actions">

@@ -1,4 +1,4 @@
-//! Names people type for dockets, workspaces and sources, and the ids Docket makes from them.
+//! Names people type for dockets and workspaces, and the ids Docket makes from them.
 //!
 //! A record keeps both. `title` is what the user typed ("Web app"): Docket shows it, and it can be
 //! changed at any time. `name` is the id made from it once (`web-app`): the folder's name and what
@@ -84,7 +84,7 @@ mod tests {
         let taken = ["web-app", "web-app-2"];
         assert_eq!(id_for("Web: app", "workspace", |id| taken.contains(&id)), "web-app-3");
         let long = "a".repeat(40);
-        let id = id_for(&long, "source", |id| id.len() == 32 && !id.ends_with("-2"));
+        let id = id_for(&long, "docket", |id| id.len() == 32 && !id.ends_with("-2"));
         assert!(id.ends_with("a-2") && valid_id(&id), "{id}");
     }
 

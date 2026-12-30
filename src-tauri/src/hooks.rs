@@ -901,7 +901,7 @@ mod tests {
 
         // In a docket: the data folder and each plugin's directories and context.
         let data = t.path().join("ws/items/s-abc");
-        let b = DocketBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()], workspace: None };
+        let b = DocketBinding { name: "docket".into(), cwd: data.clone(), dirs: vec!["/ws/code/wt".into()] };
         let p = Prepared { plugin: "code".into(), dirs: b.dirs.clone(), context: Some("Read its CLAUDE.md.".into()) };
         write_context(&store, "s-abc", Some(&b), &[p]).unwrap();
         let out = run_hook(v["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap());
@@ -920,7 +920,7 @@ mod tests {
         let mut i = crate::docket::tests::sample_item(slug);
         let data = store.docket_item_dir("web", slug);
         std::fs::create_dir_all(&data).unwrap();
-        i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![], workspace: None });
+        i.docket = Some(DocketBinding { name: "web".into(), cwd: data.clone(), dirs: vec![] });
         store.write_item(&i).unwrap();
         write_context(&store, slug, i.docket.as_ref(), &[]).unwrap();
         std::fs::write(data.join(crate::itemdoc::DOC), "## Approach\n\nUse middleware.\n").unwrap();

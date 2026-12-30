@@ -1,6 +1,6 @@
-//! One sync pass of a source: list, render what changed, check what went missing.
+//! One sync pass of a docket: list, render what changed, check what went missing.
 use crate::source::{self, CheckState, Limits, SourceError, SourceItem};
-use crate::store::{ItemRecord, SourceState, Status, Store, DocketBinding, write_atomic};
+use crate::store::{ItemRecord, DocketBinding, DocketRecord, SourceState, Status, Store, write_atomic};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -14,23 +14,23 @@ pub struct SyncReport {
     pub errors: Vec<String>,
 }
 
-pub fn sync(store: &Store, ws: &str, source: &str) -> Result<SyncReport, SourceError> {
-    sync_with(store, ws, source, Limits::default())
+pub fn sync(store: &Store, docket: &str) -> Result<SyncReport, SourceError> {
+    sync_with(store, docket, Limits::default())
 }
 
-/// Sync docket `ws`'s source `source` into that docket. New items are bound to the
-/// workspace right away (and get their data folder there); their source's workspace prepares nothing yet.
-pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Result<SyncReport, SourceError> {
-    let (prog, _) = source::program(store, ws, source)?;
+/// Sync `docket` with its source. New items get their data folder right away; their workspace prepares
+/// nothing until they're opened.
+pub fn sync_with(store: &Store, docket: &str, limits: Limits) -> Result<SyncReport, SourceError> {
+    let (prog, rec) = source::program(store, docket)?;
     let run = |cmd: &str, stdin: Option<&[u8]>| source::run_program(&prog, cmd, stdin, limits);
     // A failed or malformed list returns before anything is written.
     let listed = source::parse_list(&run("list", None)?)?;
 
-    // This source's items already in this docket, by item id.
+    // The items already in this docket, by item id.
     let mine: HashMap<String, ItemRecord> = store
         .list_items()?
         .into_iter()
-        .filter(|r| r.source == source && r.docket.as_ref().is_some_and(|b| b.name == ws))
+        .filter(|r| r.docket.as_ref().is_some_and(|b| b.name == docket))
         .map(|r| (r.id.clone(), r))
         .collect();
 
@@ -38,7 +38,7 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
     let mut seen = HashSet::new();
     for item in &listed {
         let existing = mine.get(&item.id);
-        let slug = existing.map(|e| e.slug.clone()).unwrap_or_else(|| source::item_slug(ws, source, &item.id));
+        let slug = existing.map(|e| e.slug.clone()).unwrap_or_else(|| source::item_slug(docket, &item.id));
         seen.insert(slug.clone());
         let needs_render = match existing {
             None => true,
@@ -58,9 +58,9 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
         };
         // Merge against the record as it is now, not as it was before the render.
         store.update_item(&slug, |now| {
-            let rec = merge(store, now.as_ref(), ws, source, &slug, item);
+            let next = merge(store, now.as_ref(), &rec, &slug, item);
             write_atomic(&store.item_dir(&slug).join(crate::store::SOURCE_COPY), doc.as_bytes()).ok()?;
-            Some(rec)
+            Some(next)
         })?;
         if existing.is_some() {
             report.updated += 1;
@@ -98,17 +98,16 @@ pub fn sync_with(store: &Store, ws: &str, source: &str, limits: Limits) -> Resul
     Ok(report)
 }
 
-fn merge(store: &Store, existing: Option<&ItemRecord>, ws: &str, source: &str, slug: &str, item: &SourceItem) -> ItemRecord {
-    // An item belongs to its source's docket from the start. Opening it later prepares dirs.
+fn merge(store: &Store, existing: Option<&ItemRecord>, docket: &DocketRecord, slug: &str, item: &SourceItem) -> ItemRecord {
+    // Opening it later prepares dirs.
     let binding = existing.and_then(|e| e.docket.clone()).unwrap_or_else(|| DocketBinding {
-        name: ws.into(),
-        cwd: store.docket_item_dir(ws, slug),
+        name: docket.name.clone(),
+        cwd: store.docket_item_dir(&docket.name, slug),
         dirs: vec![],
-        workspace: None,
     });
     ItemRecord {
         slug: slug.into(),
-        source: source.into(),
+        source: docket.plugin.clone(),
         id: item.id.clone(),
         title: item.title.clone(),
         updated_at: item.updated_at.clone(),
@@ -140,16 +139,12 @@ pub mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    /// Workspace the test sources belong to.
+    /// The test docket.
     pub const WS: &str = "w";
 
-    /// Source `name` in docket [`WS`] using a fake plugin `fake`, whose behavior is driven by files
-    /// in `<root>/ctl/` (outside its folder, so changing behavior does not change the folder hash).
-    pub fn fake_source(store: &Store, name: &str) {
-        fake_source_in(store, WS, name);
-    }
-
-    pub fn fake_source_in(store: &Store, ws: &str, name: &str) {
+    /// Docket `name`, filled by a fake plugin `fake`, whose behavior is driven by files in `<root>/ctl/`
+    /// (outside its folder, so changing behavior does not change the folder hash).
+    pub fn fake_docket(store: &Store, name: &str) {
         store.init().unwrap();
         let dir = store.source_plugin_dir("fake");
         fs::create_dir_all(&dir).unwrap();
@@ -159,24 +154,12 @@ pub mod tests {
             r#"{"apiVersion":1,"id":"fake","name":"Fake","exec":"./run.sh","intervalSeconds":60,"env":[]}"#,
         )
         .unwrap();
-        if store.read_docket(ws).unwrap().is_none() {
-            crate::docket::create(store, ws).unwrap();
-        }
-        let mut f = store.read_sources(ws).unwrap();
-        f.sources.push(crate::store::SourceRecord {
-            name: name.into(),
-            title: None,
-            plugin: "fake".into(),
-            config: [("repo".to_string(), "o/n".to_string())].into(),
-            paused: false,
-            workspace: None,
-        });
-        store.write_sources(ws, &f).unwrap();
+        crate::docket::tests::plain(store, name);
         let script = r##"#!/bin/sh
 CTL=../../ctl
 case "$1" in
   list)
-    printf '%s %s' "$DOCKET_SOURCE" "$DOCKET_CONFIG" > $CTL/env.out
+    printf '%s %s' "$DOCKET_NAME" "$DOCKET_CONFIG" > $CTL/env.out
     [ -f $CTL/list.sleep ] && sleep 5
     cat $CTL/list.out
     exit $(cat $CTL/list.exit 2>/dev/null || echo 0) ;;
@@ -236,7 +219,7 @@ esac
     fn setup() -> (tempfile::TempDir, Store) {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path());
-        fake_source(&s, "fake");
+        fake_docket(&s, WS);
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01"), ("b", "2026-01-02")]));
         ctl(&s, "check.out", r#"{"state":"open"}"#);
         (t, s)
@@ -245,63 +228,63 @@ esac
     #[test]
     fn failed_list_changes_nothing() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         let items = s.root.join("items");
         let before = snapshot(&items);
         assert_eq!(before.len(), 4);
 
         ctl(&s, "list.out", &list_json(&[("c", "2026-02-01")]));
         ctl(&s, "list.exit", "1");
-        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Exit { .. })));
+        assert!(matches!(sync_with(&s, WS, quick()), Err(SourceError::Exit { .. })));
         assert_eq!(snapshot(&items), before);
 
         fs::remove_file(s.root.join("ctl/list.exit")).unwrap();
         ctl(&s, "list.out", "{not json");
-        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::BadOutput { .. })));
+        assert!(matches!(sync_with(&s, WS, quick()), Err(SourceError::BadOutput { .. })));
         assert_eq!(snapshot(&items), before);
 
         ctl(&s, "list.out", &list_json(&[("c", "2026-02-01")]));
         ctl(&s, "list.sleep", "");
-        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Timeout(_))));
+        assert!(matches!(sync_with(&s, WS, quick()), Err(SourceError::Timeout(_))));
         assert_eq!(snapshot(&items), before);
     }
 
     #[test]
     fn missing_item_is_checked() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, quick()).unwrap();
         assert_eq!(r.closed, 0);
-        let b = s.read_item(&source::item_slug(WS, "fake", "b")).unwrap().unwrap();
+        let b = s.read_item(&source::item_slug(WS, "b")).unwrap().unwrap();
         assert_eq!(b.source_state, SourceState::Open);
     }
 
     #[test]
     fn new_items_start_in_triage() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        let a = s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().unwrap();
+        sync_with(&s, WS, quick()).unwrap();
+        let a = s.read_item(&source::item_slug(WS, "a")).unwrap().unwrap();
         assert_eq!((a.status, a.source_state), (Status::Triage, SourceState::Open));
     }
 
     #[test]
     fn closing_at_the_source_leaves_the_docket_status_to_the_user() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        let slug = source::item_slug(WS, "fake", "b");
+        sync_with(&s, WS, quick()).unwrap();
+        let slug = source::item_slug(WS, "b");
         s.update_item(&slug, |r| Some(ItemRecord { status: Status::Todo, ..r? })).unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, quick()).unwrap();
         assert_eq!(r.closed, 1);
         let b = s.read_item(&slug).unwrap().unwrap();
         assert_eq!((b.status, b.source_state), (Status::Todo, SourceState::Closed));
         // Not asked again, and not counted again.
-        assert_eq!(sync_with(&s, WS, "fake", quick()).unwrap().closed, 0);
+        assert_eq!(sync_with(&s, WS, quick()).unwrap().closed, 0);
         // Listed again: open at the source again; status still untouched.
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01"), ("b", "2026-01-02")]));
-        assert_eq!(sync_with(&s, WS, "fake", quick()).unwrap().updated, 1);
+        assert_eq!(sync_with(&s, WS, quick()).unwrap().updated, 1);
         let b = s.read_item(&slug).unwrap().unwrap();
         assert_eq!((b.status, b.source_state), (Status::Todo, SourceState::Open));
     }
@@ -309,24 +292,24 @@ esac
     #[test]
     fn done_and_declined_items_are_not_checked() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         for (id, st) in [("a", Status::Done), ("b", Status::Declined)] {
-            s.update_item(&source::item_slug(WS, "fake", id), |r| Some(ItemRecord { status: st, ..r? })).unwrap();
+            s.update_item(&source::item_slug(WS, id), |r| Some(ItemRecord { status: st, ..r? })).unwrap();
         }
         ctl(&s, "list.out", &list_json(&[]));
         ctl(&s, "check.out", "not json: check must not run");
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, quick()).unwrap();
         assert!(r.errors.is_empty() && r.closed == 0, "{r:?}");
     }
 
     #[test]
     fn the_docket_index_follows_every_change() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         let idx = s.read_index(WS).unwrap();
         assert_eq!(idx.docket, WS);
         assert_eq!(idx.items.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "newest first");
-        let a = source::item_slug(WS, "fake", "a");
+        let a = source::item_slug(WS, "a");
         assert_eq!(idx.items[1].dir, s.docket_item_dir(WS, &a));
         s.update_item(&a, |r| Some(ItemRecord { status: Status::InProgress, ..r? })).unwrap();
         let e = s.read_index(WS).unwrap().items.into_iter().find(|e| e.slug == a).unwrap();
@@ -340,19 +323,19 @@ esac
     #[test]
     fn user_tags_and_docket_survive_sync() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        let slug = source::item_slug(WS, "fake", "a");
+        sync_with(&s, WS, quick()).unwrap();
+        let slug = source::item_slug(WS, "a");
         let mut a = s.read_item(&slug).unwrap().unwrap();
         a.user_tags.insert("k".into(), "mine".into());
         a.user_tags.insert("jira".into(), "ABC-1".into());
         let data = s.docket_item_dir(WS, &slug);
         // As if it had been opened: plugins prepared a folder for it.
-        let binding = crate::store::DocketBinding { name: WS.into(), cwd: data.clone(), dirs: vec!["/prepared".into()], workspace: None };
+        let binding = crate::store::DocketBinding { name: WS.into(), cwd: data.clone(), dirs: vec!["/prepared".into()] };
         a.docket = Some(binding.clone());
         s.write_item(&a).unwrap();
         std::fs::write(data.join("notes/mine.md"), "mine").unwrap();
         ctl(&s, "list.out", &list_json(&[("a", "2026-03-01"), ("b", "2026-01-02")]));
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, quick()).unwrap();
         assert_eq!(r.updated, 1);
         let a = s.read_item(&slug).unwrap().unwrap();
         assert_eq!(a.updated_at, "2026-03-01");
@@ -372,11 +355,11 @@ esac
         let s = Store::new(t.path().join("docket"));
         // A docket and a workspace, in which opening the item would make a worktree.
         crate::docket::tests::ready_docket(&s, WS);
-        fake_source(&s, "fake");
+        fake_docket(&s, WS);
         ctl(&s, "list.out", &list_json(&[("a", "2026-01-01")]));
-        let r = sync_with(&s, WS, "fake", quick()).unwrap();
+        let r = sync_with(&s, WS, quick()).unwrap();
         assert_eq!(r.added, 1);
-        let slug = source::item_slug(WS, "fake", "a");
+        let slug = source::item_slug(WS, "a");
         let a = s.read_item(&slug).unwrap().unwrap();
         let b = a.docket.unwrap();
         assert_eq!((b.name.as_str(), &b.cwd, b.dirs.len()), (WS, &s.docket_item_dir(WS, &slug), 0));
@@ -391,11 +374,11 @@ esac
     #[test]
     fn two_dockets_keep_their_own_copy_of_an_item() {
         let (_t, s) = setup();
-        fake_source_in(&s, "other", "fake"); // same source name, other docket
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        sync_with(&s, "other", "fake", quick()).unwrap();
-        let mine = source::item_slug(WS, "fake", "a");
-        let theirs = source::item_slug("other", "fake", "a");
+        fake_docket(&s, "other");
+        sync_with(&s, WS, quick()).unwrap();
+        sync_with(&s, "other", quick()).unwrap();
+        let mine = source::item_slug(WS, "a");
+        let theirs = source::item_slug("other", "a");
         assert_ne!(mine, theirs);
         assert_ne!(crate::session::agent_name(&mine), crate::session::agent_name(&theirs));
         assert_eq!(s.read_item(&mine).unwrap().unwrap().docket.unwrap().name, WS);
@@ -404,7 +387,7 @@ esac
         // Closing in one docket leaves the other alone.
         ctl(&s, "list.out", &list_json(&[("b", "2026-01-02")]));
         ctl(&s, "check.out", r#"{"state":"closed"}"#);
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         assert_eq!(s.read_item(&mine).unwrap().unwrap().source_state, SourceState::Closed);
         assert_eq!(s.read_item(&theirs).unwrap().unwrap().source_state, SourceState::Open);
         assert_eq!(s.read_index("other").unwrap().items.len(), 2, "each docket indexes its own copy");
@@ -413,45 +396,44 @@ esac
     #[test]
     fn user_tags_written_during_render_survive() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         ctl(&s, "render.edits_tags", "");
         ctl(&s, "list.out", &list_json(&[("a", "2026-04-01"), ("b", "2026-01-02")]));
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        let a = s.read_item(&source::item_slug(WS, "fake", "a")).unwrap().unwrap();
+        sync_with(&s, WS, quick()).unwrap();
+        let a = s.read_item(&source::item_slug(WS, "a")).unwrap().unwrap();
         assert_eq!(a.user_tags.get("race").map(String::as_str), Some("kept"));
     }
 
     #[test]
     fn changed_plugin_is_disabled() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
+        sync_with(&s, WS, quick()).unwrap();
         fs::write(s.source_plugin_dir("fake").join("notes.txt"), "edited").unwrap();
-        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Disabled(_))));
+        assert!(matches!(sync_with(&s, WS, quick()), Err(SourceError::Disabled(_))));
         s.enable("fake").unwrap();
-        assert!(sync_with(&s, WS, "fake", quick()).is_ok());
+        assert!(sync_with(&s, WS, quick()).is_ok());
     }
 
     #[test]
-    fn program_gets_the_source_name_and_settings() {
+    fn program_gets_the_docket_name_and_settings() {
         let (_t, s) = setup();
-        sync_with(&s, WS, "fake", quick()).unwrap();
-        assert_eq!(fs::read_to_string(s.root.join("ctl/env.out")).unwrap(), r#"fake {"repo":"o/n"}"#);
+        sync_with(&s, WS, quick()).unwrap();
+        assert_eq!(fs::read_to_string(s.root.join("ctl/env.out")).unwrap(), r#"w {"repo":"o/n"}"#);
     }
 
     #[test]
-    fn paused_source_does_not_run() {
+    fn a_paused_docket_does_not_sync() {
         let (_t, s) = setup();
-        crate::docket::set_source_paused(&s, WS, "fake", true).unwrap();
-        assert!(matches!(sync_with(&s, WS, "fake", quick()), Err(SourceError::Paused(_))));
-        assert!(matches!(sync_with(&s, WS, "nope", quick()), Err(SourceError::NoSource(..))));
+        crate::docket::set_paused(&s, WS, true).unwrap();
+        assert!(matches!(sync_with(&s, WS, quick()), Err(SourceError::Paused(_))));
+        assert!(matches!(sync_with(&s, "nope", quick()), Err(SourceError::NoDocket(_))));
         assert!(s.list_items().unwrap().is_empty());
     }
 
     #[test]
     fn slug_is_stable() {
-        assert_eq!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("w", "github-prs", "o/n#1"));
-        assert_ne!(source::item_slug("w", "github-prs", "o/n#1"), source::item_slug("v", "github-prs", "o/n#1"));
-        assert_ne!(source::item_slug("a", "b-c", "x"), source::item_slug("a-b", "c", "x"));
-        assert_eq!(source::item_slug("w", "x", "y").len(), "x-".len() + 12);
+        assert_eq!(source::item_slug("w", "o/n#1"), source::item_slug("w", "o/n#1"));
+        assert_ne!(source::item_slug("a", "b-c"), source::item_slug("a-b", "c"));
+        assert_eq!(source::item_slug("w", "y").len(), "w-".len() + 12);
     }
 }

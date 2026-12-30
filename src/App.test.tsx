@@ -129,6 +129,7 @@ vi.mock("./Queue", () => ({
     dockets,
     docket,
     onDocket,
+    onNewDocket,
     onSelect,
     showFilters,
   }: {
@@ -136,6 +137,7 @@ vi.mock("./Queue", () => ({
     dockets: { name: string }[];
     docket: string;
     onDocket: (d: string) => void;
+    onNewDocket: (workspace: string) => void;
     onSelect: (s: string) => void;
     showFilters?: boolean;
   }) => (
@@ -146,6 +148,7 @@ vi.mock("./Queue", () => ({
           Open docket {d.name}
         </li>
       ))}
+      <li onClick={() => onNewDocket("app")}>New docket in app</li>
       <li>current:{docket || "none"}</li>
       {items.map((i) => (
         <li key={i.slug} onClick={() => onSelect(i.slug)}>
@@ -155,12 +158,16 @@ vi.mock("./Queue", () => ({
     </ul>
   ),
 }));
-vi.mock("./Sources", () => ({ SourcePage: () => <div>source page</div>, SourcesSection: () => null }));
+vi.mock("./Workspaces", () => ({
+  WorkspacePage: () => <div>workspace page</div>,
+  NewWorkspacePage: ({ onCreated }: { onCreated: (name: string) => void }) => <button onClick={() => onCreated("app")}>Create app</button>,
+  WorkspacesSection: () => null,
+}));
 vi.mock("./Dockets", () => ({
-  DocketPage: ({ name, onOpen }: { name: string; onOpen: (p: { kind: string; docket: string; name: string }) => void }) => (
+  DocketPage: ({ name, onOpen }: { name: string; onOpen: (p: { kind: string; name: string }) => void }) => (
     <div>
       docket page {name}
-      <button onClick={() => onOpen({ kind: "source", docket: name, name: "gh" })}>Open source gh</button>
+      <button onClick={() => onOpen({ kind: "workspace", name: "app" })}>Open workspace app</button>
     </div>
   ),
   // Creating "fresh" adds it to the list the backend returns, as create_docket does.
@@ -332,11 +339,27 @@ describe("dockets", () => {
   it("opens a new docket once it's created", async () => {
     render(<App />);
     expect(await screen.findByText("docket page web")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "New docket" }));
+    fireEvent.click(screen.getByText("New docket in app"));
     fireEvent.click(await screen.findByText("Create fresh"));
     expect(await screen.findByText("docket page fresh")).toBeTruthy();
     expect(screen.getByText("current:fresh")).toBeTruthy();
     expect(screen.queryByText("new docket")).toBeNull();
+  });
+
+  it("opens a new workspace once it's added", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New workspace" }));
+    fireEvent.click(await screen.findByText("Create app"));
+    expect(await screen.findByText("workspace page")).toBeTruthy();
+    expect(screen.queryByText("tab:New workspace")).toBeNull();
+  });
+
+  it("closes a saved tab of a page the app no longer has", async () => {
+    localStorage.setItem("docket.openTabs", JSON.stringify(["source:web:gh", "docket:web"]));
+    localStorage.setItem("docket.activeTab", "source:web:gh");
+    render(<App />);
+    expect(await screen.findByText("docket page web")).toBeTruthy();
+    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:web"]);
   });
 
   it("forgets a remembered docket that's gone when there are none, without reading its folder", async () => {
@@ -389,12 +412,12 @@ describe("dockets", () => {
 });
 
 describe("tabs and history", () => {
-  it("opens a docket's sources as tabs next to its overview, and walks back and forward across tabs", async () => {
+  it("opens a workspace as a tab next to a docket's, and walks back and forward across tabs", async () => {
     render(<App />);
     expect(await screen.findByText("docket page web")).toBeTruthy();
-    fireEvent.click(screen.getByText("Open source gh"));
-    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
-    expect(screen.getByText("source page")).toBeTruthy();
+    fireEvent.click(screen.getByText("Open workspace app"));
+    expect(await screen.findByText("tab:Workspace · app")).toBeTruthy();
+    expect(screen.getByText("workspace page")).toBeTruthy();
 
     fireEvent.click(screen.getByText("tab:web"));
     expect(await screen.findByText("docket page web")).toBeTruthy();
@@ -404,7 +427,7 @@ describe("tabs and history", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("docket page web")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByText("source page")).toBeTruthy();
+    expect(await screen.findByText("workspace page")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("docket page web")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
@@ -421,32 +444,32 @@ describe("tabs and history", () => {
     ];
     render(<App />);
     fireEvent.click(await screen.findByText("Open docket web"));
-    fireEvent.click(await screen.findByText("Open source gh"));
-    expect(await screen.findByText("tab:Source · gh")).toBeTruthy();
+    fireEvent.click(await screen.findByText("Open workspace app"));
+    expect(await screen.findByText("tab:Workspace · app")).toBeTruthy();
     fireEvent.click(screen.getByText("Open docket ops"));
     await screen.findByText("docket page ops");
     fireEvent.click(screen.getByText("Item A"));
     await screen.findByText("item tab");
-    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:web", "tab:Source · gh", "tab:Item A"]);
+    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:web", "tab:Workspace · app", "tab:Item A"]);
     // Opening it again shows its tab; it isn't added twice.
     fireEvent.click(screen.getByText("Open docket web"));
     await screen.findByText("docket page web");
     expect(screen.getAllByText("tab:web")).toHaveLength(1);
     // Closing the tab shown shows its neighbour; closing another leaves the shown one.
     fireEvent.click(screen.getByRole("button", { name: "Close web" }));
-    expect(await screen.findByText("source page")).toBeTruthy();
+    expect(await screen.findByText("workspace page")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close Item A" }));
-    expect(screen.getByText("source page")).toBeTruthy();
-    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:Source · gh"]);
-    expect(JSON.parse(localStorage.getItem("docket.openTabs")!)).toEqual(["docket:ops", "source:web:gh"]);
+    expect(screen.getByText("workspace page")).toBeTruthy();
+    expect(screen.getAllByText(/^tab:/).map((t) => t.textContent)).toEqual(["tab:ops", "tab:Workspace · app"]);
+    expect(JSON.parse(localStorage.getItem("docket.openTabs")!)).toEqual(["docket:ops", "workspace:app"]);
   });
 
   it("goes back with ⌘[", async () => {
     render(<App />);
-    fireEvent.click(await screen.findByText("Open source gh"));
-    await screen.findByText("source page");
+    fireEvent.click(await screen.findByText("Open workspace app"));
+    await screen.findByText("workspace page");
     fireEvent.keyDown(window, { key: "[", metaKey: true });
-    await waitFor(() => expect(screen.queryByText("source page")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("workspace page")).toBeNull());
     expect(screen.getByText("docket page web")).toBeTruthy();
   });
 });

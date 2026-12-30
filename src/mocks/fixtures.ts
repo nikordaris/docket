@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, SourceInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
+import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, Status, Thread, ToolCheck, ToolSettings, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // Docket's own agents, as a new install gets them.
@@ -15,11 +15,10 @@ export const NOW = Date.parse("2026-12-10T17:00:00Z");
 export interface State {
   items: Item[];
   dockets: Docket[];
-  /** `usedBy` is worked out from the sources when listed. */
+  /** `openItems` is worked out from the items when listed. */
   workspaces: Workspace[];
   /** The agents to pick from; `usedBy` is worked out from the workspaces when listed. */
   agentList: AgentInfo[];
-  sources: SourceInfo[];
   plugins: PluginInfo[];
   pluginFiles: Record<string, DocTab[]>;
   docs: Record<string, DocTab[]>;
@@ -88,6 +87,7 @@ export const readyTools = (): ToolCheck[] => [
   tool("gh", "Reads GitHub for the GitHub plugin", "/opt/homebrew/Cellar/gh/2.106.1/bin/gh", "gh version 2.106.1 (2026-12-03)", "brew install gh && gh auth login", { required: false }),
 ];
 
+const secs = (minutes: number) => Math.floor(NOW / 1000) - minutes * 60;
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
 type ManifestField = { key: string; label: string; type?: string; placeholder?: string; options?: { value: string; label: string }[]; multiple?: boolean; default?: string; required?: boolean };
@@ -140,7 +140,18 @@ export const workspace = (name: string, o: Partial<Workspace> = {}): Workspace =
   dir: `${HOME}/workspaces/${name}`,
   worktrees: true,
   problem: null,
-  usedBy: [],
+  openItems: [],
+  ...o,
+});
+export const docket = (workspace: string, name: string, config: Record<string, string>, o: Partial<Docket> = {}): Docket => ({
+  name,
+  workspace,
+  plugin: "github",
+  config,
+  paused: false,
+  pluginReady: true,
+  intervalSeconds: 300,
+  status: { lastSync: null, lastError: null, lastReport: null },
   ...o,
 });
 export const itemDir = (slug: string) => `${HOME}/items/${slug}`;
@@ -156,7 +167,7 @@ function pr(
   const slug = `${docket}-${n.toString(16).padStart(12, "0")}`;
   return {
     slug,
-    source: docket,
+    source: "github",
     id: `${repo}#${n}`,
     title,
     updatedAt: ago(minutes),
@@ -177,7 +188,7 @@ function pr(
   };
 }
 
-/** The default demo: two dockets with items in every status, sources and workspaces in every state. */
+/** The default demo: two dockets with items in every status, and dockets and workspaces in every state. */
 export function defaultState(): State {
   const web = "web-app";
   const api = "api";
@@ -211,8 +222,8 @@ export function defaultState(): State {
   const files: Record<string, string> = {
     ["/Users/demo/work/web-app/README.md"]: "# web-app\n\nThe acme storefront.\n",
     ["/Users/demo/work/web-app/src/cart.ts"]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
-    [`${docketDir(web)}/docket.json`]: '{ "name": "web-app" }\n',
-    [`${docketDir(web)}/sources.json`]: '{ "sources": [] }\n',
+    [`${docketDir(web)}/docket.json`]:
+      '{\n  "name": "web-app",\n  "workspace": "web-app",\n  "plugin": "github",\n  "config": { "repo": "acme/web-app", "events": "pr-all,issue-assigned" }\n}\n',
     ...agentFiles,
     [`${HOME}/workspaces/web-app/AGENTS.md`]: "Follow the repo's CLAUDE.md. Its publishing rules win over Docket's.\n",
     [`${HOME}/workspaces/web-app/settings.json`]: '{\n  "permissions": {\n    "allow": ["Bash(npm test:*)"],\n    "ask": ["Bash(npm publish:*)"]\n  }\n}\n',
@@ -289,7 +300,11 @@ export function defaultState(): State {
 
   return {
     items,
-    dockets: [{ name: api }, { name: web }],
+    dockets: [
+      docket("api", api, { repo: "acme/api", events: "pr-all" }, { status: { lastSync: secs(9), lastError: "gh: HTTP 502 from api.github.com (retrying in 5m)", lastReport: null } }),
+      docket("web-app", web, { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { status: { lastSync: secs(4), lastError: null, lastReport: { added: 2, updated: 3, closed: 1 } } }),
+      docket("web-app", "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { title: "Design reviews", paused: true, status: { lastSync: secs(26 * 60), lastError: null, lastReport: null } }),
+    ],
     workspaces: [
       workspace("api"),
       workspace("design-system", {
@@ -304,11 +319,6 @@ export function defaultState(): State {
       agent("build", "Works on the item from start to finish: plans, builds and tests.", { builtin: true }),
       agent("careful-build", "Builds with tests first, and asks before every push.", { model: "opus" }),
       agent("reviewer", "Checks the work against each criterion."),
-    ],
-    sources: [
-      source(web, "web-app", { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { lastSync: NOW - 4 * 60_000, report: { added: 2, updated: 3, closed: 1 } }),
-      source(web, "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { title: "Design reviews", paused: true, lastSync: NOW - 26 * 3600_000 }),
-      source(api, "api", { repo: "acme/api", events: "pr-all" }, { lastSync: NOW - 9 * 60_000, error: "gh: HTTP 502 from api.github.com (retrying in 5m)" }),
     ],
     plugins: [
       pluginInfo("github", { name: githubManifest.name, enabled: true, config: fields(githubManifest.config), intervalSeconds: 300, bundled: true }),
@@ -472,26 +482,6 @@ const RATE_LIMIT_THREAD: Thread = {
     { id: "m2", author: "claude", body: "Yes: an API key raises it to 600 a minute. I've added that to the plan under Decisions.", at: NOW / 1000 - 18 * 60, state: "delivered" },
   ],
 };
-
-function source(
-  docket: string,
-  name: string,
-  config: Record<string, string>,
-  o: { title?: string; paused?: boolean; lastSync?: number; error?: string; report?: { added: number; updated: number; closed: number } } = {},
-): SourceInfo {
-  return {
-    docket,
-    name,
-    title: o.title,
-    plugin: "github",
-    config,
-    workspace: name === "design-reviews" ? "design-system" : name,
-    paused: o.paused ?? false,
-    pluginReady: true,
-    intervalSeconds: 300,
-    status: { lastSync: o.lastSync ?? null, lastError: o.error ?? null, lastReport: o.report ?? null },
-  };
-}
 
 function docFor(i: Item): string {
   const t = i.tags;

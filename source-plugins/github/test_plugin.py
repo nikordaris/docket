@@ -63,7 +63,7 @@ class SourceTest(unittest.TestCase):
     def run_source(self, cmd, stdin=None, config=None, ok=True):
         cfg = {"repo": "o/a", "events": "pr-review,pr-mine"} if config is None else config
         env = {"PATH": self.fx + ":/usr/bin:/bin", "HOME": self.fx, "FAKE_GH_DIR": self.fx,
-               "DOCKET_SOURCE": "work", "DOCKET_CONFIG": json.dumps(cfg)}
+               "DOCKET_NAME": "work", "DOCKET_CONFIG": json.dumps(cfg)}
         p = subprocess.run([sys.executable, SOURCE, cmd], input=stdin, capture_output=True, text=True, env=env)
         if ok:
             self.assertEqual(p.returncode, 0, p.stderr)
