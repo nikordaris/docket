@@ -213,7 +213,59 @@ describe("Queue status", () => {
     fireEvent.change(screen.getByLabelText("Filter My app by status"), { target: { value: "declined" } });
     expect(titles()).toEqual(["Item z"]);
     fireEvent.change(screen.getByLabelText("Filter My app by status"), { target: { value: "all" } });
+    expect(titles().sort(), "done and declined start folded next to active items").toEqual(["Item o", "Item p", "Item t"]);
+    fireEvent.change(screen.getByLabelText("Sort My app"), { target: { value: "updated" } });
     expect(titles()).toHaveLength(5);
+  });
+
+  const groupHeads = () => [...document.querySelectorAll(".status-group-head .title")].map((e) => e.textContent);
+
+  it("groups the list by status by default, in progress first, newest first in each group", () => {
+    const dated = [
+      item("t1", "prs", "web", { updatedAt: "2026-12-01" }),
+      item("t2", "prs", "web", { updatedAt: "2026-12-05" }),
+      item("o", "prs", "web", { status: "todo", updatedAt: "2026-12-09" }),
+      item("p", "prs", "web", { status: "in_progress", updatedAt: "2026-11-01" }),
+    ];
+    show({ items: dated });
+    expect(groupHeads()).toEqual(["In progress", "Triage", "Todo"]);
+    expect(groupTitles("Workspace My app")).toEqual(["Item p", "Item t2", "Item t1", "Item o"]);
+    expect(screen.getByRole("listitem", { name: "Triage items" }).querySelector(".status-group-head .when")?.textContent).toBe("2");
+    fireEvent.change(screen.getByLabelText("Sort My app"), { target: { value: "updated" } });
+    expect(groupHeads(), "one flat list").toEqual([]);
+    expect(groupTitles("Workspace My app")).toEqual(["Item o", "Item t2", "Item t1", "Item p"]);
+  });
+
+  it("folds done and declined next to active items, unfolds them on click, and remembers it", () => {
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "", status: "all", sources: [] }));
+    showMixed();
+    expect(groupHeads()).toEqual(["In progress", "Triage", "Todo", "Done", "Declined"]);
+    expect(screen.getByRole("button", { name: "Expand Done" }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Expand Done" }));
+    expect(titles()).toContain("Item x");
+    expect(titles()).not.toContain("Item z");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Triage" }));
+    expect(titles()).not.toContain("Item t");
+    cleanup();
+    showMixed();
+    expect(titles().sort()).toEqual(["Item o", "Item p", "Item x"]);
+  });
+
+  it("doesn't fold done or declined when they're all that shows", () => {
+    showMixed();
+    fireEvent.change(screen.getByLabelText("Filter My app by status"), { target: { value: "done" } });
+    expect(groupHeads()).toEqual(["Done"]);
+    expect(titles()).toEqual(["Item x"]);
+  });
+
+  it("remembers the sort across restarts, and the sort doesn't light the funnel", () => {
+    showMixed();
+    fireEvent.change(screen.getByLabelText("Sort My app"), { target: { value: "updated" } });
+    cleanup();
+    showMixed();
+    expect((screen.getByLabelText("Sort My app") as HTMLSelectElement).value).toBe("updated");
+    expect(groupHeads()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Filters for My app" }).className).not.toContain("applied");
   });
 
   it("says where each item came from", () => {

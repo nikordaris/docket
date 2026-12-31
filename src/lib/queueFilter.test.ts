@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { Item } from "./api";
-import { ACTIVE, DEFAULT_FILTER, EVERY, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./queueFilter";
+import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./queueFilter";
 
 const item = (slug: string, o: Partial<Item> = {}): Item => ({
   slug,
@@ -57,10 +57,27 @@ it("sorts newest updated first", () => {
   expect(out.map((i) => i.slug)).toEqual(["b", "c", "a"]);
 });
 
+it("groups by status: in progress, triage, todo, done, declined, newest first in each, no empty groups", () => {
+  const out = groupByStatus([
+    item("t1", { updatedAt: "2026-01-01" }),
+    item("z", { status: "declined" }),
+    item("p", { status: "in_progress" }),
+    item("t2", { updatedAt: "2026-02-01" }),
+    item("x", { status: "done" }),
+  ]);
+  expect(out.map(([s, list]) => [s, list.map((i) => i.slug)])).toEqual([
+    ["in_progress", ["p"]],
+    ["triage", ["t2", "t1"]],
+    ["done", ["x"]],
+    ["declined", ["z"]],
+  ]);
+  expect(groupByStatus([])).toEqual([]);
+});
+
 describe("load and save", () => {
   it("keeps each workspace's filter separately", () => {
-    saveFilter("app", f({ q: "x", status: "done", sources: ["web"] }));
-    expect(loadFilter("app")).toEqual({ q: "x", status: "done", sources: ["web"] });
+    saveFilter("app", f({ q: "x", status: "done", sources: ["web"], sort: "updated" }));
+    expect(loadFilter("app")).toEqual({ q: "x", status: "done", sources: ["web"], sort: "updated" });
     expect(loadFilter("other")).toEqual(DEFAULT_FILTER);
   });
 
@@ -68,6 +85,14 @@ describe("load and save", () => {
     localStorage.setItem("docket.filters.app", "{not json");
     expect(loadFilter("app")).toEqual(DEFAULT_FILTER);
     localStorage.setItem("docket.filters.app", JSON.stringify({ q: 3, sources: [1, "web"] }));
-    expect(loadFilter("app")).toEqual({ q: "", status: ACTIVE, sources: ["web"] });
+    expect(loadFilter("app")).toEqual({ q: "", status: ACTIVE, sources: ["web"], sort: "status" });
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "", status: "", sources: [], sort: "created" }));
+    expect(loadFilter("app").sort, "an unknown sort").toBe("status");
+  });
+
+  it("sorts by status when a filter saved before sorting has none", () => {
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "x", status: "", sources: [] }));
+    expect(loadFilter("app")).toEqual({ q: "x", status: ACTIVE, sources: [], sort: "status" });
+    expect(DEFAULT_FILTER.sort).toBe("status");
   });
 });
