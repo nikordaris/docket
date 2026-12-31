@@ -8,7 +8,12 @@ A plugin is a folder in `~/.docket/source-plugins/<id>/` with a manifest and one
 program answers three questions: what needs me (`list`), what does this item say (`render`), and is it still
 open (`check`).
 
-`github/` is a complete example, with tests that use a fake `gh` on `PATH`.
+**Plugins that come with Docket** (now only `github`) are part of the app, not files of yours: Docket writes
+them to `~/.docket/.internal/plugins/<id>/` on every start, so they update with Docket and edits there don't
+last. They're on unless you turn them off, and their ids are taken. To change one, copy its folder into
+`source-plugins/` under a new id (and change `id` in its `plugin.json` to match).
+
+`~/.docket/.internal/plugins/github/` is a complete example, with tests that use a fake `gh` on `PATH`.
 
 Where an item is worked on is decided by the docket's workspace, not by the plugin: a plugin never needs to know
 which workspace it serves.
@@ -90,10 +95,11 @@ which workspace it serves.
 
 ## Enabling
 
-A new or changed plugin stays off until the user enables it, in Docket's Settings or by approving the
+A new or changed plugin of yours stays off until the user enables it, in Docket's Settings or by approving the
 orchestrator's request (its `enable_plugin` tool always asks), after reviewing its
 files and requested variables. Editing any file in the folder turns it off again, and its sources stop syncing
 until it is enabled again. Sources of enabled plugins run on the plugin's interval with no rebuild of the app.
+Plugins that come with Docket need no review: they're on until turned off.
 
 ## Writing a new source plugin
 

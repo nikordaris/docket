@@ -10,7 +10,8 @@ import { useReveal } from "./lib/reveal";
 export const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The source plugins: status and what uses them, with Review & enable, Disable, Edit (its folder's
- * files, in the editor) and Remove. */
+ * files, in the editor) and Remove. A bundled plugin is part of the app: it turns on without a review,
+ * and can't be edited or removed. */
 export function PluginsTable(props: {
   plugins: PluginInfo[];
   onFile: (path: string) => void;
@@ -40,6 +41,7 @@ export function PluginsTable(props: {
                 <strong>{p.name ?? p.id}</strong>
                 <div className="muted">
                   {p.id}
+                  {p.bundled ? " · comes with Docket" : ""}
                   {p.intervalSeconds ? ` · every ${Math.round(p.intervalSeconds / 60)} min` : ""}
                 </div>
               </td>
@@ -58,6 +60,8 @@ export function PluginsTable(props: {
               <td className="actions">
                 {p.enabled ? (
                   <button onClick={() => api.disablePlugin(p.id).then(props.onChange).catch(fail)}>Disable</button>
+                ) : p.bundled ? (
+                  <button onClick={() => api.enablePlugin(p.id).then(props.onChange).catch(fail)}>Enable</button>
                 ) : (
                   !p.manifestError &&
                   (review?.id === p.id ? (
@@ -68,7 +72,7 @@ export function PluginsTable(props: {
                     </button>
                   ))
                 )}
-                <button onClick={() => props.onFile(`${p.dir}/plugin.json`)}>Edit</button>
+                {!p.bundled && <button onClick={() => props.onFile(`${p.dir}/plugin.json`)}>Edit</button>}
                 {!p.bundled && (
                   <button
                     onClick={() =>

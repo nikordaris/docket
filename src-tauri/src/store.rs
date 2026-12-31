@@ -9,6 +9,11 @@
 //! - `sessions/`: the orchestrator's folder and Claude settings.
 //! - `enabled-source-plugins.json`: plugin enable records, changed only by enabling a plugin, in Settings or by
 //!   approving the orchestrator's `enable_plugin`.
+//! - `plugins/`: the source plugins that come with Docket (`plugin::BUNDLED`), rewritten from the app on every
+//!   start. They aren't the user's to edit; `source-plugins/` is for the user's own.
+//! - `disabled-bundled-plugins.json`: the bundled plugins the user turned off. They're on otherwise.
+//! - `old-plugins/`: copies of bundled plugins that older Docket versions put in `source-plugins/`, moved
+//!   out of the way.
 //! - `tools/`: links to the programs set in `settings.json` (see `toolconfig.rs`).
 //!
 //! # Item status
@@ -439,8 +444,14 @@ impl Store {
     pub fn source_plugins_dir(&self) -> PathBuf {
         self.root.join("source-plugins")
     }
+    /// Plugin `id`'s folder: in `.internal/plugins/` for one that comes with Docket, else the user's in
+    /// `source-plugins/`.
     pub fn source_plugin_dir(&self, id: &str) -> PathBuf {
-        self.source_plugins_dir().join(id)
+        if crate::plugin::bundled(id) { self.bundled_plugins_dir().join(id) } else { self.source_plugins_dir().join(id) }
+    }
+    /// The plugins that come with Docket.
+    pub fn bundled_plugins_dir(&self) -> PathBuf {
+        self.internal_dir().join("plugins")
     }
     pub fn item_dir(&self, slug: &str) -> PathBuf {
         self.root.join("items").join(slug)
@@ -492,20 +503,48 @@ impl Store {
         read_json(&self.enabled_file())
     }
 
-    /// Record the plugin folder's current hash; it runs until any file in it changes.
+    fn disabled_bundled_file(&self) -> PathBuf {
+        self.internal_dir().join("disabled-bundled-plugins.json")
+    }
+
+    /// The bundled plugins the user turned off.
+    fn disabled_bundled(&self) -> io::Result<Vec<String>> {
+        read_json(&self.disabled_bundled_file())
+    }
+
+    fn set_bundled_off(&self, id: &str, off: bool) -> io::Result<()> {
+        let mut d = self.disabled_bundled()?;
+        d.retain(|x| x != id);
+        if off {
+            d.push(id.to_string());
+        }
+        write_json(&self.disabled_bundled_file(), &d)
+    }
+
+    /// Record the plugin folder's current hash; it runs until any file in it changes. A bundled
+    /// plugin is part of the app, so it's simply on.
     pub fn enable(&self, id: &str) -> io::Result<()> {
+        if crate::plugin::bundled(id) {
+            return self.set_bundled_off(id, false);
+        }
         let mut e = self.enabled()?;
         e.insert(id.to_string(), hash_dir(&self.source_plugin_dir(id))?);
         write_json(&self.enabled_file(), &e)
     }
 
     pub fn disable(&self, id: &str) -> io::Result<()> {
+        if crate::plugin::bundled(id) {
+            return self.set_bundled_off(id, true);
+        }
         let mut e = self.enabled()?;
         e.remove(id);
         write_json(&self.enabled_file(), &e)
     }
 
     pub fn is_enabled(&self, id: &str) -> io::Result<bool> {
+        if crate::plugin::bundled(id) {
+            return Ok(!self.disabled_bundled()?.iter().any(|x| x == id));
+        }
         let Some(want) = self.enabled()?.get(id).cloned() else {
             return Ok(false);
         };

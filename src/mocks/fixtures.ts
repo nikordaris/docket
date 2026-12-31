@@ -130,7 +130,7 @@ export const pluginInfo = (id: string, o: Partial<PluginInfo> = {}): PluginInfo 
   config: [],
   intervalSeconds: null,
   manifestError: null,
-  dir: `${HOME}/source-plugins/${id}`,
+  dir: id === "github" ? `${HOME}/.internal/plugins/${id}` : `${HOME}/source-plugins/${id}`,
   bundled: false,
   usedBy: [],
   ...o,
