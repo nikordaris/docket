@@ -604,7 +604,7 @@ export const Empty: Story = {
         }),
         result('Made workspace "web-app"'),
         toolCall("docket - create_docket", 'workspace: "web-app", title: "Web PRs", plugin: "github", config: { repo: "acme/web-app" }', (st) => {
-          st.dockets.push(docket("web-app", "web-prs", { repo: "acme/web-app", events: "pr-all" }, { title: "Web PRs" }));
+          st.dockets.push(docket("web-app", "web-prs", { repo: "acme/web-app", query: "is:pr" }, { title: "Web PRs" }));
           void emit("dockets-changed");
         }),
         result('Made docket "web-prs"'),

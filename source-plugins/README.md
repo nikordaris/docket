@@ -25,10 +25,8 @@ which workspace it serves.
   "env": [],
   "config": [
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
-    { "key": "events", "label": "Presets", "type": "choices", "multiple": true, "required": false,
-      "default": "pr-review", "options": [{ "value": "pr-review", "label": "Pull requests waiting for my review" }] },
-    { "key": "issueQuery", "label": "Issue query", "placeholder": "label:bug assignee:@me", "required": false,
-      "help": "Any GitHub search query." }
+    { "key": "query", "label": "Query", "default": "is:pr review-requested:@me", "help": "Any GitHub search query.",
+      "presets": [{ "value": "is:pr review-requested:@me", "label": "Pull requests waiting for my review" }] }
   ]
 }
 ```
@@ -39,7 +37,8 @@ which workspace it serves.
 - `config` lists the settings Docket asks for when you make a docket. Each field has `key` and `label`, and
   optionally `type` (`text`, the default: free text such as a search query, or `choices` with `options`),
   `multiple` (choices: the value is the picked values joined by commas), `default`, `placeholder`, `help` (a
-  line under the field that says how to fill it in) and `required` (default `true`).
+  line under the field that says how to fill it in), `presets` (text fields: `{value, label}` pairs shown
+  as a select; picking one fills the field, which stays editable) and `required` (default `true`).
 - `default` fills a setting only when it isn't given at all, such as a field added after a docket was made.
   A setting given empty stays empty, so the user can clear one that has a default; the form starts from
   the defaults.
@@ -100,7 +99,7 @@ until it is enabled again. Sources of enabled plugins run on the plugin's interv
 
 1. Create `<id>/plugin.json` and the program.
 2. Test each command by hand from the folder, with settings in `DOCKET_CONFIG`, for example
-   `DOCKET_CONFIG='{"repo":"o/n","events":"pr-review"}' ./plugin.py list | python3 -m json.tool` and
+   `DOCKET_CONFIG='{"repo":"o/n","query":"is:pr review-requested:@me"}' ./plugin.py list | python3 -m json.tool` and
    `... ./plugin.py list | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["items"][0]))' | DOCKET_CONFIG=... ./plugin.py render`.
 3. Add tests next to it if the logic is more than a few lines.
 4. Ask the user to review and enable it in Docket, then make a source from it.

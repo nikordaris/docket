@@ -292,6 +292,17 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
       <>
         <label htmlFor={id}>{label}</label>
         <span className="field">
+          {f.presets.length > 0 && (
+            // Picking a preset fills the field; editing the field makes it a custom value.
+            <select aria-label={`${f.label} preset`} value={f.presets.some((p) => p.value === value) ? value : ""} onChange={(e) => e.target.value && onChange(e.target.value)}>
+              <option value="">{value.trim() ? "Custom" : "Pick a preset…"}</option>
+              {f.presets.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          )}
           <input id={id} value={value} placeholder={f.placeholder} aria-describedby={described} onChange={(e) => onChange(e.target.value)} />
           {help}
         </span>
@@ -471,12 +482,13 @@ export function ConfigSummary({
         .map(([k, v]) => {
           const f = fields?.find((x) => x.key === k);
           const shown =
-            f?.type === "choices"
+            f?.presets.find((p) => p.value === v)?.label ??
+            (f?.type === "choices"
               ? v
                   .split(",")
                   .map((x) => f.options.find((o) => o.value === x)?.label ?? x)
                   .join(", ")
-              : v;
+              : v);
           const label = f?.label ?? k;
           return compact ? (
             <div key={k} className="config-compact" title={`${label}: ${shown}`}>

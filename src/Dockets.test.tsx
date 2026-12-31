@@ -13,7 +13,7 @@ const docket = {
   intervalSeconds: 300,
   status: { lastSync: null, lastError: null, lastReport: null },
 };
-const github = { id: "github", name: "GitHub", enabled: true, config: [{ key: "repo", label: "Repo", type: "text", options: [], multiple: false, default: null, required: true }] };
+const github = { id: "github", name: "GitHub", enabled: true, config: [{ key: "repo", label: "Repo", type: "text", presets: [], options: [], multiple: false, default: null, required: true }] };
 const api = vi.hoisted(() => ({
   listDockets: vi.fn(),
   listPlugins: vi.fn(),
@@ -59,7 +59,7 @@ describe("NewDocketPage", () => {
   });
 
   it("tests the settings before creating, and drops the result when they change", async () => {
-    const query = { key: "issueQuery", label: "Issue query", type: "text", placeholder: "", help: "Any GitHub search query.", options: [], multiple: false, default: null, required: false };
+    const query = { key: "issueQuery", label: "Issue query", type: "text", placeholder: "", help: "Any GitHub search query.", presets: [], options: [], multiple: false, default: null, required: false };
     api.listPlugins.mockResolvedValue([{ ...github, config: [...github.config, query] }]);
     api.previewSource.mockResolvedValueOnce({ items: [{ id: "acme/web#7", title: "Crash on start", url: "https://x/7" }], total: 12 });
     render(<NewDocketPage workspace="code" onCreated={() => {}} onCancel={() => {}} />);
@@ -83,6 +83,27 @@ describe("NewDocketPage", () => {
     api.previewSource.mockResolvedValueOnce({ items: [], total: 0 });
     fireEvent.click(testButton);
     expect(await screen.findByText("No items match.")).toBeTruthy();
+  });
+
+  it("fills a text field from its presets, and shows an edited value as custom", async () => {
+    const presets = [
+      { value: "is:pr review-requested:@me", label: "Waiting for my review" },
+      { value: "is:issue assignee:@me", label: "Assigned to me" },
+    ];
+    const query = { key: "query", label: "Query", type: "text", placeholder: "", help: "", presets, options: [], multiple: false, default: presets[0].value, required: true };
+    api.listPlugins.mockResolvedValue([{ ...github, config: [...github.config, query] }]);
+    render(<NewDocketPage workspace="code" onCreated={() => {}} onCancel={() => {}} />);
+    const field = (await screen.findByLabelText("Query")) as HTMLInputElement;
+    const preset = screen.getByLabelText("Query preset") as HTMLSelectElement;
+    expect(field.value).toBe("is:pr review-requested:@me");
+    expect(preset.value).toBe("is:pr review-requested:@me");
+    fireEvent.change(preset, { target: { value: "is:issue assignee:@me" } });
+    expect(field.value).toBe("is:issue assignee:@me");
+    fireEvent.change(field, { target: { value: "is:issue assignee:@me label:bug" } });
+    expect(preset.value).toBe("");
+    expect(preset.selectedOptions[0].textContent).toBe("Custom");
+    fireEvent.change(field, { target: { value: "" } });
+    expect(preset.selectedOptions[0].textContent).toBe("Pick a preset…");
   });
 
   it("points to Settings when no plugin is enabled", async () => {

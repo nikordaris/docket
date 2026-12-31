@@ -37,6 +37,9 @@ pub struct ConfigField {
     /// A line under the field that says how to fill it in.
     #[serde(default)]
     pub help: String,
+    /// Text fields: ready-made values; picking one fills the field, which stays editable.
+    #[serde(default)]
+    pub presets: Vec<Choice>,
     #[serde(default)]
     pub options: Vec<Choice>,
     #[serde(default)]
@@ -91,6 +94,9 @@ pub fn load_manifest(dir: &Path) -> Result<Manifest, String> {
     for f in &m.config {
         if f.kind == FieldType::Choices && f.options.is_empty() {
             return Err(format!("setting `{}` has no options", f.key));
+        }
+        if f.kind == FieldType::Choices && !f.presets.is_empty() {
+            return Err(format!("setting `{}`: presets are for text fields", f.key));
         }
     }
     Ok(m)
@@ -217,6 +223,20 @@ mod tests {
                  "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}]}]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn presets_are_for_text_fields() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |field: &str| {
+            std::fs::write(dir.join("plugin.json"), format!(r#"{{"apiVersion":1,"id":"p","name":"P","exec":"./p","config":[{field}]}}"#)).unwrap()
+        };
+        write(r#"{"key":"q","label":"Query","presets":[{"value":"is:pr","label":"PRs"}]}"#);
+        assert_eq!(load_manifest(&dir).unwrap().config[0].presets[0].value, "is:pr");
+        write(r#"{"key":"q","label":"Q","type":"choices","options":[{"value":"a","label":"A"}],"presets":[{"value":"a","label":"A"}]}"#);
+        assert!(load_manifest(&dir).unwrap_err().contains("presets are for text fields"));
     }
 
     #[test]

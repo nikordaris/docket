@@ -398,9 +398,9 @@ export const handlers = {
     const p = s.plugins.find((x) => x.id === plugin);
     if (!p?.enabled) throw new Error(`source plugin \`${plugin}\` is not enabled (new or changed since it was enabled); review it in Settings`);
     const repo = config.repo || "acme/web-app";
-    const query = `${config.issueQuery ?? ""} ${config.prQuery ?? ""}`;
+    const query = config.query ?? "";
     // A query GitHub would reject, as the real plugin reports it.
-    if ((query.match(/\b(AND|OR|NOT)\b/g) ?? []).length > 5) throw new Error("`list` exited with Some(1): issue query: More than five AND / OR / NOT operators were used.");
+    if ((query.match(/\b(AND|OR|NOT)\b/g) ?? []).length > 5) throw new Error("`list` exited with Some(1): query: More than five AND / OR / NOT operators were used.");
     if (/nomatch/.test(query)) return { items: [], total: 0 };
     const hits = s.items.filter((i) => i.tags.url).slice(0, 5);
     return {

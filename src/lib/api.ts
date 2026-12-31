@@ -69,6 +69,8 @@ export interface ConfigField {
   placeholder: string;
   /** A line under the field that says how to fill it in. */
   help: string;
+  /** Text fields: ready-made values; picking one fills the field, which stays editable. */
+  presets: { value: string; label: string }[];
   options: { value: string; label: string }[];
   /** Choices: the value is the picked values joined by commas. */
   multiple: boolean;
