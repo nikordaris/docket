@@ -85,25 +85,48 @@ describe("NewDocketPage", () => {
     expect(await screen.findByText("No items match.")).toBeTruthy();
   });
 
-  it("fills a text field from its presets, and shows an edited value as custom", async () => {
+  it("picks a preset, and shows the query field only for Custom, which starts from its default", async () => {
     const presets = [
+      { value: "is:issue assignee:@me", label: "My issues" },
       { value: "is:pr review-requested:@me", label: "Waiting for my review" },
-      { value: "is:issue assignee:@me", label: "Assigned to me" },
     ];
-    const query = { key: "query", label: "Query", type: "text", placeholder: "", help: "", presets, options: [], multiple: false, default: presets[0].value, required: true };
+    const customDefault = "(is:issue assignee:@me) OR (is:pr review-requested:@me)";
+    const query = { key: "query", label: "Query", type: "text", placeholder: "", help: "Any query.", presets, customDefault, options: [], multiple: false, default: presets[0].value, required: true };
     api.listPlugins.mockResolvedValue([{ ...github, config: [...github.config, query] }]);
+    api.previewSource.mockResolvedValue({ items: [], total: 0 });
     render(<NewDocketPage workspace="code" onCreated={() => {}} onCancel={() => {}} />);
-    const field = (await screen.findByLabelText("Query")) as HTMLInputElement;
-    const preset = screen.getByLabelText("Query preset") as HTMLSelectElement;
-    expect(field.value).toBe("is:pr review-requested:@me");
-    expect(preset.value).toBe("is:pr review-requested:@me");
-    fireEvent.change(preset, { target: { value: "is:issue assignee:@me" } });
-    expect(field.value).toBe("is:issue assignee:@me");
-    fireEvent.change(field, { target: { value: "is:issue assignee:@me label:bug" } });
-    expect(preset.value).toBe("");
-    expect(preset.selectedOptions[0].textContent).toBe("Custom");
-    fireEvent.change(field, { target: { value: "" } });
-    expect(preset.selectedOptions[0].textContent).toBe("Pick a preset…");
+    const select = (await screen.findByLabelText("Query")) as HTMLSelectElement;
+    expect(select.selectedOptions[0].textContent).toBe("My issues");
+    expect(screen.queryByLabelText("Custom query")).toBeNull();
+    expect(screen.queryByText("Any query.")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Repo"), { target: { value: "acme/web" } });
+
+    fireEvent.change(select, { target: { value: "is:pr review-requested:@me" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(api.previewSource).toHaveBeenLastCalledWith("github", { repo: "acme/web", query: "is:pr review-requested:@me" }));
+
+    fireEvent.change(select, { target: { value: select.options[select.options.length - 1].value } });
+    expect(select.selectedOptions[0].textContent).toBe("Custom");
+    const field = screen.getByLabelText("Custom query") as HTMLInputElement;
+    expect(field.value).toBe(customDefault);
+    expect(screen.getByText("Any query.")).toBeTruthy();
+    // A custom query stays Custom, even one that equals a preset.
+    fireEvent.change(field, { target: { value: "is:issue assignee:@me" } });
+    expect(select.selectedOptions[0].textContent).toBe("Custom");
+    expect(screen.getByLabelText("Custom query")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(api.previewSource).toHaveBeenLastCalledWith("github", { repo: "acme/web", query: "is:issue assignee:@me" }));
+  });
+
+  it("opens a saved query that's no preset as Custom", async () => {
+    const presets = [{ value: "is:issue assignee:@me", label: "My issues" }];
+    const query = { key: "query", label: "Query", type: "text", placeholder: "", help: "", presets, customDefault: null, options: [], multiple: false, default: presets[0].value, required: true };
+    api.listPlugins.mockResolvedValue([{ ...github, config: [...github.config, query] }]);
+    api.listDockets.mockResolvedValue([{ ...docket, config: { repo: "acme/web", query: "label:bug" } }]);
+    render(<DocketPage name="web" items={[]} onOpen={() => {}} onGone={() => {}} />);
+    fireEvent.click(await screen.findByText("Edit"));
+    expect(((await screen.findByLabelText("Query")) as HTMLSelectElement).selectedOptions[0].textContent).toBe("Custom");
+    expect((screen.getByLabelText("Custom query") as HTMLInputElement).value).toBe("label:bug");
   });
 
   it("points to Settings when no plugin is enabled", async () => {

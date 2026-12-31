@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ConfigField, type DocTab, type PluginInfo, type SourcePreview } from "./lib/api";
 import { MAX_TITLE } from "./lib/names";
@@ -290,23 +290,13 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
       {f.help}
     </span>
   );
+  if (f.type !== "choices" && f.presets.length) return <PresetInput field={f} label={label} id={id} help={help} described={described} value={value} onChange={onChange} />;
   if (f.type !== "choices") {
     // The help sits outside the label, so it isn't part of the field's name.
     return (
       <>
         <label htmlFor={id}>{label}</label>
         <span className="field">
-          {f.presets.length > 0 && (
-            // Picking a preset fills the field; editing the field makes it a custom value.
-            <select aria-label={`${f.label} preset`} value={f.presets.some((p) => p.value === value) ? value : ""} onChange={(e) => e.target.value && onChange(e.target.value)}>
-              <option value="">{value.trim() ? "Custom" : "Pick a preset…"}</option>
-              {f.presets.map((p) => (
-                <option key={p.value} value={p.value}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          )}
           <input id={id} value={value} placeholder={f.placeholder} aria-describedby={described} onChange={(e) => onChange(e.target.value)} />
           {help}
         </span>
@@ -354,6 +344,56 @@ function ConfigInput({ field: f, value, onChange }: { field: ConfigField; value:
         ))}
         {help}
       </div>
+    </>
+  );
+}
+
+/** The select's value for "Custom": not a value a preset can have. */
+const CUSTOM = "\u0000custom";
+
+/** A text field with presets: a select of them and "Custom". Only "Custom" shows the field, starting from
+ * `customDefault` when you come from a preset. A value that's no preset opens as Custom. */
+function PresetInput(props: {
+  field: ConfigField;
+  label: string;
+  id: string;
+  help: ReactNode;
+  described: string | undefined;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const { field: f, value, onChange } = props;
+  const isPreset = f.presets.some((p) => p.value === value);
+  // Kept apart from the value, so a custom query that happens to equal a preset stays editable.
+  const [custom, setCustom] = useState(!isPreset);
+  return (
+    <>
+      <label htmlFor={props.id}>{props.label}</label>
+      <span className="field">
+        <select
+          id={props.id}
+          value={custom ? CUSTOM : value}
+          onChange={(e) => {
+            const v = e.target.value;
+            setCustom(v === CUSTOM);
+            if (v !== CUSTOM) onChange(v);
+            else if (isPreset) onChange(f.customDefault ?? value);
+          }}
+        >
+          {f.presets.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+          <option value={CUSTOM}>Custom</option>
+        </select>
+        {custom && (
+          <>
+            <input aria-label={`Custom ${f.label.toLowerCase()}`} value={value} placeholder={f.placeholder} aria-describedby={props.described} onChange={(e) => onChange(e.target.value)} />
+            {props.help}
+          </>
+        )}
+      </span>
     </>
   );
 }

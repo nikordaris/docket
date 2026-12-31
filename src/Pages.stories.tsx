@@ -46,7 +46,8 @@ const testQuery = (query: string, shows: string | RegExp): Story => ({
     const c = within(canvasElement);
     await userEvent.type(await c.findByLabelText("Name"), "Bugs");
     await userEvent.type(c.getByLabelText("Repository"), "acme/web-app");
-    const field = c.getByLabelText("Query");
+    await userEvent.selectOptions(c.getByLabelText("Query"), "Custom");
+    const field = c.getByLabelText("Custom query");
     await userEvent.clear(field);
     await userEvent.type(field, query);
     await userEvent.click(c.getByRole("button", { name: "Test" }));
@@ -54,15 +55,15 @@ const testQuery = (query: string, shows: string | RegExp): Story => ({
   },
 });
 export const NewDocketTest: Story = testQuery("is:issue label:bug -label:wontfix", "First 5 of 12 items");
-/** A preset fills the query, which you can then refine. */
-export const NewDocketPreset: Story = {
+/** Custom shows the query field, starting from the plugin's custom default. */
+export const NewDocketCustom: Story = {
   render: () => <NewDocketPage workspace="notes" onCreated={fn()} onCancel={fn()} />,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await userEvent.type(await c.findByLabelText("Name"), "My bugs");
+    await userEvent.type(await c.findByLabelText("Name"), "Mine");
     await userEvent.type(c.getByLabelText("Repository"), "acme/web-app");
-    await userEvent.selectOptions(c.getByLabelText("Query preset"), "Issues assigned to me");
-    await userEvent.type(c.getByLabelText("Query"), " label:bug");
+    await userEvent.selectOptions(c.getByLabelText("Query"), "Custom");
+    await c.findByLabelText("Custom query");
   },
 };
 /** A query that finds nothing. */

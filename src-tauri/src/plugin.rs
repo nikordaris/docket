@@ -48,9 +48,12 @@ pub struct ConfigField {
     /// A line under the field that says how to fill it in.
     #[serde(default)]
     pub help: String,
-    /// Text fields: ready-made values; picking one fills the field, which stays editable.
+    /// Text fields: ready-made values, offered in a select with "Custom", which shows the field itself.
     #[serde(default)]
     pub presets: Vec<Choice>,
+    /// With `presets`: what the field holds when the user switches to "Custom".
+    #[serde(default)]
+    pub custom_default: Option<String>,
     #[serde(default)]
     pub options: Vec<Choice>,
     #[serde(default)]
@@ -108,6 +111,9 @@ pub fn load_manifest(dir: &Path) -> Result<Manifest, String> {
         }
         if f.kind == FieldType::Choices && !f.presets.is_empty() {
             return Err(format!("setting `{}`: presets are for text fields", f.key));
+        }
+        if f.custom_default.is_some() && f.presets.is_empty() {
+            return Err(format!("setting `{}`: customDefault needs presets", f.key));
         }
     }
     Ok(m)
@@ -328,6 +334,10 @@ mod tests {
         assert_eq!(load_manifest(&dir).unwrap().config[0].presets[0].value, "is:pr");
         write(r#"{"key":"q","label":"Q","type":"choices","options":[{"value":"a","label":"A"}],"presets":[{"value":"a","label":"A"}]}"#);
         assert!(load_manifest(&dir).unwrap_err().contains("presets are for text fields"));
+        write(r#"{"key":"q","label":"Query","customDefault":"is:pr"}"#);
+        assert!(load_manifest(&dir).unwrap_err().contains("customDefault needs presets"));
+        write(r#"{"key":"q","label":"Query","customDefault":"a OR b","presets":[{"value":"is:pr","label":"PRs"}]}"#);
+        assert_eq!(load_manifest(&dir).unwrap().config[0].custom_default.as_deref(), Some("a OR b"));
     }
 
     #[test]

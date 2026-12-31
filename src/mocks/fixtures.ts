@@ -90,7 +90,7 @@ export const readyTools = (): ToolCheck[] => [
 const secs = (minutes: number) => Math.floor(NOW / 1000) - minutes * 60;
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
-type ManifestField = { key: string; label: string; type?: string; placeholder?: string; help?: string; presets?: { value: string; label: string }[]; options?: { value: string; label: string }[]; multiple?: boolean; default?: string; required?: boolean };
+type ManifestField = { key: string; label: string; type?: string; placeholder?: string; help?: string; presets?: { value: string; label: string }[]; customDefault?: string; options?: { value: string; label: string }[]; multiple?: boolean; default?: string; required?: boolean };
 const fields = (config: ManifestField[]): ConfigField[] =>
   config.map((f) => ({
     key: f.key,
@@ -99,6 +99,7 @@ const fields = (config: ManifestField[]): ConfigField[] =>
     placeholder: f.placeholder ?? "",
     help: f.help ?? "",
     presets: f.presets ?? [],
+    customDefault: f.customDefault ?? null,
     options: f.options ?? [],
     multiple: f.multiple ?? false,
     default: f.default ?? null,

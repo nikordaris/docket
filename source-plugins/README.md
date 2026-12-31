@@ -30,8 +30,9 @@ which workspace it serves.
   "env": [],
   "config": [
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
-    { "key": "query", "label": "Query", "default": "is:pr review-requested:@me", "help": "Any GitHub search query.",
-      "presets": [{ "value": "is:pr review-requested:@me", "label": "Pull requests waiting for my review" }] }
+    { "key": "query", "label": "Query", "default": "is:issue assignee:@me", "help": "Any GitHub search query.",
+      "presets": [{ "value": "is:issue assignee:@me", "label": "My issues (assigned to me)" }],
+      "customDefault": "(is:issue assignee:@me) OR (is:pr review-requested:@me)" }
   ]
 }
 ```
@@ -43,7 +44,8 @@ which workspace it serves.
   optionally `type` (`text`, the default: free text such as a search query, or `choices` with `options`),
   `multiple` (choices: the value is the picked values joined by commas), `default`, `placeholder`, `help` (a
   line under the field that says how to fill it in), `presets` (text fields: `{value, label}` pairs shown
-  as a select; picking one fills the field, which stays editable) and `required` (default `true`).
+  as a select with "Custom"; only Custom shows the field itself), `customDefault` (with `presets`: what the
+  field holds when the user switches from a preset to Custom) and `required` (default `true`).
 - `default` fills a setting only when it isn't given at all, such as a field added after a docket was made.
   A setting given empty stays empty, so the user can clear one that has a default; the form starts from
   the defaults.

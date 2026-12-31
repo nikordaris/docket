@@ -48,4 +48,6 @@ trap 'exit 129' HUP
 
 echo "Claude sessions run in hc session $session"
 # rustup from Homebrew is keg-only.
-DOCKET_HOME="$root/.docket-dev" DOCKET_HERDR_SESSION="$session" PATH="/opt/homebrew/opt/rustup/bin:$PATH" tauri dev "$@"
+# The bundled plugins are compiled into the app (`include_str!`), so a change to them rebuilds it too.
+DOCKET_HOME="$root/.docket-dev" DOCKET_HERDR_SESSION="$session" PATH="/opt/homebrew/opt/rustup/bin:$PATH" \
+  tauri dev --additional-watch-folders "$root/source-plugins" "$@"
