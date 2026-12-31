@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 import { Queue, ALL_DOCKETS } from "./Queue";
-import { defaultState, slugOf } from "./mocks/fixtures";
+import { codeState, defaultState, pullRequest, slugOf } from "./mocks/fixtures";
 import type { Progress } from "./lib/api";
 
 /** The docket panel's queue: each workspace as one list of the items its dockets bring in, with its
@@ -59,6 +59,26 @@ export const Attention: Story = {
       [slugOf(s, "README")]: progress({ approved: true, doc: true, accepted: true }),
     },
     states: [{ agent: "dk-checkout", slug: slugOf(s, "Checkout"), status: "working" }],
+  },
+};
+
+/** Items whose code needs you, each with its reason: CI failed on one, accepted work never pushed on
+ * another. A pull request waiting on review stays quiet (blocked externally). */
+export const CodeNeedsYou: Story = {
+  args: {
+    items: s.items,
+    workspaces: s.workspaces, dockets: s.dockets,
+    docket: "web-app",
+    progress: {
+      [slugOf(s, "Checkout")]: progress({ approved: true, doc: true }),
+      [slugOf(s, "Search results")]: progress({ approved: true, doc: true, accepted: true }),
+      [slugOf(s, "README")]: progress({ approved: true, doc: true, accepted: true }),
+    },
+    code: {
+      [slugOf(s, "Checkout")]: codeState("checkout-keep-cart", { prs: [pullRequest("acme/web-app", 431, "Keep the cart", { ci: { state: "failing", failing: [{ name: "test" }] } })] }),
+      [slugOf(s, "Search results")]: codeState("search-results", { upstream: undefined }),
+      [slugOf(s, "README")]: codeState("readme", { prs: [pullRequest("acme/web-app", 440, "README", { ci: { state: "pending", failing: [] } })] }),
+    },
   },
 };
 

@@ -1,6 +1,6 @@
 /** A fake Docket for Storybook: the state the mock backend (`backend.ts`) answers from. Stories
  * start from `defaultState()` and change what they need. Nothing here touches a real store. */
-import type { AgentInfo, AgentState, ConfigField, DocTab, Docket, Flow, Item, PluginInfo, Status, Thread, ToolCheck, ToolSettings, ClaudeTrust, UpdateStatus, Version, Workspace } from "../lib/api";
+import type { AgentInfo, AgentState, CodeState, CodeView, ConfigField, Pr, DocTab, Docket, Flow, Item, PluginInfo, Status, Thread, ToolCheck, ToolSettings, ClaudeTrust, UpdateStatus, Version, Workspace } from "../lib/api";
 import type { Selection } from "../lib/selection";
 import githubManifest from "../../source-plugins/github/plugin.json";
 // Docket's own agents, as a new install gets them.
@@ -46,7 +46,39 @@ export interface State {
   versions: Record<string, { version: Version; text: string }[]>;
   /** What each Claude session is doing. */
   agents: AgentState[];
+  /** Where each item's branch and pull requests stand (`code.rs`), and the problem reading GitHub. */
+  code: CodeView;
 }
+
+/** An item's code: on branch `branch`, pushed, up to date, no pull request yet. */
+export const codeState = (branch: string, o: Partial<CodeState> = {}): CodeState => ({
+  branch,
+  worktree: true,
+  local: true,
+  upstream: `origin/${branch}`,
+  ahead: 0,
+  behind: 0,
+  base: "origin/main",
+  behindBase: 0,
+  uncommitted: 0,
+  prs: [],
+  stale: false,
+  changedAt: 0,
+  ...o,
+});
+
+/** Pull request `number` of `repo`, open, waiting on review, CI not run. */
+export const pullRequest = (repo: string, number: number, title: string, o: Partial<Pr> = {}): Pr => ({
+  number,
+  title,
+  url: `https://github.com/${repo}/pull/${number}`,
+  state: "open",
+  review: "review_required",
+  mergeable: "clean",
+  ci: { state: "none", failing: [] },
+  newComments: 0,
+  ...o,
+});
 
 /** An item at the start: not started, no doc. */
 export const emptyFlow = (): Flow => ({
@@ -302,6 +334,8 @@ export function defaultState(): State {
     { agent: `dk-${planning.slug}`, slug: planning.slug, status: "idle" },
     { agent: "dk-orchestrator", orchestrator: true, status: "idle" },
   ];
+  // Checkout is being built on a branch that isn't pushed yet: quiet, shown on the item.
+  const code: CodeView = { items: { [live.slug]: codeState("checkout-keep-cart", { upstream: undefined, uncommitted: 2, behindBase: 3 }) } };
 
   return {
     items,
@@ -343,6 +377,7 @@ export function defaultState(): State {
     tools: readyTools(),
     toolSettings: { tools: {}, extraPath: [] },
     trust: { path: HOME, state: "trusted", by: HOME },
+    code,
     update: { state: "current" },
     flows,
     versions,

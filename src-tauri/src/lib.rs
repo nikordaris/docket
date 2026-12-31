@@ -20,6 +20,7 @@
 pub mod agent;
 pub mod app;
 pub mod claude_trust;
+pub mod code;
 pub mod delivery;
 pub mod flow;
 pub mod hc;
@@ -134,6 +135,8 @@ pub fn run() {
             app::open_item,
             app::read_flow,
             app::item_progress,
+            app::item_code,
+            app::code_seen,
             app::agent_statuses,
             app::start_item,
             app::save_brief,

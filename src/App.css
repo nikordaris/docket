@@ -381,6 +381,20 @@ tr.reviewing td { background: var(--sel); }
 .tracker button.item-source:hover { border-color: var(--accent); }
 /* A narrow viewer keeps the step names and drops where each stands (the step's own view says it). */
 .tracker { container-type: inline-size; }
+/* The item's Code strip (CodePanel.tsx). */
+.code-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 4px 16px; border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
+.code-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.code-label { color: var(--muted); }
+.code-branch { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.link.code-pr, button.link.code-check { padding: 0 2px; }
+.code-ci { display: inline-flex; align-items: center; gap: 4px; }
+.code-ci.failing, .code-err { color: var(--err); }
+button.link.code-err { color: var(--err); padding: 0 2px; }
+.code-warn { color: var(--warn); }
+.badge.pr.open, .badge.pr.draft { color: var(--accent); border-color: var(--accent); }
+.badge.pr.approved, .badge.pr.merged { color: #2e9e5b; border-color: #2e9e5b; }
+.badge.pr.changes_requested { color: var(--err); border-color: var(--err); }
+.needs-you.code .needs-you-label { font-weight: 600; }
 @container (max-width: 480px) {
   .track-state { display: none; }
   .track-step button { padding: 4px; gap: 4px; }

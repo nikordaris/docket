@@ -8,7 +8,8 @@
 //! Background work: the sync timer syncs each docket, the file watcher emits `items-changed`
 //! when an item's docs change, and hc's session events, with a 1.5s poll as the fallback, drive
 //! comment delivery and `agent-status` (see `delivery.rs`). An installed app also watches `main` for
-//! updates (see `update.rs`).
+//! updates (see `update.rs`), and a watcher reads each open item's branch and pull requests (see
+//! `code.rs`).
 use crate::pty::Ptys;
 use crate::hc::HcRuntime;
 use crate::session::{self, Session};
@@ -286,6 +287,19 @@ pub fn start_background(app: &AppHandle, state: AppState) {
         let states = poller.lock().unwrap_or_else(|e| e.into_inner()).tick(&s.0.store, &s.0.herdr());
         report(&h, states);
         std::thread::sleep(Duration::from_millis(1500));
+    });
+
+    // Where each item's branch and pull requests stand (see `code.rs`). code.json changes reach
+    // the UI through the file watcher; the app-wide GitHub problem doesn't live in a file.
+    let (s, h) = (state.clone(), app.clone());
+    std::thread::spawn(move || {
+        let mut w = crate::code::Watcher::default();
+        loop {
+            if w.tick(&s.0.store, &s.0.tools(), Instant::now()) {
+                let _ = h.emit("items-changed", ());
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        }
     });
 
     let (s, h) = (state.clone(), app.clone());
@@ -677,6 +691,20 @@ pub async fn item_progress(state: State<'_, AppState>) -> Result<std::collection
     })
     .await
     .map_err(err)?
+}
+
+/// Where every watched item's code stands, and the app-wide problem reading GitHub (`code.rs`).
+#[tauri::command]
+pub async fn item_code(state: State<'_, AppState>) -> Result<crate::code::CodeView, String> {
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::code::view(&s.store)).await.map_err(err)
+}
+
+/// You opened the item's pull request from its Code strip: its review comments so far aren't new.
+#[tauri::command]
+pub fn code_seen(state: State<AppState>, slug: String) -> Result<(), String> {
+    check_slug(&slug)?;
+    crate::code::mark_seen(&state.0.store, &slug)
 }
 
 #[derive(Serialize)]

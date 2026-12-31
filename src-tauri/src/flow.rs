@@ -39,8 +39,9 @@
 //!
 //! [`progress`] says where an item's work stands from its files alone (started, brief submitted,
 //! plan presented, approved, item doc, accepted), without git, so the side panel can read it for
-//! every item (`app::item_progress`). The frontend derives the attention status from it and the
-//! sessions' states (`src/lib/attention.ts`); [`attention`] and [`step`] are the same rules in Rust,
+//! every item (`app::item_progress`). The frontend derives the attention status from it, the
+//! sessions' states and where the item's code stands (`code.rs`, read separately because it needs git
+//! and GitHub) (`src/lib/attention.ts`); [`attention`] and [`step`] are the same rules in Rust,
 //! for the orchestrator's tools. The two must agree: their tests share cases.
 //!
 //! # Buttons send events
@@ -521,9 +522,9 @@ pub enum Attention {
     Done,
 }
 
-/// [`Attention`] from the item's status, its [`Progress`] and the states of its sessions (every
-/// session with its slug). `None` before the work starts.
-pub fn attention(status: crate::store::Status, p: &Progress, sessions: &[crate::delivery::AgentState]) -> Option<Attention> {
+/// [`Attention`] from the item's status, its [`Progress`], the states of its sessions (every
+/// session with its slug) and where its code stands (`code.rs`). `None` before the work starts.
+pub fn attention(status: crate::store::Status, p: &Progress, sessions: &[crate::delivery::AgentState], code: Option<&crate::code::CodeState>) -> Option<Attention> {
     use crate::store::Status;
     if matches!(status, Status::Done | Status::Declined) {
         return Some(Attention::Done);
@@ -538,6 +539,9 @@ pub fn attention(status: crate::store::Status, p: &Progress, sessions: &[crate::
         return Some(Attention::Running);
     }
     if p.plan && !p.approved {
+        return Some(Attention::NeedsYou);
+    }
+    if code.is_some_and(|c| !crate::code::reasons(c, p.accepted, false).is_empty()) {
         return Some(Attention::NeedsYou);
     }
     if p.accepted {
@@ -1063,7 +1067,7 @@ mod tests {
         let built = Progress { approved: true, doc: true, ..planned.clone() };
         let accepted = Progress { accepted: true, ..built.clone() };
         let st = |status: &str| AgentState { agent: "dk-a".into(), slug: Some("a".into()), status: status.into(), ..Default::default() };
-        let a = |s, p: &Progress, ss: &[AgentState]| attention(s, p, ss);
+        let a = |s, p: &Progress, ss: &[AgentState]| attention(s, p, ss, None);
         assert_eq!(a(Triage, &none, &[]), None);
         assert_eq!(a(Done, &built, &[st("blocked")]), Some(Attention::Done));
         assert_eq!(a(Declined, &none, &[]), Some(Attention::Done));
@@ -1079,6 +1083,19 @@ mod tests {
         assert_eq!(a(InProgress, &accepted, &[]), Some(Attention::Blocked));
         assert_eq!(a(InProgress, &briefed, &[]), Some(Attention::NeedsYou));
         assert_eq!(a(InProgress, &Progress { approved: true, ..planned.clone() }, &[st("idle")]), Some(Attention::NeedsYou));
+
+        // Code that needs you (`code::reasons`), after a waiting dialog, a running session and the plan.
+        use crate::code::{Ci, CodeState, Pr};
+        let failing = CodeState { prs: vec![Pr { number: 4, state: "open".into(), ci: Ci { state: "failing".into(), failing: vec![] }, ..Default::default() }], ..Default::default() };
+        let quiet = CodeState { prs: vec![Pr { number: 4, state: "open".into(), ci: Ci { state: "pending".into(), failing: vec![] }, ..Default::default() }], ..Default::default() };
+        let c = |s, p: &Progress, ss: &[AgentState], code: &CodeState| attention(s, p, ss, Some(code));
+        assert_eq!(c(InProgress, &accepted, &[], &failing), Some(Attention::NeedsYou));
+        assert_eq!(c(InProgress, &built, &[st("idle")], &failing), Some(Attention::NeedsYou));
+        assert_eq!(c(InProgress, &accepted, &[st("working")], &failing), Some(Attention::Running));
+        assert_eq!(c(InProgress, &accepted, &[], &quiet), Some(Attention::Blocked));
+        assert_eq!(c(InProgress, &built, &[], &quiet), Some(Attention::Verify));
+        assert_eq!(c(Done, &accepted, &[], &failing), Some(Attention::Done));
+        assert_eq!(c(Triage, &none, &[], &failing), None);
 
         assert_eq!(step(&none), Step::Brief);
         assert_eq!(step(&briefed), Step::Brief);

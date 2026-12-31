@@ -98,7 +98,8 @@ Some topics:
   the session, through skills: [`events.rs`](src-tauri/src/events.rs).
 - The MCP tools: [`mcp.rs`](src-tauri/src/mcp.rs).
 - Workspaces and how their rules layer: [`workspace.rs`](src-tauri/src/workspace.rs). Items' worktrees:
-  [`worktree.rs`](src-tauri/src/worktree.rs).
+  [`worktree.rs`](src-tauri/src/worktree.rs). Where each item's branch and pull requests stand, and how that feeds its
+  attention status: [`code.rs`](src-tauri/src/code.rs) and [`lib/code.ts`](src/lib/code.ts).
 - Agents and what they may do: [`agent.rs`](src-tauri/src/agent.rs). The sandbox: [`hooks.rs`](src-tauri/src/hooks.rs).
 - Tool paths in `settings.json`: [`toolconfig.rs`](src-tauri/src/toolconfig.rs). Whether Claude trusts the Docket
   folder: [`claude_trust.rs`](src-tauri/src/claude_trust.rs), and the step that asks: [`Trust.tsx`](src/Trust.tsx).
