@@ -68,7 +68,7 @@ export const NewDocketPreset: Story = {
 /** A query that finds nothing. */
 export const NewDocketTestEmpty: Story = testQuery("is:issue label:nomatch", "No items match.");
 /** A query GitHub rejects: its message, as a sync would show it. */
-export const NewDocketTestError: Story = testQuery("a OR b OR c OR d OR e OR f OR g", /More than five AND \/ OR \/ NOT operators/);
+export const NewDocketTestError: Story = testQuery("(is:pr label:bug", /invalid syntax/);
 /** Every workspace and its dockets at a glance. */
 export const AllDockets: Story = { render: () => <AllDocketsPage items={items} onOpen={fn()} /> };
 export const AllDocketsEmpty: Story = {

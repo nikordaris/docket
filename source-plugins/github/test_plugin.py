@@ -48,7 +48,8 @@ FAKE_GH = textwrap.dedent('''\
 def api_hit(repo, num, updated, is_pr=False):
     """One result of the search API, which uses its own field names; PRs have `pull_request`."""
     hit = {"number": num, "title": f"Hit {num}", "updated_at": updated,
-           "html_url": f"https://github.com/{repo}/{'pull' if is_pr else 'issues'}/{num}", "user": {"login": "erin"}}
+           "html_url": f"https://github.com/{repo}/{'pull' if is_pr else 'issues'}/{num}", "user": {"login": "erin"},
+           "repository_url": f"https://api.github.com/repos/{repo}"}
     if is_pr:
         hit["pull_request"] = {"url": "..."}
     return hit
@@ -122,7 +123,7 @@ class SourceTest(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
 
     def search_qs(self):
-        return [l.split("q=", 1)[1].split(" -f per_page")[0] for l in self.calls().splitlines() if "search/issues" in l]
+        return [l.split("q=", 1)[1].split(" -f advanced_search")[0] for l in self.calls().splitlines() if "search/issues" in l]
 
     def test_query_lists_issues_and_prs_with_repo_and_open_added(self):
         self.write("api.json", {"items": [api_hit("o/a", 5, "2026-12-05T00:00:00Z"),
@@ -135,7 +136,8 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(by["o/a#6"]["tags"]["pr"], "6")
         self.assertEqual(by["o/a#6"]["tags"]["kind"], "pr")
         self.assertEqual(by["o/a#6"]["updatedAt"], "2026-12-06T00:00:00Z")
-        self.assertEqual(self.search_qs(), ["label:bug -label:wontfix repo:o/a is:open"])
+        self.assertEqual(self.search_qs(), ["repo:o/a is:open (label:bug -label:wontfix)"])
+        self.assertIn("advanced_search=true", self.calls())
         self.assertIn("per_page=100", self.calls())
         self.assertNotIn("search prs", self.calls())
 
@@ -143,8 +145,18 @@ class SourceTest(unittest.TestCase):
         self.write("api.json", {"items": []})
         for q in ["is:pr is:merged", "is:issue state:closed", "-is:open label:x"]:
             self.run_source("list", config={"repo": "o/a", "query": q})
-        self.assertEqual(self.search_qs(), ["is:pr is:merged repo:o/a", "is:issue state:closed repo:o/a",
-                                            "-is:open label:x repo:o/a"])
+        self.assertEqual(self.search_qs(), ["repo:o/a (is:pr is:merged)", "repo:o/a (is:issue state:closed)",
+                                            "repo:o/a (-is:open label:x)"])
+
+    def test_or_stays_inside_the_repo_and_open_scope(self):
+        # The default: issues assigned to me or PRs waiting for my review. A stray `)` can close the
+        # parentheses early, so hits from other repos are dropped too.
+        self.write("api.json", {"items": [api_hit("o/a", 1, "t"), api_hit("o/a", 2, "t", is_pr=True),
+                                          api_hit("x/other", 3, "t", is_pr=True)]})
+        q = "(is:issue assignee:@me) OR (is:pr review-requested:@me)"
+        items = json.loads(self.run_source("list", config={"repo": "o/a", "query": q}))["items"]
+        self.assertEqual([(i["id"], i["tags"]["kind"]) for i in items], [("o/a#1", "issue"), ("o/a#2", "pr")])
+        self.assertEqual(self.search_qs(), [f"repo:o/a is:open ({q})"])
 
     def test_older_dockets_events_run_while_query_is_empty(self):
         self.write("review.json", [pr("o/a", 1, "2026-12-01T00:00:00Z")])
@@ -160,14 +172,14 @@ class SourceTest(unittest.TestCase):
         self.write("api.json", {"items": []})
         self.run_source("list", config={"repo": "o/a", "query": "is:issue", "events": "pr-review"})
         self.assertNotIn("search prs", self.calls())
-        self.assertEqual(self.search_qs(), ["is:issue repo:o/a is:open"])
+        self.assertEqual(self.search_qs(), ["repo:o/a is:open (is:issue)"])
 
     def test_rejected_query_fails_with_githubs_message(self):
         self.write("api.fail", {"message": "Validation Failed", "errors": [
-            {"message": "More than five AND / OR / NOT operators were used.", "code": "invalid"}]})
-        p = self.run_source("list", config={"repo": "o/a", "query": "a OR b"}, ok=False)
+            {"message": "The search query contains invalid syntax.", "code": "invalid"}]})
+        p = self.run_source("list", config={"repo": "o/a", "query": "(is:pr"}, ok=False)
         self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(p.stderr.strip(), "query: More than five AND / OR / NOT operators were used.")
+        self.assertEqual(p.stderr.strip(), "query: The search query contains invalid syntax.")
 
     def test_preview_fetches_fewer(self):
         self.write("api.json", {"items": []})

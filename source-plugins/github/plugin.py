@@ -4,9 +4,11 @@
 Source plugin API v1: `plugin.py list|render|check`. Settings come in `DOCKET_CONFIG`: `repo`
 (owner/name) and `query` (any GitHub search query; plugin.json offers presets that fill it in).
 
-The query runs as written through the search API, with `repo:<repo>` and `is:open` (unless it has a
-state qualifier of its own) added. `is:issue` or `is:pr` in it picks the kind; without one it lists
-both. Not `gh search <query>`: that rebuilds the query from split arguments, so phrases and
+The query runs as written through the search API in advanced mode (so `OR`, `AND` and parentheses
+work across qualifiers), wrapped in parentheses after `repo:<repo>` and `is:open` (unless it has a
+state qualifier of its own); without the parentheses, `OR` would bind looser than those and escape
+them. Hits from any other repo (a stray `)` can still close the parentheses early) are dropped.
+`is:issue` or `is:pr` in it picks the kind; without one it lists both. Not `gh search <query>`: that rebuilds the query from split arguments, so phrases and
 `-label:x` would need re-quoting. A query GitHub rejects (HTTP 422) fails `list` with GitHub's
 message, which Docket shows as the sync error.
 
@@ -79,14 +81,14 @@ def search(kind, repo, flags):
 
 
 def full_query(repo, query):
-    q = f"{query} repo:{repo}"
-    return q if STATE_QUALIFIER.search(query) else q + " is:open"
+    scope = f"repo:{repo}" if STATE_QUALIFIER.search(query) else f"repo:{repo} is:open"
+    return f"{scope} ({query})"
 
 
 def search_query(repo, query):
     """Run the query through the search API: (kind, hit) pairs, hits in `gh search`'s JSON shape."""
     p = subprocess.run(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={full_query(repo, query)}",
-                        "-f", f"per_page={limit()}"], capture_output=True, text=True)
+                        "-f", "advanced_search=true", "-f", f"per_page={limit()}"], capture_output=True, text=True)
     if p.returncode != 0:
         try:
             body = json.loads(p.stdout)
@@ -95,10 +97,12 @@ def search_query(repo, query):
             why = ""
         sys.stderr.write(f"query: {why or p.stderr.strip() or 'gh failed'}\n")
         sys.exit(p.returncode or 1)
+    mine = f"/repos/{repo}".lower()
     return [("prs" if h.get("pull_request") else "issues",
              {"number": h["number"], "title": h["title"], "updatedAt": h["updated_at"], "url": h["html_url"],
               "repository": {"nameWithOwner": repo}, "author": {"login": (h.get("user") or {}).get("login", "")}})
-            for h in json.loads(p.stdout or "{}").get("items") or []]
+            for h in json.loads(p.stdout or "{}").get("items") or []
+            if (h.get("repository_url") or "").lower().endswith(mine)]
 
 
 def to_item(hit, kind):

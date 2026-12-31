@@ -77,9 +77,9 @@ describe("NewDocketPage", () => {
 
     fireEvent.change(q, { target: { value: "label:crash" } });
     expect(screen.queryByText("Crash on start")).toBeNull();
-    api.previewSource.mockRejectedValueOnce("issue query: More than five AND / OR / NOT operators were used.");
+    api.previewSource.mockRejectedValueOnce("query: The search query contains invalid syntax.");
     fireEvent.click(testButton);
-    expect(await screen.findByText("issue query: More than five AND / OR / NOT operators were used.")).toBeTruthy();
+    expect(await screen.findByText("query: The search query contains invalid syntax.")).toBeTruthy();
     api.previewSource.mockResolvedValueOnce({ items: [], total: 0 });
     fireEvent.click(testButton);
     expect(await screen.findByText("No items match.")).toBeTruthy();
