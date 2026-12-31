@@ -8,7 +8,12 @@ A plugin is a folder in `~/.docket/source-plugins/<id>/` with a manifest and one
 program answers three questions: what needs me (`list`), what does this item say (`render`), and is it still
 open (`check`).
 
-`github/` is a complete example, with tests that use a fake `gh` on `PATH`.
+**Plugins that come with Docket** (now only `github`) are part of the app, not files of yours: Docket writes
+them to `~/.docket/.internal/plugins/<id>/` on every start, so they update with Docket and edits there don't
+last. They're on unless you turn them off, and their ids are taken. To change one, copy its folder into
+`source-plugins/` under a new id (and change `id` in its `plugin.json` to match).
+
+`~/.docket/.internal/plugins/github/` is a complete example, with tests that use a fake `gh` on `PATH`.
 
 Where an item is worked on is decided by the docket's workspace, not by the plugin: a plugin never needs to know
 which workspace it serves.
@@ -25,8 +30,9 @@ which workspace it serves.
   "env": [],
   "config": [
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
-    { "key": "events", "label": "What becomes a work item", "type": "choices", "multiple": true,
-      "default": "pr-review", "options": [{ "value": "pr-review", "label": "Pull requests waiting for my review" }] }
+    { "key": "query", "label": "Query", "default": "is:issue assignee:@me", "help": "Any GitHub search query.",
+      "presets": [{ "value": "is:issue assignee:@me", "label": "My issues (assigned to me)" }],
+      "customDefault": "(is:issue assignee:@me) OR (is:pr review-requested:@me)" }
   ]
 }
 ```
@@ -35,11 +41,21 @@ which workspace it serves.
 - `exec` is a path inside the folder. Make it executable (`chmod +x`) with a `#!` line.
 - `intervalSeconds` is at least 60; every docket that uses the plugin syncs this often.
 - `config` lists the settings Docket asks for when you make a docket. Each field has `key` and `label`, and
-  optionally `type` (`text`, the default, or `choices` with `options`), `multiple` (choices: the value is the
-  picked values joined by commas), `default`, `placeholder` and `required` (default `true`).
+  optionally `type` (`text`, the default: free text such as a search query, or `choices` with `options`),
+  `multiple` (choices: the value is the picked values joined by commas), `default`, `placeholder`, `help` (a
+  line under the field that says how to fill it in), `presets` (text fields: `{value, label}` pairs shown
+  as a select with "Custom"; only Custom shows the field itself), `customDefault` (with `presets`: what the
+  field holds when the user switches from a preset to Custom) and `required` (default `true`).
+- `default` fills a setting only when it isn't given at all, such as a field added after a docket was made.
+  A setting given empty stays empty, so the user can clear one that has a default; the form starts from
+  the defaults.
 - The program gets `PATH`, `HOME`, `DOCKET_NAME` (the docket's id), `DOCKET_CONFIG` (its settings, a JSON
   object of strings) and only the environment variables named in `env` (for example an API token the user
   exports in their shell). It runs with the plugin folder as its working directory.
+- The settings forms have a **Test** button: it runs `list` with the settings as typed, before any docket
+  has them, and shows the first 5 items or the error. It writes nothing. During a test `DOCKET_NAME` is
+  empty and `DOCKET_PREVIEW` is the number of items shown (`5`); a plugin may stop after that many.
+  Without a test, `DOCKET_PREVIEW` is unset.
 
 ## Commands
 
@@ -81,16 +97,17 @@ which workspace it serves.
 
 ## Enabling
 
-A new or changed plugin stays off until the user enables it, in Docket's Settings or by approving the
+A new or changed plugin of yours stays off until the user enables it, in Docket's Settings or by approving the
 orchestrator's request (its `enable_plugin` tool always asks), after reviewing its
 files and requested variables. Editing any file in the folder turns it off again, and its sources stop syncing
 until it is enabled again. Sources of enabled plugins run on the plugin's interval with no rebuild of the app.
+Plugins that come with Docket need no review: they're on until turned off.
 
 ## Writing a new source plugin
 
 1. Create `<id>/plugin.json` and the program.
 2. Test each command by hand from the folder, with settings in `DOCKET_CONFIG`, for example
-   `DOCKET_CONFIG='{"repo":"o/n","events":"pr-review"}' ./plugin.py list | python3 -m json.tool` and
+   `DOCKET_CONFIG='{"repo":"o/n","query":"is:pr review-requested:@me"}' ./plugin.py list | python3 -m json.tool` and
    `... ./plugin.py list | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["items"][0]))' | DOCKET_CONFIG=... ./plugin.py render`.
 3. Add tests next to it if the logic is more than a few lines.
 4. Ask the user to review and enable it in Docket, then make a source from it.

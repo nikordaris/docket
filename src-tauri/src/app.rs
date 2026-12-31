@@ -30,13 +30,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const SELECTION_CAP: usize = 8000;
 
-/// Bundled source plugins and their contract, copied into `~/.docket/source-plugins/` when missing.
-const BUNDLED: &[(&str, &str)] = &[
-    ("README.md", include_str!("../../source-plugins/README.md")),
-    ("github/plugin.json", include_str!("../../source-plugins/github/plugin.json")),
-    ("github/plugin.py", include_str!("../../source-plugins/github/plugin.py")),
-    ("github/test_plugin.py", include_str!("../../source-plugins/github/test_plugin.py")),
-];
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,20 +200,9 @@ impl Inner {
     }
 }
 
-/// Copy bundled source plugins in when missing; the README is always refreshed.
+/// The bundled plugins and the plugin contract, as this build has them (`plugin::install_bundled`).
 pub fn install_bundled(store: &Store) -> std::io::Result<()> {
-    for (rel, body) in BUNDLED {
-        let p = store.source_plugins_dir().join(rel);
-        if rel == &"README.md" || !p.exists() {
-            write_atomic(&p, body.as_bytes())?;
-        }
-        #[cfg(unix)]
-        if rel.ends_with("plugin.py") {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-    Ok(())
+    plugin::install_bundled(store)
 }
 
 pub fn new_state() -> AppState {
@@ -509,23 +491,30 @@ impl Inner {
         let st = &self.store;
         let enabled_map = st.enabled().map_err(err)?;
         let mut out = Vec::new();
-        let Ok(rd) = std::fs::read_dir(st.source_plugins_dir()) else { return Ok(out) };
-        for e in rd.flatten() {
-            if !e.path().is_dir() {
-                continue;
+        // The bundled ones, then the user's folders. A user folder named like a bundled one isn't a
+        // plugin: the id is taken.
+        let mut ids: Vec<String> = plugin::BUNDLED.iter().map(|(id, _)| id.to_string()).collect();
+        if let Ok(rd) = std::fs::read_dir(st.source_plugins_dir()) {
+            for e in rd.flatten() {
+                let id = e.file_name().to_string_lossy().to_string();
+                if e.path().is_dir() && !id.starts_with('.') && !plugin::bundled(&id) {
+                    ids.push(id);
+                }
             }
-            let id = e.file_name().to_string_lossy().to_string();
-            let m = source::load_manifest(&st.source_plugin_dir(&id)).map_err(err);
+        }
+        for id in ids {
+            let dir = st.source_plugin_dir(&id);
+            let m = source::load_manifest(&dir).map_err(err);
             let enabled = st.is_enabled(&id).unwrap_or(false);
             out.push(PluginInfo {
-                changed: enabled_map.contains_key(&id) && !enabled,
+                changed: !plugin::bundled(&id) && enabled_map.contains_key(&id) && !enabled,
                 enabled,
                 name: m.as_ref().ok().map(|m| m.name.clone()),
                 env: m.as_ref().map(|m| m.env.clone()).unwrap_or_default(),
                 config: m.as_ref().map(|m| m.config.clone()).unwrap_or_default(),
                 interval_seconds: m.as_ref().ok().and_then(|m| m.interval_seconds),
                 manifest_error: m.as_ref().err().cloned(),
-                dir: e.path(),
+                dir,
                 bundled: plugin::bundled(&id),
                 used_by: plugin::used_by(st, &id).map_err(err)?,
                 id,
@@ -1327,6 +1316,27 @@ pub fn update_docket(state: State<AppState>, name: String, title: Option<String>
     state.0.update_docket(&name, title.as_deref(), &config).map(|_| ())
 }
 
+/// What an enabled source plugin would list with these settings, before a docket uses them: its
+/// first few items and how many it listed. Writes nothing.
+#[tauri::command]
+pub async fn preview_source(state: State<'_, AppState>, plugin: String, config: BTreeMap<String, String>) -> Result<SourcePreview, String> {
+    check_id(&plugin)?;
+    let s = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::source::preview(&s.store, &plugin, &config, crate::source::Limits::default())
+            .map(|(items, total)| SourcePreview { items, total })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourcePreview {
+    pub items: Vec<crate::source::PreviewItem>,
+    /// How many items the plugin listed; `items` is the first few.
+    pub total: usize,
+}
+
 #[tauri::command]
 pub fn set_docket_paused(state: State<AppState>, name: String, paused: bool) -> Result<(), String> {
     state.0.set_docket_paused(&name, paused).map(|_| ())
@@ -1565,6 +1575,22 @@ pub async fn save_tool_settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plugins_list_the_bundled_ones_then_the_users() {
+        let t = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(t.path());
+        store.init().unwrap();
+        super::install_bundled(&store).unwrap();
+        crate::plugin::create(&store, "linear").unwrap();
+        // Named like a bundled plugin: not a plugin of its own.
+        std::fs::create_dir_all(store.source_plugins_dir().join("github")).unwrap();
+        let inner = super::Inner::new(store.clone(), crate::tools::Tools::current());
+        let infos = inner.plugin_infos().unwrap();
+        let ids: Vec<_> = infos.iter().map(|p| (p.id.as_str(), p.bundled, p.enabled, p.changed)).collect();
+        assert_eq!(ids, [("github", true, true, false), ("linear", false, false, false)]);
+        assert_eq!(infos[0].dir, store.internal_dir().join("plugins/github"));
+    }
+
     /// Live, read-only: the bundled GitHub plugin through the real sync, in a temp store.
     /// Run with `DOCKET_LIVE_REPO=owner/name cargo test --lib -- --ignored live_github`.
     #[test]
@@ -1581,10 +1607,8 @@ mod tests {
         crate::docket::tests::plain(&store, "live");
         let mut d = store.read_docket("live").unwrap().unwrap();
         d.plugin = "github".into();
-        d.config = [("repo".to_string(), repo), ("events".to_string(), "pr-all,issue-all".to_string())].into();
+        d.config = [("repo".to_string(), repo), ("query".to_string(), "is:open".to_string())].into();
         store.write_docket(&d).unwrap();
-        assert!(crate::sync::sync(&store, "live").is_err(), "bundled plugin must start disabled");
-        store.enable("github").unwrap();
         let r = crate::sync::sync(&store, "live").unwrap();
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let items = store.list_items().unwrap();

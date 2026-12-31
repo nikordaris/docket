@@ -72,6 +72,8 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
     let root = &store.root;
     let (dockets, workspaces, agents) = (store.dockets_dir(), store.workspaces_dir(), crate::agent::dir(store));
     let src = store.source_plugins_dir();
+    let github = store.source_plugin_dir("github");
+    let github = github.display();
     let prompt = format!(
         "# Docket orchestrator\n\n\
          You run inside Docket, a work queue app, and are the user's chat about the app and every docket. You see every docket and the \
@@ -126,7 +128,8 @@ pub fn files(store: &Store, exe: &Path) -> (String, serde_json::Value) {
          - App settings: `get_app_settings`, `set_app_settings` (the programs Docket runs and extra PATH folders).\n\n\
          ## Plugins\n\n\
          You write and change Docket's plugins yourself, as files in this folder:\n\n\
-         - `{src}`: source plugins (what puts items in a docket). Contract: `{src}/README.md`; example: `{src}/github/`.\n\
+         - `{src}`: source plugins (what puts items in a docket). Contract: `{src}/README.md`; example: \
+         `{github}/` (built into Docket and rewritten on every start: read it, don't edit it).\n\
          \n\
          Read the contract first. Each plugin is a folder `<id>/` with `plugin.json` and one program. Test its commands by \
          hand from its folder, with its settings in `DOCKET_CONFIG`, as the contract describes.\n\n\

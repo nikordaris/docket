@@ -86,7 +86,7 @@ Each part is documented where it lives (see "Docs live next to the code" in [AGE
 | `src-tauri/src/` | The Rust side: store, workspaces, dockets, sessions, MCP, Tauri commands | [`lib.rs`](src-tauri/src/lib.rs) has the module map; each file's `//!` comment |
 | `src/` | The React UI | each component's header comment; the API in [`src/lib/api.ts`](src/lib/api.ts) |
 | `src/mocks/` | The fake backend for Storybook | [`src/mocks/README.md`](src/mocks/README.md) |
-| `source-plugins/` | The bundled GitHub plugin, and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
+| `source-plugins/` | The GitHub plugin that comes with Docket (built into the app), and the source plugin contract | [`source-plugins/README.md`](source-plugins/README.md) |
 | `src-tauri/defaults/` | The default agents | [`agent.rs`](src-tauri/src/agent.rs) |
 | `docs/lifecycle.md` | What you can customize: events and their skills, workspaces, agents, MCP tools, plugins | |
 | `docs/design.md` | Where the product is heading | |

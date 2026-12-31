@@ -138,6 +138,7 @@ export function DocketPage({
           // Without its plugin, there's only the name to change.
           fields={plugin?.config ?? []}
           config={d.config}
+          plugin={plugin?.enabled ? plugin.id : undefined}
           note={d.paused ? "It stays paused." : "It syncs again if you change its settings."}
           onSave={(title, config, changed) =>
             run(api.updateDocket(d.name, title === titleOf(d) ? null : title, changed ? config : {}).then(() => setEditing(false)))

@@ -39,6 +39,37 @@ export const NewDocket: Story = {
     await userEvent.type(await c.findByLabelText("Name"), "Design PRs & issues");
   },
 };
+/** Testing a GitHub search query before creating the docket: the first few items it brings in. */
+const testQuery = (query: string, shows: string | RegExp): Story => ({
+  render: () => <NewDocketPage workspace="notes" onCreated={fn()} onCancel={fn()} />,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.type(await c.findByLabelText("Name"), "Bugs");
+    await userEvent.type(c.getByLabelText("Repository"), "acme/web-app");
+    await userEvent.selectOptions(c.getByLabelText("Query"), "Custom");
+    const field = c.getByLabelText("Custom query");
+    await userEvent.clear(field);
+    await userEvent.type(field, query);
+    await userEvent.click(c.getByRole("button", { name: "Test" }));
+    await c.findByText(shows);
+  },
+});
+export const NewDocketTest: Story = testQuery("is:issue label:bug -label:wontfix", "First 5 of 12 items");
+/** Custom shows the query field, starting from the plugin's custom default. */
+export const NewDocketCustom: Story = {
+  render: () => <NewDocketPage workspace="notes" onCreated={fn()} onCancel={fn()} />,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.type(await c.findByLabelText("Name"), "Mine");
+    await userEvent.type(c.getByLabelText("Repository"), "acme/web-app");
+    await userEvent.selectOptions(c.getByLabelText("Query"), "Custom");
+    await c.findByLabelText("Custom query");
+  },
+};
+/** A query that finds nothing. */
+export const NewDocketTestEmpty: Story = testQuery("is:issue label:nomatch", "No items match.");
+/** A query GitHub rejects: its message, as a sync would show it. */
+export const NewDocketTestError: Story = testQuery("(is:pr label:bug", /invalid syntax/);
 /** Every workspace and its dockets at a glance. */
 export const AllDockets: Story = { render: () => <AllDocketsPage items={items} onOpen={fn()} /> };
 export const AllDocketsEmpty: Story = {
@@ -52,7 +83,7 @@ export const WorkspacePlainFolder: Story = {
   parameters: {
     demo: {
       state: (s: State) => {
-        s.dockets.push(docket("notes", "launch", { repo: "acme/launch", events: "issue-assigned" }, { title: "Launch tasks" }));
+        s.dockets.push(docket("notes", "launch", { repo: "acme/launch", query: "is:issue assignee:@me" }, { title: "Launch tasks" }));
         for (const i of s.items.slice(-2)) i.docket = { ...i.docket!, name: "launch", dirs: ["/Users/demo/Documents/Launch"] };
       },
     },

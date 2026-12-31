@@ -18,7 +18,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 import { PluginsSection, PluginsTable } from "./Plugins";
 
-const github: PluginInfo = { id: "github", name: "GitHub", enabled: false, changed: false, env: [], config: [], intervalSeconds: null, manifestError: null, dir: "/dk/source-plugins/github", bundled: true, usedBy: [] };
+const github: PluginInfo = { id: "github", name: "GitHub", enabled: false, changed: false, env: [], config: [], intervalSeconds: null, manifestError: null, dir: "/dk/.internal/plugins/github", bundled: true, usedBy: [] };
+const linear: PluginInfo = { ...github, id: "linear", name: "Linear", dir: "/dk/source-plugins/linear", bundled: false };
 
 afterEach(() => {
   cleanup();
@@ -30,29 +31,40 @@ describe("PluginsTable: Review & enable", () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
     const onChange = vi.fn();
-    render(<PluginsTable plugins={[github]} onChange={onChange} onFile={() => {}} onError={() => {}} />);
+    render(<PluginsTable plugins={[linear]} onChange={onChange} onFile={() => {}} onError={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Review & enable" }));
-    expect(await screen.findByText("Review GitHub")).toBeTruthy();
+    expect(await screen.findByText("Review Linear")).toBeTruthy();
     expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: "start" }));
     expect(screen.getByText("Reviewing below")).toBeTruthy();
-    expect(screen.getByText("GitHub").closest("tr")?.className).toBe("reviewing");
+    expect(screen.getByText("Linear").closest("tr")?.className).toBe("reviewing");
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    await waitFor(() => expect(api.enablePlugin).toHaveBeenCalledWith("linear"));
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(screen.queryByText("Review Linear")).toBeNull();
+  });
+
+  it("turns a bundled plugin back on without a review, and has no Edit for it", async () => {
+    const onChange = vi.fn();
+    render(<PluginsTable plugins={[github]} onChange={onChange} onFile={() => {}} onError={() => {}} />);
+    expect(screen.getByText(/comes with Docket/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Review & enable" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(api.enablePlugin).toHaveBeenCalledWith("github"));
+    expect(api.pluginFiles).not.toHaveBeenCalled();
     await waitFor(() => expect(onChange).toHaveBeenCalled());
-    expect(screen.queryByText("Review GitHub")).toBeNull();
   });
 
   it("reports a plugin whose files can't be read", async () => {
     api.pluginFiles.mockRejectedValueOnce("plugin.json is missing");
     const onError = vi.fn();
-    render(<PluginsTable plugins={[github]} onChange={() => {}} onFile={() => {}} onError={onError} />);
+    render(<PluginsTable plugins={[linear]} onChange={() => {}} onFile={() => {}} onError={onError} />);
     fireEvent.click(screen.getByRole("button", { name: "Review & enable" }));
     await waitFor(() => expect(onError).toHaveBeenCalledWith("plugin.json is missing"));
   });
 });
 
 describe("PluginsSection", () => {
-  const linear: PluginInfo = { ...github, id: "linear", name: "Linear", dir: "/dk/source-plugins/linear", bundled: false };
   const show = (source: PluginInfo[]) => {
     Element.prototype.scrollIntoView = vi.fn();
     api.listPlugins.mockImplementation(async () => [github, ...source]);

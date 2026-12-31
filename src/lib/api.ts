@@ -67,11 +67,23 @@ export interface ConfigField {
   label: string;
   type: "text" | "choices";
   placeholder: string;
+  /** A line under the field that says how to fill it in. */
+  help: string;
+  /** Text fields: ready-made values, offered in a select with "Custom", which shows the field itself. */
+  presets: { value: string; label: string }[];
+  /** With `presets`: what the field holds when the user switches to "Custom". */
+  customDefault: string | null;
   options: { value: string; label: string }[];
   /** Choices: the value is the picked values joined by commas. */
   multiple: boolean;
   default: string | null;
   required: boolean;
+}
+
+/** What a plugin would list with some settings: its first few items, and how many it listed. */
+export interface SourcePreview {
+  items: { id: string; title: string; url: string | null }[];
+  total: number;
 }
 
 export interface PluginInfo {
@@ -450,6 +462,8 @@ export const api = {
   updateDocket: (name: string, title: string | null, config: Record<string, string>) => invoke<void>("update_docket", { name, title, config }),
   setDocketPaused: (name: string, paused: boolean) => invoke<void>("set_docket_paused", { name, paused }),
   syncNow: (docket: string) => invoke<void>("sync_now", { docket }),
+  /** Run an enabled plugin's `list` with settings no docket has yet, and see its first few items. Writes nothing. */
+  previewSource: (plugin: string, config: Record<string, string>) => invoke<SourcePreview>("preview_source", { plugin, config }),
   /** Delete a docket with its items, their notes and their worktrees. Refused while an item in it has
    * a session. */
   deleteDocket: (name: string) => invoke<void>("delete_docket", { name }),

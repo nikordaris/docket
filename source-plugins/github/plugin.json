@@ -8,17 +8,18 @@
   "config": [
     { "key": "repo", "label": "Repository", "placeholder": "owner/name" },
     {
-      "key": "events",
-      "label": "What becomes a work item",
-      "type": "choices",
-      "multiple": true,
-      "default": "pr-review,pr-mine",
-      "options": [
-        { "value": "pr-review", "label": "Pull requests waiting for my review" },
-        { "value": "pr-mine", "label": "My open pull requests" },
-        { "value": "pr-all", "label": "All open pull requests" },
-        { "value": "issue-assigned", "label": "Issues assigned to me" },
-        { "value": "issue-all", "label": "All open issues" }
+      "key": "query",
+      "label": "Query",
+      "placeholder": "is:issue label:bug -label:wontfix",
+      "default": "is:issue assignee:@me",
+      "customDefault": "(is:issue assignee:@me) OR (is:pr review-requested:@me)",
+      "help": "Any GitHub search query; OR and parentheses work across qualifiers. is:issue or is:pr picks the kind (both without one). It's limited to the repository above, and to open items unless you use is:closed, is:merged or state:.",
+      "presets": [
+        { "value": "is:issue assignee:@me", "label": "My issues (assigned to me)" },
+        { "value": "is:pr review-requested:@me", "label": "Pull requests waiting for my review" },
+        { "value": "is:pr author:@me", "label": "My open pull requests" },
+        { "value": "is:pr", "label": "All open pull requests" },
+        { "value": "is:issue", "label": "All open issues" }
       ]
     }
   ]

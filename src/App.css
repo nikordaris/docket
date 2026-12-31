@@ -244,6 +244,11 @@ button.link.row-name:hover { background: none; color: var(--accent); }
 .form .folder-field input { flex: 1; min-width: 0; }
 .form .choices { display: flex; flex-direction: column; gap: 4px; }
 .form .check { display: flex; gap: 6px; align-items: center; }
+.form .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-help { font-size: 0.85em; }
+.preview { margin-top: 8px; }
+.preview ul { margin: 4px 0 0; padding-left: 18px; }
+.preview li { overflow-wrap: anywhere; }
 .start-row { display: flex; gap: 8px; align-items: center; }
 .sources-list { flex: 1; min-width: 0; }
 .sections { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }

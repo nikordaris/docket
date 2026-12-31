@@ -78,24 +78,73 @@ pub fn load_manifest(dir: &Path) -> Result<plugin::Manifest, SourceError> {
 /// `DOCKET_NAME` and `DOCKET_CONFIG` (a JSON object).
 pub fn program(store: &Store, name: &str) -> Result<(Program, DocketRecord), SourceError> {
     let rec = store.read_docket(name)?.ok_or_else(|| SourceError::NoDocket(name.into()))?;
-    let dir = store.source_plugin_dir(&rec.plugin);
-    let m = load_manifest(&dir)?;
-    if !store.is_enabled(&rec.plugin)? {
-        return Err(SourceError::Disabled(rec.plugin));
-    }
+    let (prog, _) = plugin_program(store, &rec.plugin, &rec.name, &rec.config)?;
     if rec.paused {
         return Err(SourceError::Paused(rec.label().into()));
+    }
+    Ok((prog, rec))
+}
+
+/// Plugin `plugin`'s program, set up for a docket called `name` with `config`, and its manifest.
+/// Refused unless the plugin is enabled.
+fn plugin_program(
+    store: &Store,
+    plugin: &str,
+    name: &str,
+    config: &std::collections::BTreeMap<String, String>,
+) -> Result<(Program, plugin::Manifest), SourceError> {
+    let dir = store.source_plugin_dir(plugin);
+    let m = load_manifest(&dir)?;
+    if !store.is_enabled(plugin)? {
+        return Err(SourceError::Disabled(plugin.into()));
     }
     let prog = Program {
         exec: dir.join(&m.exec),
         cwd: dir,
-        env: m.env,
+        env: m.env.clone(),
         extra_env: vec![
-            ("DOCKET_NAME".into(), rec.name.clone()),
-            ("DOCKET_CONFIG".into(), serde_json::to_string(&rec.config).expect("serializable")),
+            ("DOCKET_NAME".into(), name.into()),
+            ("DOCKET_CONFIG".into(), serde_json::to_string(config).expect("serializable")),
         ],
     };
-    Ok((prog, rec))
+    Ok((prog, m))
+}
+
+/// How many items a preview shows.
+pub const PREVIEW_ITEMS: usize = 5;
+
+/// One item of a preview.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewItem {
+    pub id: String,
+    pub title: String,
+    /// The item's `url` tag, if it has one.
+    pub url: Option<String>,
+}
+
+/// What plugin `plugin` would list with `config`, before any docket uses it: its first
+/// [`PREVIEW_ITEMS`] items, and how many it listed. The settings are checked as a new docket's are,
+/// the program runs `list` with `DOCKET_NAME` empty and `DOCKET_PREVIEW` set to the count it may stop at,
+/// and nothing is written.
+pub fn preview(
+    store: &Store,
+    plugin: &str,
+    config: &std::collections::BTreeMap<String, String>,
+    limits: Limits,
+) -> Result<(Vec<PreviewItem>, usize), String> {
+    let m = load_manifest(&store.source_plugin_dir(plugin)).map_err(|e| e.to_string())?;
+    let config = plugin::normalize_config(&m, config)?;
+    let (mut prog, _) = plugin_program(store, plugin, "", &config).map_err(|e| e.to_string())?;
+    prog.extra_env.push(("DOCKET_PREVIEW".into(), PREVIEW_ITEMS.to_string()));
+    let items = parse_list(&run_program(&prog, "list", None, limits).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let total = items.len();
+    let shown = items
+        .into_iter()
+        .take(PREVIEW_ITEMS)
+        .map(|i| PreviewItem { url: i.tags.get("url").cloned(), id: i.id, title: i.title })
+        .collect();
+    Ok((shown, total))
 }
 
 /// `<docket>-<first 12 hex of sha256(docket, item id)>`. The docket is in the hash too, since two can list
@@ -261,4 +310,51 @@ pub fn parse_check(out: &str) -> Result<CheckState, SourceError> {
     serde_json::from_str::<CheckOutput>(out)
         .map(|c| c.state)
         .map_err(|e| SourceError::BadOutput { cmd: "check".into(), msg: e.to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::tests::{ctl, fake_docket, list_json};
+    use std::collections::BTreeMap;
+
+    fn quick() -> Limits {
+        Limits { timeout: Duration::from_secs(10), max_output: 1 << 20 }
+    }
+
+    #[test]
+    fn preview_runs_list_with_unsaved_settings_and_writes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        fake_docket(&s, "web");
+        let items: Vec<(String, &str)> = (1..=7).map(|n| (format!("i{n}"), "t")).collect();
+        let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+        ctl(&s, "list.out", &list_json(&refs));
+        let before = s.list_items().unwrap().len();
+
+        let cfg: BTreeMap<String, String> = [("q".to_string(), "label:bug".to_string())].into();
+        let (shown, total) = preview(&s, "fake", &cfg, quick()).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(shown.len(), PREVIEW_ITEMS);
+        assert_eq!(shown[0], PreviewItem { id: "i1".into(), title: "T i1".into(), url: None });
+        // The fake manifest names no settings, so the unknown key is dropped, as on create.
+        assert_eq!(std::fs::read_to_string(s.root.join("ctl/env.out")).unwrap(), " {}");
+        assert_eq!(std::fs::read_to_string(s.root.join("ctl/preview.out")).unwrap(), "5");
+        assert_eq!(s.list_items().unwrap().len(), before);
+    }
+
+    #[test]
+    fn preview_reports_plugin_errors_and_refuses_disabled_plugins() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path());
+        fake_docket(&s, "web");
+        ctl(&s, "list.out", "");
+        ctl(&s, "list.exit", "3");
+        let err = preview(&s, "fake", &BTreeMap::new(), quick()).unwrap_err();
+        assert!(err.contains("exited with Some(3)"), "{err}");
+
+        // Changing the folder turns the plugin off again.
+        std::fs::write(s.source_plugin_dir("fake").join("extra"), "x").unwrap();
+        assert!(preview(&s, "fake", &BTreeMap::new(), quick()).unwrap_err().contains("not enabled"));
+    }
 }

@@ -92,13 +92,16 @@ export const readyTools = (): ToolCheck[] => [
 const secs = (minutes: number) => Math.floor(NOW / 1000) - minutes * 60;
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
-type ManifestField = { key: string; label: string; type?: string; placeholder?: string; options?: { value: string; label: string }[]; multiple?: boolean; default?: string; required?: boolean };
+type ManifestField = { key: string; label: string; type?: string; placeholder?: string; help?: string; presets?: { value: string; label: string }[]; customDefault?: string; options?: { value: string; label: string }[]; multiple?: boolean; default?: string; required?: boolean };
 const fields = (config: ManifestField[]): ConfigField[] =>
   config.map((f) => ({
     key: f.key,
     label: f.label,
     type: f.type === "choices" ? "choices" : "text",
     placeholder: f.placeholder ?? "",
+    help: f.help ?? "",
+    presets: f.presets ?? [],
+    customDefault: f.customDefault ?? null,
     options: f.options ?? [],
     multiple: f.multiple ?? false,
     default: f.default ?? null,
@@ -130,7 +133,7 @@ export const pluginInfo = (id: string, o: Partial<PluginInfo> = {}): PluginInfo 
   config: [],
   intervalSeconds: null,
   manifestError: null,
-  dir: `${HOME}/source-plugins/${id}`,
+  dir: id === "github" ? `${HOME}/.internal/plugins/${id}` : `${HOME}/source-plugins/${id}`,
   bundled: false,
   usedBy: [],
   ...o,
@@ -225,7 +228,7 @@ export function defaultState(): State {
     ["/Users/demo/work/web-app/README.md"]: "# web-app\n\nThe acme storefront.\n",
     ["/Users/demo/work/web-app/src/cart.ts"]: "export function restoreCart(id: string) {\n  return JSON.parse(localStorage.getItem(`cart:${id}`) ?? \"[]\");\n}\n",
     [`${docketDir(web)}/docket.json`]:
-      '{\n  "name": "web-app",\n  "workspace": "web-app",\n  "plugin": "github",\n  "config": { "repo": "acme/web-app", "events": "pr-all,issue-assigned" }\n}\n',
+      '{\n  "name": "web-app",\n  "workspace": "web-app",\n  "plugin": "github",\n  "config": { "repo": "acme/web-app", "query": "assignee:@me" }\n}\n',
     ...agentFiles,
     [`${HOME}/workspaces/web-app/AGENTS.md`]: "Follow the repo's CLAUDE.md. Its publishing rules win over Docket's.\n",
     [`${HOME}/workspaces/web-app/settings.json`]: '{\n  "permissions": {\n    "allow": ["Bash(npm test:*)"],\n    "ask": ["Bash(npm publish:*)"]\n  }\n}\n',
@@ -303,9 +306,9 @@ export function defaultState(): State {
   return {
     items,
     dockets: [
-      docket("api", api, { repo: "acme/api", events: "pr-all" }, { status: { lastSync: secs(9), lastError: "gh: HTTP 502 from api.github.com (retrying in 5m)", lastReport: null } }),
-      docket("web-app", web, { repo: "acme/web-app", events: "pr-all,issue-assigned" }, { status: { lastSync: secs(4), lastError: null, lastReport: { added: 2, updated: 3, closed: 1 } } }),
-      docket("web-app", "design-reviews", { repo: "acme/design-system", events: "pr-review" }, { title: "Design reviews", paused: true, status: { lastSync: secs(26 * 60), lastError: null, lastReport: null } }),
+      docket("api", api, { repo: "acme/api", query: "is:pr" }, { status: { lastSync: secs(9), lastError: "gh: HTTP 502 from api.github.com (retrying in 5m)", lastReport: null } }),
+      docket("web-app", web, { repo: "acme/web-app", query: "assignee:@me" }, { status: { lastSync: secs(4), lastError: null, lastReport: { added: 2, updated: 3, closed: 1 } } }),
+      docket("web-app", "design-reviews", { repo: "acme/design-system", query: "is:pr review-requested:@me" }, { title: "Design reviews", paused: true, status: { lastSync: secs(26 * 60), lastError: null, lastReport: null } }),
     ],
     workspaces: [
       workspace("api"),
