@@ -302,6 +302,22 @@ describe("Queue attention", () => {
   });
 });
 
+describe("Queue code", () => {
+  const p = { started: true, briefSubmitted: true, plan: true, doc: true, approved: true, accepted: true };
+  const code = (ci: "failing" | "pending") => ({
+    branch: "x", worktree: true, local: true, upstream: "origin/x", ahead: 0, behind: 0, behindBase: 0, uncommitted: 0, stale: false, changedAt: 0,
+    prs: [{ number: 7, title: "", url: "", state: "open" as const, mergeable: "clean" as const, newComments: 0, ci: { state: ci, failing: ci === "failing" ? [{ name: "test" }] : [] } }],
+  });
+  it("says why an item's code needs you, and stays quiet when it doesn't", () => {
+    show({ progress: { a: p, b: p }, code: { a: code("failing"), b: code("pending") } });
+    const row = (slug: string) => screen.getByText(`Item ${slug}`).closest("li")!;
+    expect(row("a").querySelector(".badge.attention")?.textContent).toBe("needs you");
+    expect(row("a").querySelector(".needs-you.code")?.textContent).toContain("#7: CI failed (test)");
+    expect(row("b").querySelector(".badge.attention")?.textContent).toBe("blocked externally");
+    expect(row("b").querySelector(".needs-you")).toBeNull();
+  });
+});
+
 describe("Queue needs you", () => {
   it("shows a line per blocked session of an item, with Claude's reason", () => {
     show({

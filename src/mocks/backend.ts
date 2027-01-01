@@ -13,7 +13,7 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { api, type DocTab, type Root } from "../lib/api";
-import { HOME, defaultState, emptyFlow, docket, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
+import { HOME, NOW, defaultState, emptyFlow, docket, findItem, itemDir, pluginInfo, workspace, type State } from "./fixtures";
 import { titleOf, workspaceTitle } from "../lib/names";
 import { progressOf } from "../lib/flow";
 import { BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Thread, type Version } from "../lib/api";
@@ -184,6 +184,14 @@ export const handlers = {
     return structuredClone(f);
   },
   itemProgress: (_a, s) => Object.fromEntries(s.items.map((i) => [i.slug, progressOf(flowOf(s, i.slug))])),
+  itemCode: (_a, s) => structuredClone(s.code),
+  codeSeen: ({ slug }, s) => {
+    const c = s.code.items[slug];
+    if (!c) return;
+    c.prs = c.prs.map((p) => ({ ...p, newComments: 0 }));
+    c.seenAt = new Date(NOW).toISOString();
+    changed("items-changed");
+  },
   submitPlan: ({ slug, approval }, s) => {
     const f = flowOf(s, slug);
     if (f.plan === null) throw new Error("there's no plan to approve yet");

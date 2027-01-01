@@ -467,8 +467,10 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                 tool(
                     "list_attention",
                     "Every item, in every docket, that needs the user now, and why: a session waiting on a dialog \
-                     (with what it asks), a plan waiting for approval, an item doc ready to verify, or work that \
-                     started but has no session running.",
+                     (with what it asks), a plan waiting for approval, its code (CI failed, conflicts, changes \
+                     requested or new review comments, accepted but not pushed or no pull request, ready to merge, \
+                     far behind its base, all merged), an item doc ready to verify, or work that started but has \
+                     no session running.",
                     obj(json!({}), &[]),
                 ),
                 tool(
@@ -908,7 +910,9 @@ fn item_state(inner: &Inner, r: &ItemRecord, states: &[crate::delivery::AgentSta
     use crate::flow::Attention::*;
     let p = crate::flow::progress(&inner.store, &r.slug);
     let mine: Vec<_> = states.iter().filter(|s| s.slug.as_deref() == Some(r.slug.as_str())).cloned().collect();
-    let attention = crate::flow::attention(r.status, &p, &mine);
+    let code = crate::code::read(&inner.store, &r.slug);
+    let attention = crate::flow::attention(r.status, &p, &mine, code.as_ref());
+    let code_reasons: Vec<String> = code.as_ref().map(|c| crate::code::reasons(c, p.accepted, false)).unwrap_or_default().into_iter().map(|r| r.text).collect();
     let waiting: Vec<Waiting> = mine
         .iter()
         .filter(|s| s.status == "blocked")
@@ -920,9 +924,13 @@ fn item_state(inner: &Inner, r: &ItemRecord, states: &[crate::delivery::AgentSta
             Some(format!("its session waits on you: {}. The user answers in the item's session.", what.join("; ")))
         }
         Some(NeedsYou) if p.plan && !p.approved => Some("the plan waits for the user's approval".into()),
+        Some(NeedsYou) if !code_reasons.is_empty() => Some(format!("its code needs the user: {}", code_reasons.join("; "))),
         Some(NeedsYou) => Some("the work started, but no session runs and nothing waits for review: start the item again, or submit the brief again".into()),
         Some(Verify) => Some("Claude stopped building: the item doc waits for the user's review (accept_work or keep_building)".into()),
-        Some(Blocked) => Some("the user accepted the work: it waits on what's outside Docket, such as its pull request, until they set the item done".into()),
+        Some(Blocked) => Some(match code.as_ref().and_then(crate::code::waiting) {
+            Some(w) => format!("the user accepted the work: {w}"),
+            None => "the user accepted the work: it waits on what's outside Docket, such as its pull request, until they set the item done".into(),
+        }),
         Some(Running) => Some("Claude is at work".into()),
         Some(Done) | None => None,
     };
@@ -2027,6 +2035,43 @@ mod tests {
         let att = call(&inner, &Caller::Orchestrator, "list_attention", &json!({})).unwrap();
         assert_eq!(att.as_array().unwrap().iter().find(|a| a["slug"] == slug).unwrap()["attention"], "verify");
         call(&inner, &Caller::Orchestrator, "accept_work", &args).unwrap();
+    }
+
+    #[test]
+    fn code_that_needs_the_user_is_listed_with_its_reason() {
+        use crate::code::{Ci, CodeState, Pr};
+        let (_t, inner) = setup();
+        let slug = "manual-eeeeeeeeeeee";
+        let mut i = sample_item(slug);
+        i.docket = Some(crate::store::DocketBinding { name: "web".into(), cwd: inner.store.docket_item_dir("web", slug), dirs: vec![] });
+        inner.store.write_item(&i).unwrap();
+        let tools = inner.tools();
+        crate::itemdoc::write_file(&tools, &inner.store, slug, crate::itemdoc::PLAN, "# Plan\n", crate::flow::Author::Claude, "").unwrap();
+        crate::flow::approve(&inner.store, slug, crate::flow::Approval::AcceptEdits).unwrap();
+        crate::itemdoc::write(&tools, &inner.store, slug, "# Built\n", crate::flow::Author::Claude, "").unwrap();
+        crate::flow::accept(&inner.store, slug, "# Built\n").unwrap();
+        let code = |ci: &str| {
+            let failing = if ci == "failing" { vec![crate::code::Check { name: "test".into(), url: None }] } else { vec![] };
+            let c = CodeState {
+                branch: Some("b".into()),
+                upstream: Some("origin/b".into()),
+                prs: vec![Pr { number: 9, state: "open".into(), review: Some("review_required".into()), mergeable: "clean".into(), ci: Ci { state: ci.into(), failing }, ..Default::default() }],
+                ..Default::default()
+            };
+            std::fs::write(inner.store.item_dir(slug).join(crate::code::FILE), serde_json::to_vec(&c).unwrap()).unwrap();
+        };
+        let listed = || call(&inner, &Caller::Orchestrator, "list_attention", &json!({})).unwrap().as_array().unwrap().iter().find(|a| a["slug"] == slug).cloned();
+
+        code("pending");
+        assert!(listed().is_none(), "CI pending and waiting on review stay quiet");
+        let item = call(&inner, &Caller::Orchestrator, "get_item", &json!({ "docket": "web", "slug": slug })).unwrap();
+        assert_eq!(item["attention"], "blocked");
+        assert!(item["why"].as_str().unwrap().contains("#9 waits on review; CI pending"), "{}", item["why"]);
+
+        code("failing");
+        let mine = listed().expect("listed");
+        assert_eq!(mine["attention"], "needs_you");
+        assert!(mine["why"].as_str().unwrap().contains("#9: CI failed (test)"), "{}", mine["why"]);
     }
 
     #[test]

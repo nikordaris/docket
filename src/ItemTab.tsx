@@ -9,7 +9,9 @@
 // goes back. The tracker
 // shows where each step stands and highlights the one that needs attention. Each step has its own
 // history, behind its History button. Left of the steps, the item's source and id (`GH:#50`) link to
-// where it came from. The header shows the item's attention status (`lib/attention.ts`). The item's
+// where it came from. Under the tracker, the Code strip (`CodePanel.tsx`) shows its branch and pull
+// requests. The header shows the item's attention status (`lib/attention.ts`), and why its code
+// needs you when it does. The item's
 // sessions are in the Claude panel (its Sessions switcher). When a session is waiting on a dialog, the header says why and offers "Answer", which brings that
 // session up in the panel: the session itself if it's the one blocked, else the task, ready to type
 // into.
@@ -17,7 +19,9 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { sourceLabel } from "./lib/tabs";
-import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type Flow, type Item } from "./lib/api";
+import { api, BRIEF_DOC, ITEM_DOC, PLAN_DOC, type AgentState, type CodeState, type Flow, type Item } from "./lib/api";
+import { CodePanel } from "./CodePanel";
+import { codeReasons } from "./lib/code";
 import { BriefPane } from "./BriefPane";
 import { PlanPane } from "./PlanPane";
 import { ReviewPane } from "./ReviewPane";
@@ -47,6 +51,9 @@ export function ItemTab(props: {
   onChanged: () => void;
   /** Approving the plan with clear context started a new session: attach the Claude panel to it. */
   onRestarted?: () => void;
+  /** Where the item's code stands (`lib/code.ts`), and the app-wide problem reading GitHub. */
+  code?: CodeState | null;
+  codeProblem?: string;
 }) {
   const { item, flow } = props;
   const [busy, setBusy] = useState(false);
@@ -78,7 +85,9 @@ export function ItemTab(props: {
   };
   const blocked = blockedSessions(props.states, item)[0];
   const answer = answerTarget(props.states, item);
-  const att = attention(item, flow && progressOf(flow), props.states);
+  const progress = flow && progressOf(flow);
+  const att = attention(item, progress, props.states, props.code);
+  const codeWhy = att === "needs_you" && !blocked ? codeReasons(props.code, !!progress?.accepted, false) : [];
 
   return (
     <div className="item-tab">
@@ -96,6 +105,11 @@ export function ItemTab(props: {
           <span className="item-reason" title={`${sessionLabel(blocked)}: ${reasonText(blocked)}`}>
             {blocked.task && <b>{blocked.task}: </b>}
             {reasonText(blocked)}
+          </span>
+        )}
+        {codeWhy.length > 0 && (
+          <span className="item-reason" title={codeWhy.map((r) => r.text).join("\n")}>
+            {codeWhy.map((r) => r.text).join("; ")}
           </span>
         )}
         {answer && !sameTarget(props.shown, answer) && (
@@ -162,6 +176,7 @@ export function ItemTab(props: {
           </button>
         </span>
       </nav>
+      <CodePanel slug={item.slug} code={props.code} problem={props.codeProblem} repo={item.tags.repo} />
       {error && <div className="error item-error">{error}</div>}
       <div className="step-body">
         {flow &&

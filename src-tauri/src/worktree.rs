@@ -11,7 +11,8 @@
 //! - **A folder inside a repo:** a worktree of the whole repo; Claude is told which folder in it.
 //! - **No repo, or nothing of the folder committed:** the folder itself, shared by every item.
 //!
-//! [`release`] takes the worktree back when the item's session ends. Commits stay in the user's repo.
+//! [`release`] takes the worktree back when the item's session ends. Commits stay in the user's repo, and
+//! `code.rs` keeps watching the branch.
 //!
 //! # Rules
 //!
@@ -48,6 +49,11 @@ pub struct Repo {
 
 /// Run `prog` in `dir`; the error is what it said.
 fn run(tools: &Tools, dir: &Path, prog: &str, args: &[&str]) -> Result<String, String> {
+    run_for(tools, dir, prog, args, TIMEOUT)
+}
+
+/// [`run`] with its own timeout.
+pub(crate) fn run_for(tools: &Tools, dir: &Path, prog: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
     let mut c = tools.cmd(prog);
     // No password prompts, which nobody would see, and messages in English, which are matched below.
     c.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1").env("LC_ALL", "en_US.UTF-8");
@@ -55,7 +61,7 @@ fn run(tools: &Tools, dir: &Path, prog: &str, args: &[&str]) -> Result<String, S
         c.env_remove(v);
     }
     let name = format!("{prog} {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "));
-    match run_command(c, &name, None, Limits { timeout: TIMEOUT, ..Limits::default() }) {
+    match run_command(c, &name, None, Limits { timeout, ..Limits::default() }) {
         Ok(out) => Ok(out.trim_end_matches('\n').to_string()),
         Err(SourceError::Exit { stderr, .. }) => Err(format!("{name}: {stderr}")),
         Err(e) => Err(format!("{name}: {e}")),
@@ -90,7 +96,7 @@ pub fn path(store: &Store, ws: &str, slug: &str) -> Result<PathBuf, String> {
 }
 
 /// `owner/name` in lowercase, from `owner/name` or a clone URL.
-fn repo_key(repo: &str) -> String {
+pub(crate) fn repo_key(repo: &str) -> String {
     let r = repo.trim().trim_end_matches('/');
     let r = r.strip_suffix(".git").unwrap_or(r);
     let parts: Vec<&str> = r.split(['/', ':']).collect();
@@ -98,7 +104,7 @@ fn repo_key(repo: &str) -> String {
 }
 
 /// The repo's remotes, as (name, URL).
-fn remotes(tools: &Tools, repo: &Repo) -> Vec<(String, String)> {
+pub(crate) fn remotes(tools: &Tools, repo: &Repo) -> Vec<(String, String)> {
     let out = run(tools, &repo.root, "git", &["remote", "-v"]).unwrap_or_default();
     let fetch = out.lines().filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'));
     fetch.map(|(n, u)| (n.to_string(), u.to_string())).collect()
@@ -106,7 +112,7 @@ fn remotes(tools: &Tools, repo: &Repo) -> Vec<(String, String)> {
 
 /// What git says is checked out in worktree `wt`: a branch, or the commit it's detached at. `None` when
 /// it isn't one of the repo's worktrees.
-fn checked_out(tools: &Tools, repo: &Repo, wt: &Path) -> Option<Result<String, String>> {
+pub(crate) fn checked_out(tools: &Tools, repo: &Repo, wt: &Path) -> Option<Result<String, String>> {
     let wt = wt.canonicalize().ok()?;
     let list = run(tools, &repo.root, "git", &["worktree", "list", "--porcelain"]).ok()?;
     let mine = list.split("\n\n").find(|b| b.lines().any(|l| l.strip_prefix("worktree ").is_some_and(|p| Path::new(p) == wt)))?;
@@ -159,19 +165,29 @@ pub fn prepare(tools: &Tools, store: &Store, rec: &WorkspaceRecord, item: &ItemR
     Ok(done(wt, context))
 }
 
+/// The remote items start from and push to: `origin`, else the first.
+pub(crate) fn main_remote(remotes: &[(String, String)]) -> Option<&str> {
+    remotes.iter().find(|(n, _)| n == "origin").or(remotes.first()).map(|(n, _)| n.as_str())
+}
+
+/// The remote's default branch as git last fetched it (`origin/HEAD`, else `main`, else `master`).
+pub(crate) fn base_ref(tools: &Tools, repo: &Repo, remote: &str) -> Option<String> {
+    let known = |b: &String| run(tools, &repo.root, "git", &["rev-parse", "-q", "--verify", &format!("refs/remotes/{b}^{{commit}}")]).is_ok();
+    ["HEAD", "main", "master"].map(|b| format!("{remote}/{b}")).into_iter().find(known)
+}
+
 /// Make the worktree. Returns what Claude should know about how it came out.
 fn add(tools: &Tools, repo: &Repo, wt: &Path, item: &ItemRecord) -> Result<Vec<String>, String> {
     let git = |args: &[&str]| run(tools, &repo.root, "git", args);
     let mut notes = Vec::new();
     let remotes = remotes(tools, repo);
-    let main = remotes.iter().find(|(n, _)| n == "origin").or(remotes.first()).map(|(n, _)| n.as_str());
+    let main = main_remote(&remotes);
     let mut base = "HEAD".to_string();
     if let Some(r) = main {
         if let Err(e) = git(&["fetch", r]) {
             notes.push(format!("Fetching {r} failed, so it starts from what was last fetched ({e})."));
         }
-        let known = |b: &String| git(&["rev-parse", "-q", "--verify", &format!("refs/remotes/{b}^{{commit}}")]).is_ok();
-        base = ["HEAD", "main", "master"].map(|b| format!("{r}/{b}")).into_iter().find(known).unwrap_or(base);
+        base = base_ref(tools, repo, r).unwrap_or(base);
     }
     if let Some(d) = wt.parent() {
         fs::create_dir_all(d).map_err(|e| e.to_string())?;

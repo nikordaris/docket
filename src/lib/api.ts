@@ -231,6 +231,51 @@ export interface Progress {
   accepted: boolean;
 }
 
+/** Where an item's code stands (`code::CodeState`, `items/<slug>/code.json`), as the background
+ * watcher last read it. See `lib/code.ts`. */
+export interface CodeState {
+  /** What its worktree is on, or was last seen on. */
+  branch?: string;
+  /** A detached HEAD with commits on no branch: its short commit. */
+  detached?: string;
+  worktree: boolean;
+  /** The branch is still in your repo. */
+  local: boolean;
+  /** What it pushes to; absent when never pushed. */
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  /** The base branch, e.g. `origin/main`. */
+  base?: string;
+  behindBase: number;
+  uncommitted: number;
+  prs: Pr[];
+  /** The pull requests are as last read: GitHub couldn't be read since. */
+  stale: boolean;
+  githubError?: string;
+  gitError?: string;
+  seenAt?: string;
+  changedAt: number;
+}
+
+export interface Pr {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  review?: "approved" | "changes_requested" | "review_required";
+  mergeable: "clean" | "conflicts" | "blocked" | "behind" | "unknown";
+  ci: { state: "none" | "pending" | "passing" | "failing"; failing: { name: string; url?: string }[] };
+  /** Reviews and comments by others since you last looked. */
+  newComments: number;
+}
+
+/** Every watched item's code, by slug, and the app-wide problem reading GitHub. */
+export interface CodeView {
+  items: Record<string, CodeState>;
+  problem?: string;
+}
+
 /** The item doc and its threads. */
 export interface Flow {
   /** The session was started: by submitting the brief, or Start before there were briefs. */
@@ -393,6 +438,10 @@ export const api = {
   readFlow: (slug: string) => invoke<Flow>("read_flow", { slug }),
   /** Every item's progress, by slug, for the side panel's attention statuses. */
   itemProgress: () => invoke<Record<string, Progress>>("item_progress"),
+  /** Where each item's branch and pull requests stand (`lib/code.ts`). */
+  itemCode: () => invoke<CodeView>("item_code"),
+  /** You opened the item's pull request from its Code strip: its review comments so far aren't new. */
+  codeSeen: (slug: string) => invoke<void>("code_seen", { slug }),
   /** Open the item's session and, the first time, send it its opening prompt. */
   startItem: (slug: string) => invoke<Session>("start_item", { slug }),
   /** Save your edit of the brief as a new version; it isn't sent until you submit it. */

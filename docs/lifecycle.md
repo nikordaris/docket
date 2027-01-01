@@ -121,7 +121,7 @@ What it writes on an item's docs and threads is written as you.
 | Tool | Kind | For |
 | --- | --- | --- |
 | `get_focus` | read | what you're looking at: the view (`item`, `docket`, `all` or `settings`), the docket, the item, the Settings section |
-| `list_attention` | read | every item that needs you, and why |
+| `list_attention` | read | every item that needs you, and why, including its code: CI failed, conflicts, changes requested or new review comments, accepted but not pushed or no pull request, ready to merge, far behind its base, all merged |
 | `list_items` | read | a docket's items, each with its step, attention status and sessions waiting on a dialog |
 | `get_item` | read | one item, the same way |
 | `tag_item` | write | your tags on an item |

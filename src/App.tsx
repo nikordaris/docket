@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, type AgentState, type Docket, type Flow, type Focus, type Item, type Page, type Progress, type Workspace } from "./lib/api";
+import { api, isActive, type AgentState, type CodeView, type Docket, type Flow, type Focus, type Item, type Page, type Progress, type Workspace } from "./lib/api";
 import { type View } from "./lib/flow";
 import { crumbs, ORCHESTRATOR, shownTarget, type PanelTarget } from "./lib/panel";
 import { closeTab as closeTabIn, docketTab, isTab, itemTab, pageTab, SETTINGS, tabLabel, tabPage, withTab } from "./lib/tabs";
@@ -103,6 +103,7 @@ export default function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   /** Each item's progress, for the queue's attention statuses. */
   const [progress, setProgress] = useState<Record<string, Progress>>({});
+  const [code, setCode] = useState<CodeView>({ items: {} });
   /** The view each item's tab is on (kept across restarts). */
   const [views, setViews] = useState<Record<string, View>>(() => loadJson("docket.views", {}));
   /** The item's session, which the Claude panel shows while the item is selected. */
@@ -259,6 +260,7 @@ export default function App() {
   const loadItems = useCallback(() => {
     api.listItems().then(setItems);
     api.itemProgress().then(setProgress);
+    api.itemCode().then((c) => setCode(c ?? { items: {} }));
   }, []);
   const loadItem = useCallback(() => {
     if (!slug) return;
@@ -605,6 +607,8 @@ export default function App() {
             onShow={showInPanel}
             onChanged={loadItem}
             onRestarted={() => setChat({ state: "live", n: Date.now() })}
+            code={code.items[it.slug]}
+            codeProblem={code.problem}
           />
         </DocLinks>
       );
@@ -668,6 +672,7 @@ export default function App() {
           docket={docket}
           states={agentStates}
           progress={progress}
+          code={code.items}
           onDocket={openDocket}
           workspace={page.kind === "workspace" ? page.name : null}
           onWorkspace={(name) => setPage({ kind: "workspace", name })}

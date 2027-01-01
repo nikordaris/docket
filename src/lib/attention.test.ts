@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentState, Item, Progress, Status } from "./api";
+import type { AgentState, CodeState, Item, Progress, Status } from "./api";
 import { attention, attentionDot, ATTENTION_LABEL } from "./attention";
 import { progressOf } from "./flow";
 import { emptyFlow } from "../mocks/fixtures";
@@ -70,5 +70,23 @@ describe("progressOf", () => {
     expect(progressOf(emptyFlow())).toEqual(none);
     const f = { ...emptyFlow(), started: true, briefSubmitted: "x", plan: "p", mode: "acceptEdits", doc: "d", accepted: true };
     expect(progressOf(f)).toEqual(accepted);
+  });
+});
+
+describe("attention with code", () => {
+  const code = (ci: "failing" | "pending"): CodeState => ({
+    branch: "b", worktree: true, local: true, upstream: "origin/b", ahead: 0, behind: 0, behindBase: 0, uncommitted: 0,
+    stale: false, changedAt: 0,
+    prs: [{ number: 4, title: "", url: "", state: "open", mergeable: "clean", newComments: 0, ci: { state: ci, failing: [] } }],
+  });
+  /** The same cases as `attention_and_step_match_the_side_panel` in `flow.rs`. */
+  it("needs you when the code does, after dialogs, running sessions and the plan", () => {
+    expect(attention(item(), accepted, [], code("failing"))).toBe("needs_you");
+    expect(attention(item(), built, [st("idle")], code("failing"))).toBe("needs_you");
+    expect(attention(item(), accepted, [st("working")], code("failing"))).toBe("running");
+    expect(attention(item(), accepted, [], code("pending"))).toBe("blocked");
+    expect(attention(item(), built, [], code("pending"))).toBe("verify");
+    expect(attention(item("done"), accepted, [], code("failing"))).toBe("done");
+    expect(attention(item("triage"), none, [], code("failing"))).toBeNull();
   });
 });

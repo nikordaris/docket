@@ -16,12 +16,13 @@
 // of their own at the end.
 
 import { useEffect, useState } from "react";
-import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
+import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type CodeState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
 import { docketDot, workspaceDot } from "./lib/dots";
 import { titleOf } from "./lib/names";
 import { sourceLabel } from "./lib/tabs";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
+import { codeReasons } from "./lib/code";
 import { FilterIcon } from "./Icons";
 import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, sortItems, type QueueFilter, type Sort } from "./lib/queueFilter";
 
@@ -104,6 +105,7 @@ export function Queue({
   home,
   states = [],
   progress = {},
+  code = {},
 }: {
   items: Item[];
   workspaces: Workspace[];
@@ -126,6 +128,8 @@ export function Queue({
   states?: AgentState[];
   /** Each item's progress by slug, for its attention status. */
   progress?: Record<string, Progress>;
+  /** Where each item's code stands by slug (`lib/code.ts`), for its attention status and reasons. */
+  code?: Record<string, CodeState>;
 }) {
   /** Each workspace's filter, once changed here; until then, what it saved. */
   const [filters, setFilters] = useState<Record<string, QueueFilter>>({});
@@ -156,7 +160,10 @@ export function Queue({
   };
 
   const row = (i: Item) => {
-    const att = attention(i, progress[i.slug], states);
+    const att = attention(i, progress[i.slug], states, code[i.slug]);
+    // What in its code needs you, when that's why it does (a waiting dialog says why itself).
+    const blocked = blockedSessions(states, i);
+    const why = att === "needs_you" && blocked.length === 0 ? codeReasons(code[i.slug], !!progress[i.slug]?.accepted, false) : [];
     return (
       <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
         <div className="row1">
@@ -179,7 +186,14 @@ export function Queue({
           )}
           {i.session && <span className="badge live">session</span>}
         </div>
-        {blockedSessions(states, i).map((s) => (
+        {why.map((r) => (
+          <div key={r.kind + r.text} className="needs-you code" title={`Its code needs you: ${r.text}`}>
+            <span className="dot err" />
+            <span className="needs-you-label">needs you</span>
+            <span className="needs-you-why">{r.text}</span>
+          </div>
+        ))}
+        {blocked.map((s) => (
           <div key={s.agent} className="needs-you" title={`${s.task ? `The ${s.task} session` : "The item's session"} is waiting on you: ${reasonText(s)}`}>
             <span className="dot err" />
             <span className="needs-you-label">needs you</span>
