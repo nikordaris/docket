@@ -14,9 +14,12 @@ For each git worktree you changed (`item.dirs`):
 3. Push the branch: `git push -u origin <branch>`. GitHub remotes go over HTTPS with `gh`'s login in this session, SSH ones included. If it fails, don't work around it (the GitHub API, tokens, other remotes): say why, and give the user the command.
 4. **Check for a pull request that's already open** for the branch (`gh pr list --head <branch> --state open`, and `data.prs`).
    - One is open: don't open another. Update its title and body if they no longer describe the work (`gh pr edit`), and make sure the body has `data.closes`.
-   - None: open one with `gh pr create`, into the base the plan's Existing work section names (else the repository's default branch). Title: what it does. Body: a short summary for a reviewer, from the item doc (what changed and why, and how it was checked), then `data.closes` on a line of its own when it isn't empty.
+   - None: open one with `gh pr create`, into the base the plan's Existing work section names (else the repository's default branch). Title: what it does.
+5. **The body says which of the item's acceptance criteria this pull request satisfies**, from the plan and the item doc: each criterion it meets, with a line on how that was checked (the evidence). In a stack, each pull request lists only its own. Then a short summary for a reviewer (what changed and why), then `data.closes` on a line of its own when it isn't empty. An open pull request whose body doesn't say this yet gets it with `gh pr edit`.
 
-Then say in this chat what you published, with each pull request's link. Leave the item doc as it is: the user accepted it as it stands.
+Then **report every pull request the item has with the docket `report_prs` tool** (each one's URL and title, the whole stack), so Docket links them on the item and gets their review comments to you. Say in this chat what you published, with each pull request's link. Leave the item doc as it is: the user accepted it as it stands.
+
+Publishing never merges: leave merging to the user.
 
 If there's nothing to publish (no git worktree, or nothing changed), say so in the chat and stop.
 

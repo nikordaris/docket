@@ -9,16 +9,21 @@
 //! # What is watched
 //!
 //! An item in a docket, not done or declined, whose workspace folder is a git repo, and which has a
-//! worktree, a branch recorded earlier, or a `pr` tag. The branch is read from the worktree while
-//! there is one, and recorded: ending a session takes the worktree back, but the branch stays in the
-//! user's repo and is still watched. Pull requests are the ones whose head is that branch, and the
-//! item's own `pr` tag (an item that came from a pull request).
+//! worktree, a branch recorded earlier, a `pr` tag, or pull requests its session reported
+//! (`prs.rs`). The branch is read from the worktree while there is one, and recorded: ending a session takes the worktree back, but the branch stays in the
+//! user's repo and is still watched. Pull requests are the ones whose head is that branch, the
+//! item's own `pr` tag (an item that came from a pull request), and the ones its session reported,
+//! in any repo.
+//!
+//! On each read of an open pull request, its comments go to `prs::take_new`, and the new ones to
+//! the session as the `pr.comments` event (see `prs.rs`).
 //!
 //! # Rules
 //!
 //! - **Read-only.** Every command goes through [`run`], which refuses anything outside [`allowed`]:
-//!   git reads and `fetch` (which never prunes), and `gh pr list`, `gh pr view` and `gh api user`.
-//!   Docket never pushes, rebases, merges or comments here.
+//!   git reads and `fetch` (which never prunes), and `gh pr list`, `gh pr view`, `gh api user` and
+//!   the GET of a pull request's inline comments. Docket never pushes, rebases, merges or comments
+//!   here; the session's replies are posted by `prs.rs`.
 //! - **git runs in the user's repo, never in a worktree** (see `worktree.rs`): the session can
 //!   rewrite its worktree's `.git` file. Uncommitted changes are read with the worktree's admin
 //!   folder in the user's repo named explicitly, and `core.fsmonitor` off, so no program from a
@@ -44,7 +49,11 @@
 //!
 //! - One `gh pr list --head <branch>` per item instead of one GraphQL query per repo: a personal list
 //!   has a handful of open items, and the JSON fields are the same ones `gh pr view` documents.
-//! - A pull request is matched by branch until items record their pull requests themselves.
+//! - Pull requests are both matched by branch and reported by the session: an item whose session
+//!   never reported (older items, or one that came from someone else's pull request) still shows its
+//!   own.
+//! - The session's own replies don't count as new comments: they're posted with your login, and
+//!   your comments never count (see [`parse_pr`]).
 use crate::store::{write_atomic, ItemRecord, Status, Store};
 use crate::tools::Tools;
 use crate::worktree::{self, Repo};
@@ -111,6 +120,10 @@ pub struct CodeState {
     pub seen_at: Option<String>,
     /// When what this says last changed (seconds since the epoch), for the schedule.
     pub changed_at: u64,
+    /// Pull requests the session reported that aren't read: links with their title. Only in
+    /// [`view`], never in `code.json`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reported: Vec<crate::prs::Reported>,
 }
 
 /// One pull request.
@@ -118,6 +131,8 @@ pub struct CodeState {
 #[serde(rename_all = "camelCase", default)]
 pub struct Pr {
     pub number: u64,
+    /// `owner/name`, from its URL.
+    pub repo: String,
     pub title: String,
     pub url: String,
     /// `open`, `draft`, `merged` or `closed`.
@@ -348,10 +363,12 @@ pub fn parse_pr(v: &Value, viewer: Option<&str>, seen_at: Option<&str>) -> Optio
             }
         }
     }
+    let url = s("url");
     Some(Pr {
         number,
+        repo: crate::prs::parse_url(&url).map(|r| r.repo).unwrap_or_default(),
+        url,
         title: s("title"),
-        url: s("url"),
         state: state.into(),
         review: review.map(String::from),
         mergeable: mergeable.into(),
@@ -401,9 +418,20 @@ pub fn allowed(prog: &str, args: &[&str]) -> bool {
         ("git", ["remote", "-v"]) => true,
         ("git", ["fetch", ..]) => !has("--prune") && !has("-p") && !has("--prune-tags"),
         ("gh", ["pr", "list" | "view", ..]) => true,
+        ("gh", ["api", path, flags @ ..]) if comments_path(path) => {
+            !flags.iter().any(|f| ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"].iter().any(|w| f.starts_with(w)))
+        }
         ("gh", ["api", "user", ..]) => !has("-X") && !has("--method") && !rest.iter().any(|a| a.starts_with("-f") || a.starts_with("--field") || a.starts_with("--raw-field")),
         _ => false,
     }
+}
+
+/// `repos/<owner>/<name>/pulls/<n>/comments`, with a query or not: a pull request's inline comments.
+fn comments_path(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or("");
+    let parts: Vec<&str> = p.split('/').collect();
+    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && s != "." && s != "..";
+    matches!(parts.as_slice(), ["repos", o, n, "pulls", num, "comments"] if ok(o) && ok(n) && !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Run a read-only command in `dir`; anything [`allowed`] refuses is an error, not run.
@@ -501,23 +529,51 @@ pub fn read_local(tools: &Tools, repo: &Repo, wt: &Path, recorded: Option<&str>)
     Ok(l)
 }
 
-/// The item's pull requests: those from `branch` in `repo` (`owner/name`), and pull request `pr`.
-pub fn read_prs(tools: &Tools, dir: &Path, repo: &str, branch: Option<&str>, pr: Option<&str>, viewer: Option<&str>, seen_at: Option<&str>) -> Result<Vec<Pr>, GhError> {
+/// The item's pull requests: those from `branch` in `repo` (`owner/name`), pull request `pr` of it,
+/// and the ones its session reported (`reported`, in any repo). Each with what `gh` said of it, which
+/// holds its reviews and comments.
+#[allow(clippy::too_many_arguments)]
+pub fn read_prs(tools: &Tools, dir: &Path, repo: &str, branch: Option<&str>, pr: Option<&str>, reported: &[crate::prs::PrRef], viewer: Option<&str>, seen_at: Option<&str>) -> Result<Vec<(Pr, Value)>, GhError> {
     const FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,reviews,comments";
     let gh = |args: &[&str]| run(tools, dir, "gh", args).map_err(|e| classify(&e));
     let mut found: Vec<Value> = vec![];
-    if let Some(b) = branch {
+    if let Some(b) = branch.filter(|_| !repo.is_empty()) {
         let out = gh(&["pr", "list", "--repo", repo, "--head", b, "--state", "all", "--limit", "20", "--json", FIELDS])?;
         found.extend(serde_json::from_str::<Vec<Value>>(&out).map_err(|e| GhError::Other(format!("gh pr list: {e}")))?);
     }
-    if let Some(n) = pr {
-        let out = gh(&["pr", "view", n, "--repo", repo, "--json", FIELDS])?;
+    let mut views: Vec<(String, String)> = pr.filter(|_| !repo.is_empty()).map(|n| (repo.to_string(), n.to_string())).into_iter().collect();
+    views.extend(reported.iter().map(|r| (r.repo.clone(), r.number.to_string())));
+    for (r, n) in &views {
+        let listed = found.iter().any(|v| v.get("number").and_then(Value::as_u64).map(|x| x.to_string()).as_deref() == Some(n.as_str()) && v.get("url").and_then(Value::as_str).and_then(crate::prs::parse_url).is_some_and(|p| &p.repo == r));
+        if listed {
+            continue;
+        }
+        let out = gh(&["pr", "view", n, "--repo", r, "--json", FIELDS])?;
         found.push(serde_json::from_str(&out).map_err(|e| GhError::Other(format!("gh pr view: {e}")))?);
     }
-    let mut prs: Vec<Pr> = found.iter().filter_map(|v| parse_pr(v, viewer, seen_at)).collect();
-    prs.sort_by_key(|p| std::cmp::Reverse(p.number));
-    prs.dedup_by_key(|p| p.number);
+    let mut prs: Vec<(Pr, Value)> = found.into_iter().filter_map(|v| parse_pr(&v, viewer, seen_at).map(|p| (p, v))).collect();
+    prs.sort_by(|a, b| a.0.repo.cmp(&b.0.repo).then(b.0.number.cmp(&a.0.number)));
+    prs.dedup_by(|a, b| a.0.url == b.0.url);
     Ok(prs)
+}
+
+/// The comments on the item's open pull requests that its session hasn't had, read and marked as
+/// had (`prs.rs`). A pull request whose inline comments can't be read is left for the next read, so
+/// none are skipped.
+fn new_comments_for(tools: &Tools, store: &Store, slug: &str, dir: &Path, prs: &[(Pr, Value)]) -> Vec<crate::prs::PrComment> {
+    let mut out = vec![];
+    let reported = crate::prs::read(store, slug).prs;
+    for (p, v) in prs.iter().filter(|(p, _)| open(p) && !p.repo.is_empty()) {
+        let title = reported.iter().find(|r| r.url == p.url).map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| p.title.clone());
+        let on = crate::prs::OnPr { repo: p.repo.clone(), number: p.number, url: p.url.clone(), title };
+        let r = crate::prs::PrRef { repo: p.repo.clone(), number: p.number };
+        let Ok(inline) = run(tools, dir, "gh", &["api", &crate::prs::comments_api_path(&r)]) else { continue };
+        let Ok(inline) = serde_json::from_str::<Value>(&inline) else { continue };
+        let mut all = crate::prs::from_view(&on, v);
+        all.extend(crate::prs::from_api(&on, &inline));
+        out.extend(crate::prs::take_new(store, slug, &p.url, all, &iso(now_secs())).unwrap_or_default());
+    }
+    out
 }
 
 // ---- Stored state -----------------------------------------------------------------
@@ -717,7 +773,8 @@ impl Watcher {
             let tags = item.effective_tags();
             let has_pr = tags.get("pr").is_some_and(|p| !p.trim().is_empty());
             let recorded = read(store, &item.slug).is_some_and(|c| c.branch.is_some() || c.detached.is_some());
-            if !(wt.exists() || recorded || has_pr) {
+            let reported = !crate::prs::read(store, &item.slug).prs.is_empty();
+            if !(wt.exists() || recorded || has_pr || reported) {
                 continue;
             }
             let remotes = worktree::remotes(tools, &repo);
@@ -752,7 +809,8 @@ impl Watcher {
         let since = Duration::from_secs(now_secs().saturating_sub(before.changed_at.max(flow_touched(store, slug))));
         let tier = Tier::of(w.item.session.is_some(), since);
         let local_due = self.schedule.local_due(slug, now, tier);
-        let github_due = w.github.is_some() && self.schedule.github_due(slug, now, tier);
+        let reports = !crate::prs::read(store, slug).prs.is_empty();
+        let github_due = (w.github.is_some() || reports) && self.schedule.github_due(slug, now, tier);
         if !local_due && !github_due {
             return false;
         }
@@ -793,11 +851,18 @@ impl Watcher {
             }
             let tags = w.item.effective_tags();
             let pr = tags.get("pr").map(|p| p.trim()).filter(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
-            match read_prs(tools, &w.repo.root, repo, next.branch.as_deref(), pr, self.viewer.as_deref(), next.seen_at.as_deref()) {
+            let reported: Vec<crate::prs::PrRef> = crate::prs::read(store, slug).prs.iter().filter_map(|p| crate::prs::parse_url(&p.url)).collect();
+            match read_prs(tools, &w.repo.root, repo, next.branch.as_deref(), pr, &reported, self.viewer.as_deref(), next.seen_at.as_deref()) {
                 Ok(prs) => {
                     self.schedule.github_ok();
                     problem_changed |= set_problem(None);
-                    next.prs = prs;
+                    if crate::flow::read(store, slug).started() {
+                        let new = new_comments_for(tools, store, slug, &w.repo.root, &prs);
+                        if !new.is_empty() {
+                            deliver(store, slug, &new);
+                        }
+                    }
+                    next.prs = prs.into_iter().map(|(p, _)| p).collect();
                     next.stale = false;
                     next.github_error = None;
                 }
@@ -822,6 +887,19 @@ impl Watcher {
     }
 }
 
+/// Send the session new review comments: the `pr.comments` event, through the outbox.
+fn deliver(store: &Store, slug: &str, comments: &[crate::prs::PrComment]) {
+    let data = serde_json::json!({ "comments": comments });
+    match crate::events::prompt(store, slug, crate::events::PR_COMMENTS, data) {
+        Ok(p) => {
+            if let Err(e) = crate::flow::enqueue_prompt(store, slug, p) {
+                eprintln!("docket: couldn't queue review comments for {slug}: {e}");
+            }
+        }
+        Err(e) => eprintln!("docket: couldn't render review comments for {slug}: {e}"),
+    }
+}
+
 /// When the item's flow (its docs' state) last changed, in seconds since the epoch.
 fn flow_touched(store: &Store, slug: &str) -> u64 {
     std::fs::metadata(store.item_dir(slug).join(crate::flow::FLOW_FILE))
@@ -841,13 +919,21 @@ pub struct CodeView {
     pub problem: Option<String>,
 }
 
+/// The item's [`CodeState`] with, in `reported`, the pull requests its session reported that the
+/// watcher hasn't read (yet, or ever, when they aren't on GitHub).
+pub fn with_reported(store: &Store, slug: &str) -> Option<CodeState> {
+    let reported = crate::prs::read(store, slug).prs;
+    let mut c = read(store, slug);
+    if c.is_none() && reported.is_empty() {
+        return None;
+    }
+    let c2 = c.get_or_insert_with(CodeState::default);
+    c2.reported = reported.into_iter().filter(|r| !c2.prs.iter().any(|p| p.url == r.url)).collect();
+    c
+}
+
 pub fn view(store: &Store) -> CodeView {
-    let items = store
-        .list_items()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|i| read(store, &i.slug).map(|c| (i.slug, c)))
-        .collect();
+    let items = store.list_items().unwrap_or_default().into_iter().filter_map(|i| with_reported(store, &i.slug).map(|c| (i.slug, c))).collect();
     CodeView { items, problem: problem() }
 }
 
@@ -949,6 +1035,7 @@ mod tests {
             ("gh", &["pr", "list", "--repo", "o/n", "--head", "x"]),
             ("gh", &["pr", "view", "7", "--repo", "o/n"]),
             ("gh", &["api", "user", "--jq", ".login"]),
+            ("gh", &["api", "repos/o/n/pulls/7/comments?per_page=100&sort=created&direction=desc"]),
         ] {
             assert!(allowed(p, a), "{p} {a:?}");
         }
@@ -967,6 +1054,11 @@ mod tests {
             ("gh", &["api", "-X", "POST", "repos/o/n/issues"]),
             ("gh", &["api", "user", "-f", "x=y"]),
             ("gh", &["api", "repos/o/n/pulls/7/merge"]),
+            ("gh", &["api", "repos/o/n/pulls/7/comments", "-f", "body=x"]),
+            ("gh", &["api", "repos/o/n/pulls/7/comments", "--method", "POST"]),
+            ("gh", &["api", "repos/o/n/pulls/7/comments", "--input", "x.json"]),
+            ("gh", &["api", "repos/o/n/pulls/7/comments/3/replies"]),
+            ("gh", &["api", "repos/o/../pulls/7/comments"]),
             ("rm", &["-rf", "/"]),
         ] {
             assert!(!allowed(p, a), "{p} {a:?}");
@@ -1124,6 +1216,8 @@ echo "$@" >> "$d/gh.log"
 case "$1 $2" in
   "api user") echo me ;;
   "pr list") cat "$d/prs.json" 2>/dev/null || echo '[]' ;;
+  "pr view") cat "$d/view-$3.json" ;;
+  "api repos/"*) cat "$d/inline.json" 2>/dev/null || echo '[]' ;;
   *) echo "unexpected: $@" >&2; exit 1 ;;
 esac
 "#;
@@ -1242,6 +1336,73 @@ esac
         let calls = f.gh_log().lines().count();
         w.tick(&f.store, &f.tools, m(120));
         assert_eq!(f.gh_log().lines().count(), calls);
+    }
+
+    #[test]
+    fn review_comments_on_a_reported_pull_request_reach_the_session_once() {
+        let f = setup();
+        let t0 = Instant::now();
+        let m = |n: u64| t0 + Duration::from_secs(n * 60);
+        let mut w = Watcher::default();
+        // The session reported #21 in another repo an hour ago; its branch has no pull request here.
+        let url = "https://github.com/o/other/pull/21";
+        crate::prs::report(&f.store, SLUG, &[(url.into(), "Part 1 of 2".into())], "2027-01-01T10:00:00Z").unwrap();
+        let view = |comments: Value| {
+            let mut v = gh_pr(21, "OPEN", json!({ "url": url, "reviews": [], "comments": comments }));
+            v["title"] = json!("Part 1");
+            v
+        };
+        fs::write(f.at("bin/view-21.json"), view(json!([])).to_string()).unwrap();
+        fs::write(
+            f.at("bin/inline.json"),
+            json!([
+                { "id": 5, "user": { "login": "rev" }, "body": "before it was reported", "path": "a.rs", "line": 1, "html_url": "https://github.com/o/other/pull/21#discussion_r5", "created_at": "2027-01-01T09:00:00Z" },
+                { "id": 6, "user": { "login": "rev" }, "body": "off by one", "path": "src/lib.rs", "line": 42, "diff_hunk": "@@ -1 +1 @@", "html_url": "https://github.com/o/other/pull/21#discussion_r6", "created_at": "2027-01-01T11:00:00Z" },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        // Not started: nothing is sent, and the pull request is still read and shown.
+        w.tick(&f.store, &f.tools, t0);
+        assert!(!crate::flow::has_outbox(&f.store, SLUG));
+        let s = f.state();
+        assert_eq!((s.prs.len(), s.prs[0].repo.as_str(), s.prs[0].url.as_str()), (1, "o/other", url));
+        assert!(f.gh_log().contains("pr view 21 --repo o/other"), "{}", f.gh_log());
+        assert!(with_reported(&f.store, SLUG).unwrap().reported.is_empty(), "read, so not listed again as only reported");
+
+        // Started: the comment made after the report is sent, with its pull request, file and line.
+        fs::write(f.store.item_dir(SLUG).join(crate::flow::FLOW_FILE), r#"{"started":true}"#).unwrap();
+        w.tick(&f.store, &f.tools, m(3));
+        let b = crate::flow::claim(&f.store, SLUG).expect("a batch");
+        let p = b.prompt.unwrap();
+        assert!(p.starts_with("Docket event `pr.comments`") && p.contains("reply_pr_comment"), "{p}");
+        assert!(p.contains("\"path\": \"src/lib.rs\"") && p.contains("\"line\": 42") && p.contains("\"title\": \"Part 1 of 2\"") && p.contains(url), "{p}");
+        assert!(!p.contains("before it was reported"), "{p}");
+        assert!(!p.contains("merge the"), "never told to merge: {p}");
+
+        // Read again: nothing new. Then a labeled reply (Claude's) and the user's own comment: only the user's goes.
+        w.tick(&f.store, &f.tools, m(6));
+        assert!(!crate::flow::has_outbox(&f.store, SLUG));
+        let reply = format!("{}\n🤖 **Claude**: fixed", crate::prs::MARKER);
+        fs::write(
+            f.at("bin/view-21.json"),
+            view(json!([
+                { "id": "IC1", "author": { "login": "me" }, "body": reply, "createdAt": "2027-01-01T12:00:00Z", "url": "https://github.com/o/other/pull/21#issuecomment-1" },
+                { "id": "IC2", "author": { "login": "me" }, "body": "thanks, and rename it", "createdAt": "2027-01-01T12:05:00Z", "url": "https://github.com/o/other/pull/21#issuecomment-2" },
+            ]))
+            .to_string(),
+        )
+        .unwrap();
+        w.tick(&f.store, &f.tools, m(9));
+        let p = crate::flow::claim(&f.store, SLUG).expect("a batch").prompt.unwrap();
+        assert!(p.contains("rename it") && !p.contains("fixed"), "{p}");
+        assert!(crate::flow::claim(&f.store, SLUG).is_none());
+
+        // Only reads went to gh.
+        for l in f.gh_log().lines() {
+            assert!(l.starts_with("api user") || l.starts_with("pr list") || l.starts_with("pr view") || l.starts_with("api repos/o/other/pulls/21/comments"), "{l}");
+        }
     }
 
     #[test]

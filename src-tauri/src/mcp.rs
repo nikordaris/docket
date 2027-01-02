@@ -193,7 +193,8 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                         set another status to revive it). It never changes anything at the source.",
     });
     match caller {
-        Caller::Item(_) => plan_mode_safe(vec![
+        Caller::Item(_) => {
+            let mut item_tools = plan_mode_safe(vec![
             tool(
                 "get_item",
                 "This work item's record: title, source, Docket status, whether the source still has it open, tags and docket.",
@@ -260,7 +261,46 @@ pub fn tools(caller: &Caller) -> Vec<Value> {
                     &["quote", "body"],
                 ),
             ),
-        ]),
+            tool(
+                "report_prs",
+                "Record the pull requests you opened or updated for this item (the whole stack, each with its URL and title). \
+                 Docket links them on the item, watches them, and sends you new review comments on them. Reporting one again \
+                 updates its title; none is removed.",
+                obj(
+                    json!({
+                        "prs": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": { "url": { "type": "string" }, "title": { "type": "string" } },
+                                "required": ["url", "title"],
+                            },
+                        },
+                    }),
+                    &["prs"],
+                ),
+            ),
+        ]);
+            // It posts on GitHub as the user, so plan mode refuses it, and it asks unless the agent
+            // allows it (`agent::Output::Comment`).
+            let mut reply = tool(
+                "reply_pr_comment",
+                "Answer a review comment on one of this item's pull requests, on GitHub. Docket posts it as the user, labeled as \
+                 yours (Claude's). With `in_reply_to` (an inline comment's id) it goes in that comment's thread; without, it's a \
+                 comment on the pull request. It only comments: it can't merge, approve or resolve.",
+                obj(
+                    json!({
+                        "url": { "type": "string", "description": "The pull request's URL." },
+                        "in_reply_to": { "type": ["string", "integer"], "description": "The inline comment's id, from the comments Docket sent." },
+                        "body": { "type": "string", "description": "Your answer, in Markdown. The label is added for you." },
+                    }),
+                    &["url", "body"],
+                ),
+            );
+            reply["annotations"] = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true });
+            item_tools.push(reply);
+            item_tools
+        }
         Caller::Orchestrator => {
             let name = json!({ "type": "string", "description": "Lowercase letters, digits and dashes; starts with a letter; up to 32." });
             let title = json!({ "type": "string", "description": "What to call it, in the user's words (\"Web app\"). Docket makes its id from it: the `name` in the result, which the other tools take." });
@@ -1234,6 +1274,29 @@ fn run(inner: &Arc<Inner>, caller: &Caller, name: &str, args: &Value) -> Result<
             )?;
             Ok(json!({ "version": v }))
         }
+        "report_prs" => {
+            let list: Vec<(String, String)> = args
+                .get("prs")
+                .and_then(Value::as_array)
+                .ok_or("`prs` must be a list of { url, title }")?
+                .iter()
+                .map(|p| (p.get("url").and_then(Value::as_str).unwrap_or("").to_string(), p.get("title").and_then(Value::as_str).unwrap_or("").to_string()))
+                .collect();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            to_value(json!({ "prs": crate::prs::report(&inner.store, &slug()?, &list, &crate::code::iso(now))? }))
+        }
+        "reply_pr_comment" => {
+            let slug = slug()?;
+            let mut mine: Vec<String> = crate::prs::read(&inner.store, &slug).prs.into_iter().map(|p| p.url).collect();
+            mine.extend(crate::code::read(&inner.store, &slug).map(|c| c.prs.into_iter().map(|p| p.url).collect::<Vec<_>>()).unwrap_or_default());
+            let in_reply_to = match args.get("in_reply_to") {
+                Some(Value::Number(n)) => Some(n.to_string()),
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => None,
+            };
+            let url = crate::prs::reply(&inner.tools(), &inner.store, &slug, &mine, &str_arg(args, "url")?, in_reply_to.as_deref(), &str_arg(args, "body")?)?;
+            Ok(json!({ "posted": url }))
+        }
         "reply_comment" => {
             let (slug, thread) = (slug()?, str_arg(args, "thread")?);
             to_value(crate::flow::reply(&inner.store, &slug, &thread, &str_arg(args, "body")?, crate::flow::Author::Claude)?)
@@ -1733,13 +1796,39 @@ mod tests {
         let item = names(&Caller::Item("manual-aaaaaaaaaaaa".into()));
         assert_eq!(
             item,
-            ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment"]
+            ["get_item", "tag_item", "set_item_status", "read_doc", "edit_doc", "write_doc", "reply_comment", "add_comment", "report_prs", "reply_pr_comment"]
         );
-        assert!(!item.iter().any(|t| t.contains("resolve")), "only the user resolves threads");
+        assert!(!item.iter().any(|t| t.contains("resolve") || t.contains("merge")), "only the user resolves threads and merges");
         for t in tools(&Caller::Item("x".into())) {
             assert!(t["inputSchema"]["properties"].get("slug").is_none(), "{t}");
-            assert_eq!(t["annotations"]["readOnlyHint"], true, "plan mode refuses it otherwise: {t}");
+            // Replying posts on GitHub: plan mode refuses it, and it asks unless the agent allows it.
+            let posts = t["name"] == "reply_pr_comment";
+            assert_eq!(t["annotations"]["readOnlyHint"], !posts, "plan mode refuses it otherwise: {t}");
         }
+        assert!(crate::agent::Output::Comment.rules().contains(&"mcp__docket__reply_pr_comment"));
+    }
+
+    #[test]
+    fn an_item_session_reports_its_own_pull_requests() {
+        let (_t, inner) = setup();
+        let (a, b) = ("manual-aaaaaaaaaaaa", "manual-bbbbbbbbbbbb");
+        let me = Caller::Item(a.into());
+        let prs = json!({ "slug": b, "prs": [
+            { "url": "https://github.com/o/n/pull/7/files", "title": "Part 1" },
+            { "url": "https://github.com/o/n/pull/8", "title": "Part 2" },
+        ] });
+        let r = call(&inner, &me, "report_prs", &prs).unwrap();
+        assert_eq!(r["prs"].as_array().unwrap().len(), 2);
+        assert_eq!(r["prs"][0]["url"], "https://github.com/o/n/pull/7");
+        assert!(crate::prs::read(&inner.store, b).prs.is_empty(), "not the other item");
+        // The item shows them, and Accept passes them on.
+        let c = crate::code::with_reported(&inner.store, a).unwrap();
+        assert_eq!(c.reported.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Part 1", "Part 2"]);
+        assert_eq!(crate::prs::as_data(&inner.store, a)[1], json!({ "url": "https://github.com/o/n/pull/8", "title": "Part 2" }));
+        assert!(call(&inner, &me, "report_prs", &json!({ "prs": [{ "url": "#7", "title": "x" }] })).unwrap_err().contains("isn't a link"));
+        // Replies only go on its own pull requests.
+        let e = call(&inner, &me, "reply_pr_comment", &json!({ "url": "https://github.com/o/n/pull/9", "body": "hi" })).unwrap_err();
+        assert!(e.contains("isn't one of this item's"), "{e}");
     }
 
     #[test]
@@ -2253,7 +2342,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["tools"].is_object());
         assert!(handle(&me, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &fwd).is_none());
         let list = handle(&me, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &fwd).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         let ok = handle(&me, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_item" } }), &fwd).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("get_item"));

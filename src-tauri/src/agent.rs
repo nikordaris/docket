@@ -100,6 +100,7 @@ const PREVIOUS: &[(&str, &str)] = &[
     (BUILD, include_str!("../defaults/agents/previous/build-3.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-4.md")),
     (BUILD, include_str!("../defaults/agents/previous/build-5.md")),
+    (BUILD, include_str!("../defaults/agents/previous/build-6.md")),
 ];
 /// Earlier versions of the defaults' `settings.json`, word for word. One that still equals
 /// one was never edited, so it becomes the current default.
@@ -136,7 +137,7 @@ impl Output {
         match self {
             Output::Push => &["Bash(git push:*)"],
             Output::PullRequest => &["Bash(gh pr create:*)", "Bash(gh stack submit:*)", "Bash(gh stack push:*)"],
-            Output::Comment => &["Bash(gh pr comment:*)", "Bash(gh pr review:*)", "Bash(gh issue comment:*)"],
+            Output::Comment => &["Bash(gh pr comment:*)", "Bash(gh pr review:*)", "Bash(gh issue comment:*)", "mcp__docket__reply_pr_comment"],
             Output::Merge => &["Bash(gh pr merge:*)", "Bash(gh stack merge:*)"],
             Output::Publish => &[
                 "Bash(npm publish:*)",
@@ -174,7 +175,7 @@ pub fn covers(r: &str, outputs: &[Output]) -> bool {
     }
     let Some(inner) = r.strip_prefix("Bash(").and_then(|s| s.strip_suffix(')')) else { return false };
     let prefix = inner.trim_end_matches('*').trim_end_matches(':').trim();
-    outputs.iter().flat_map(|o| o.rules()).any(|out| {
+    outputs.iter().flat_map(|o| o.rules()).filter(|out| out.starts_with("Bash(")).any(|out| {
         let cmd = out.trim_start_matches("Bash(").trim_end_matches(":*)");
         cmd.starts_with(prefix) || prefix.starts_with(cmd)
     })

@@ -3,7 +3,7 @@ import type { CodeState, Pr } from "./api";
 import { branchUrl, ciLabel, codeReasons, DRIFT_LIMIT, prLabel, pushLabel } from "./code";
 
 const pr = (number: number, state: Pr["state"], over: Partial<Pr> = {}): Pr => ({
-  number, title: "Fix it", url: `https://github.com/o/n/pull/${number}`, state, mergeable: "unknown",
+  number, repo: "o/n", title: "Fix it", url: `https://github.com/o/n/pull/${number}`, state, mergeable: "unknown",
   ci: { state: "none", failing: [] }, newComments: 0, ...over,
 });
 const pushed = (over: Partial<CodeState> = {}): CodeState => ({

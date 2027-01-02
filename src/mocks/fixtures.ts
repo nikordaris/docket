@@ -70,6 +70,7 @@ export const codeState = (branch: string, o: Partial<CodeState> = {}): CodeState
 /** Pull request `number` of `repo`, open, waiting on review, CI not run. */
 export const pullRequest = (repo: string, number: number, title: string, o: Partial<Pr> = {}): Pr => ({
   number,
+  repo,
   title,
   url: `https://github.com/${repo}/pull/${number}`,
   state: "open",

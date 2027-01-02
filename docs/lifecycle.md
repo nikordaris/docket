@@ -38,8 +38,8 @@ your repo. Docket never deletes anything outside its own `worktrees/`.
 
 ## Events
 
-Each button that tells an item's session something sends an event. Its skill is the prompt the
-session gets.
+Each button that tells an item's session something sends an event, and so do new review comments on
+its pull requests. Its skill is the prompt the session gets.
 
 | Event | Skill | Sent when you | `data` |
 | --- | --- | --- | --- |
@@ -47,7 +47,8 @@ session gets.
 | `plan.changes_requested` | `on-plan-changes-requested` | choose "No, keep planning" | `plan`: its path. Your comments follow |
 | `plan.approved` | `on-plan-approved` | approve the plan | `plan`, `doc`: paths; `mode`: `acceptEdits` or `default`; `edits`: the same in words; `sameSession`: whether the session that planned builds it |
 | `work.changes_requested` | `on-work-changes-requested` | choose "No, keep building" | `doc`: its path; `diff`: your edits to it, or `null`. Your comments follow |
-| `work.accepted` | `on-work-accepted` | accept the work | `doc`, `plan`: paths; `prs`: the item's pull requests; `closes`: `Closes owner/name#12` for a GitHub issue, else empty |
+| `work.accepted` | `on-work-accepted` | accept the work | `doc`, `plan`: paths; `prs`: the pull requests the session reported (`url`, `title`); `closes`: `Closes owner/name#12` for a GitHub issue, else empty |
+| `pr.comments` | `on-pr-comments` | (no button) someone comments on one of the item's open pull requests, you included | `comments`: each new one, oldest first, with its `pr` (`repo`, `number`, `url`, `title`), `id`, `kind` (`inline`, `review` or `conversation`), `author`, `body`, a review's `state`, an inline one's `path`, `line`, `diffHunk` and `inReplyTo`, its `url` and `createdAt`. Claude's own replies aren't sent |
 
 The skill's `$ARGUMENTS` becomes the event as JSON; without it, the event is added at the end:
 
@@ -106,9 +107,15 @@ Sessions change Docket through its MCP server ([`mcp.rs`](../src-tauri/src/mcp.r
 checks as the app: a step the app's button refuses, the tool refuses too.
 
 **An item's session**, about its own item: `get_item`, `tag_item`, `set_item_status`, `read_doc`,
-`edit_doc`, `write_doc`, `reply_comment`, `add_comment`. None of them asks. All are marked read-only
+`edit_doc`, `write_doc`, `reply_comment`, `add_comment`, and `report_prs` (the pull requests it
+opened, which the item then links and watches). None of them asks. All are marked read-only
 (`readOnlyHint`) though some write: the session uses them while it plans, and Claude Code's plan mode
 refuses any MCP tool not marked read-only. They change only Docket's records, never the workspace.
+
+One more, `reply_pr_comment`, answers a review comment on one of the item's pull requests: Docket
+posts it on GitHub as you, labeled as Claude's. It isn't read-only, so plan mode refuses it, and it
+asks first unless the agent's rules allow `mcp__docket__reply_pr_comment`, like the other ways of
+commenting. It can't merge.
 
 **The orchestrator** can do everything the app's buttons do, so you can run Docket from its chat,
 your phone included. Each tool is a read, a write or destructive, and says so in its MCP annotations

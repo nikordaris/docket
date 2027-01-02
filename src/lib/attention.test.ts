@@ -77,7 +77,7 @@ describe("attention with code", () => {
   const code = (ci: "failing" | "pending"): CodeState => ({
     branch: "b", worktree: true, local: true, upstream: "origin/b", ahead: 0, behind: 0, behindBase: 0, uncommitted: 0,
     stale: false, changedAt: 0,
-    prs: [{ number: 4, title: "", url: "", state: "open", mergeable: "clean", newComments: 0, ci: { state: ci, failing: [] } }],
+    prs: [{ number: 4, repo: "o/n", title: "", url: "", state: "open", mergeable: "clean", newComments: 0, ci: { state: ci, failing: [] } }],
   });
   /** The same cases as `attention_and_step_match_the_side_panel` in `flow.rs`. */
   it("needs you when the code does, after dialogs, running sessions and the plan", () => {
