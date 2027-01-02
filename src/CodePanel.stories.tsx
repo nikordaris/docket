@@ -61,6 +61,21 @@ export const Merged: Story = {
   },
 };
 
+/** A stack the item's session reported with `report_prs`: the base of the stack in a library repo
+ * (`acme/ui#88`, merged), the item's own pull request with CI running, and the top of the stack, just
+ * opened and not read from GitHub yet, as a link with its title. */
+export const ReportedStack: Story = {
+  args: {
+    code: codeState("checkout-keep-cart", {
+      prs: [
+        pullRequest("acme/ui", 88, "Cart: a session-safe store", { state: "merged", review: "approved" }),
+        PR({ ci: { state: "pending", failing: [] } }),
+      ],
+      reported: [{ url: "https://github.com/acme/web-app/pull/432", title: "Cart: restore it after login", reportedAt: "2027-01-01T10:00:00Z" }],
+    }),
+  },
+};
+
 /** gh's login expired: one problem for the app, and the pull requests as last read. */
 export const LoggedOut: Story = {
   args: {

@@ -135,7 +135,7 @@ impl Flow {
     /// Whether the work has begun. Ending the session doesn't undo that; Start over does. A brief
     /// you submitted or a plan you approved counts too, for items whose session was ended back when
     /// ending it went back to the start.
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.started || self.brief.is_some() || self.mode.is_some() || self.stage.as_deref().is_some_and(|s| s != "read")
     }
 }
@@ -560,7 +560,7 @@ pub fn review_sent(store: &Store, slug: &str, now: &str) -> bool {
 /// "Accept": you accept the work as the item doc (`text`) says it is now, and the session gets the
 /// `work.accepted` event, whose default skill publishes it: pushes, and opens the pull request or
 /// updates the one already open, with the line that files it under the item (`Closes
-/// <repo>#<issue>` for a GitHub issue).
+/// <repo>#<issue>` for a GitHub issue). `prs` is what the session reported (`prs.rs`).
 pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
     if read(store, slug).mode.is_none() {
         return Err("approve the plan first: there's nothing built to accept yet".into());
@@ -576,7 +576,7 @@ pub fn accept(store: &Store, slug: &str, text: &str) -> Result<(), String> {
         "doc": dir.join(DOC),
         "plan": dir.join(PLAN),
         "closes": closes,
-        "prs": item.payload.get("prs").cloned().unwrap_or(serde_json::json!([])),
+        "prs": crate::prs::as_data(store, slug),
     });
     let prompt = crate::events::prompt(store, slug, crate::events::WORK_ACCEPTED, data)?;
     let _g = lock();

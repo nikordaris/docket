@@ -256,10 +256,22 @@ export interface CodeState {
   gitError?: string;
   seenAt?: string;
   changedAt: number;
+  /** Pull requests the item's session reported that the watcher hasn't read (yet, or ever, when
+   * they aren't on GitHub): links with their title. */
+  reported?: ReportedPr[];
+}
+
+/** A pull request the item's session reported with `report_prs`. */
+export interface ReportedPr {
+  url: string;
+  title: string;
+  reportedAt: string;
 }
 
 export interface Pr {
   number: number;
+  /** `owner/name`, from its URL. */
+  repo: string;
   title: string;
   url: string;
   state: "open" | "draft" | "merged" | "closed";

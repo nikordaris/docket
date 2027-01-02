@@ -32,6 +32,8 @@ pub const PLAN_CHANGES_REQUESTED: &str = "plan.changes_requested";
 pub const WORK_CHANGES_REQUESTED: &str = "work.changes_requested";
 /// Accept, on the review: by default, publish the work (open or update its pull request).
 pub const WORK_ACCEPTED: &str = "work.accepted";
+/// Not a button: new review comments on the item's pull requests (`code.rs`, `prs.rs`).
+pub const PR_COMMENTS: &str = "pr.comments";
 
 /// Docket's default skills, as `(event, SKILL.md)`.
 pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
@@ -40,6 +42,7 @@ pub const DEFAULT_SKILLS: &[(&str, &str)] = &[
     (PLAN_CHANGES_REQUESTED, include_str!("../skills/on-plan-changes-requested/SKILL.md")),
     (WORK_CHANGES_REQUESTED, include_str!("../skills/on-work-changes-requested/SKILL.md")),
     (WORK_ACCEPTED, include_str!("../skills/on-work-accepted/SKILL.md")),
+    (PR_COMMENTS, include_str!("../skills/on-pr-comments/SKILL.md")),
 ];
 
 /// Earlier versions of the defaults, word for word, by skill name. A copy that still equals one was
@@ -48,6 +51,7 @@ const PREVIOUS_SKILLS: &[(&str, &str)] = &[
     ("on-brief-submitted", include_str!("../skills/previous/on-brief-submitted-1.md")),
     ("on-plan-approved", include_str!("../skills/previous/on-plan-approved-1.md")),
     ("on-work-accepted", include_str!("../skills/previous/on-work-accepted-1.md")),
+    ("on-work-accepted", include_str!("../skills/previous/on-work-accepted-2.md")),
 ];
 
 /// Whether `text`, the skill called `name`, is Docket's default, now or in an earlier version.
@@ -180,6 +184,21 @@ mod tests {
         assert!(prompt(&store, SLUG, WORK_ACCEPTED, serde_json::json!({})).unwrap().contains("(Docket's"), "unedited");
         // The others are still Docket's.
         assert!(prompt(&store, SLUG, PLAN_APPROVED, serde_json::json!({})).unwrap().contains("(Docket's `on-plan-approved` skill)"));
+    }
+
+    #[test]
+    fn publishing_and_review_comments_never_merge() {
+        let (_t, store) = setup();
+        for event in [WORK_ACCEPTED, PR_COMMENTS] {
+            let p = prompt(&store, SLUG, event, serde_json::json!({})).unwrap().to_lowercase();
+            for line in p.lines().filter(|l| l.contains("merg")) {
+                assert!(line.contains("don't merge") || line.contains("never merges") || line.contains("leave merging"), "{event}: {line}");
+            }
+        }
+        let accepted = prompt(&store, SLUG, WORK_ACCEPTED, serde_json::json!({})).unwrap();
+        assert!(accepted.contains("report_prs") && accepted.contains("acceptance criteria"), "{accepted}");
+        let comments = prompt(&store, SLUG, PR_COMMENTS, serde_json::json!({})).unwrap();
+        assert!(comments.contains("reply_pr_comment") && comments.contains("in_reply_to"), "{comments}");
     }
 
     #[test]

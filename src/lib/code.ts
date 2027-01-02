@@ -114,3 +114,11 @@ export function branchUrl(c: CodeState, repo: string | undefined): string | null
   const root = fromPr ?? (repo ? `https://github.com/${repo}` : null);
   return root ? `${root}/tree/${c.branch}` : null;
 }
+
+/** How a pull request's link reads: `#12` in the item's repo (`repo`, `owner/name`) or when it has none, else
+ * `owner/name#12`; null when `url` isn't a GitHub pull request. */
+export function prRef(url: string, repo: string | undefined): string | null {
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+  if (!m) return null;
+  return !repo || m[1].toLowerCase() === repo.toLowerCase() ? `#${m[2]}` : `${m[1]}#${m[2]}`;
+}

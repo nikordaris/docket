@@ -13,6 +13,8 @@
 //!   its own copy of it.
 //! - [`names`]: what people call dockets and workspaces, and the ids made from that.
 //! - [`mcp`]: the MCP server sessions change Docket through.
+//! - [`code`], [`prs`]: where each item's branch and pull requests stand, the pull requests its
+//!   session reports, and their review comments to and from the session.
 //! - [`toolconfig`], [`tools`], [`shellenv`]: finding the programs Docket runs.
 //! - [`update`]: updating an installed app from `main`.
 //! - [`app`]: Tauri commands and background work.
@@ -25,6 +27,7 @@ pub mod delivery;
 pub mod flow;
 pub mod hc;
 pub mod plugin;
+pub mod prs;
 pub mod hooks;
 pub mod itemdoc;
 pub mod mcp;

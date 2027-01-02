@@ -306,7 +306,7 @@ describe("Queue code", () => {
   const p = { started: true, briefSubmitted: true, plan: true, doc: true, approved: true, accepted: true };
   const code = (ci: "failing" | "pending") => ({
     branch: "x", worktree: true, local: true, upstream: "origin/x", ahead: 0, behind: 0, behindBase: 0, uncommitted: 0, stale: false, changedAt: 0,
-    prs: [{ number: 7, title: "", url: "", state: "open" as const, mergeable: "clean" as const, newComments: 0, ci: { state: ci, failing: ci === "failing" ? [{ name: "test" }] : [] } }],
+    prs: [{ number: 7, repo: "o/n", title: "", url: "", state: "open" as const, mergeable: "clean" as const, newComments: 0, ci: { state: ci, failing: ci === "failing" ? [{ name: "test" }] : [] } }],
   });
   it("says why an item's code needs you, and stays quiet when it doesn't", () => {
     show({ progress: { a: p, b: p }, code: { a: code("failing"), b: code("pending") } });
