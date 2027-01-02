@@ -5,6 +5,9 @@ export type Tags = Record<string, string>;
 /** Docket's own status. Sync sets `triage` on new items and opening a session sets `in_progress`; the
  * rest is up to you or Claude. `declined` is an archive you can revive from. */
 export type Status = "triage" | "todo" | "in_progress" | "done" | "declined";
+/** Every status, in process order. The one definition both queue views read (the board's columns
+ * left to right, the list's groups bottom to top) and every status pick lists; custom statuses,
+ * when they come, replace this list rather than adding another. */
 export const STATUSES: Status[] = ["triage", "todo", "in_progress", "done", "declined"];
 export const STATUS_LABEL: Record<Status, string> = {
   triage: "Triage",
