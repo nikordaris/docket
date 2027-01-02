@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { fn } from "storybook/test";
+import { fn, userEvent, within } from "storybook/test";
 import { Queue, ALL_DOCKETS } from "./Queue";
 import { codeState, defaultState, pullRequest, slugOf } from "./mocks/fixtures";
 import type { Progress } from "./lib/api";
+import type { State } from "./mocks/fixtures";
 
 /** The docket panel's queue: each workspace as one list of the items its dockets bring in, with its
  * own search, status pick and source chips. */
@@ -152,3 +153,38 @@ export const BoardFilteredStatus: Story = {
 };
 
 export const Empty: Story = { args: { items: [], workspaces: [], dockets: [], docket: ALL_DOCKETS } };
+
+/** The workspace headers' controls: filter, refresh (sync the workspace's dockets now) and new
+ * docket, one set of icon buttons. web-app's refresh skips its paused docket, Design reviews. */
+export const RefreshIdle: Story = { args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app" } };
+
+const refresh = (workspace: string): Story["play"] => async ({ canvasElement }) => {
+  await userEvent.click(within(canvasElement).getByRole("button", { name: `Sync ${workspace}'s dockets now` }));
+};
+
+/** Refreshing: the icon spins and the button is disabled until every sync finishes. */
+export const RefreshSyncing: Story = {
+  ...RefreshIdle,
+  parameters: { demo: { state: (st: State) => void (st.syncs = { "web-app": { delayMs: Infinity } }) } },
+  play: refresh("web-app"),
+};
+
+/** A refresh finished: what came in, under the header, for a few seconds. */
+export const RefreshFinished: Story = {
+  ...RefreshIdle,
+  parameters: { demo: { state: (st: State) => void (st.syncs = { "web-app": { report: { added: 2, updated: 0, closed: 1 } } }) } },
+  play: async (ctx) => {
+    await refresh("web-app")!(ctx);
+    await within(ctx.canvasElement).findByText("2 new, 1 closed");
+  },
+};
+
+/** A refresh whose sync failed: the docket and its error, until closed with ×. */
+export const RefreshError: Story = {
+  ...RefreshIdle,
+  parameters: { demo: { state: (st: State) => void (st.syncs = { api: { error: "gh: HTTP 502 from api.github.com (retrying in 5m)" } }) } },
+  play: async (ctx) => {
+    await refresh("api")!(ctx);
+    await within(ctx.canvasElement).findByRole("button", { name: "Close api's sync errors" });
+  },
+};

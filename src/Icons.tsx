@@ -54,3 +54,19 @@ export const FilterIcon = (p: P) => (
     <path d="M3 5h18l-7 8v6l-4 2v-8z" />
   </Svg>
 );
+
+/** A plus: add something, such as a docket to a workspace. */
+export const PlusIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 5v14" />
+    <path d="M5 12h14" />
+  </Svg>
+);
+
+/** A circular arrow: sync now. */
+export const RefreshIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+    <path d="M20 4v7h-7" />
+  </Svg>
+);

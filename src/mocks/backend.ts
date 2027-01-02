@@ -398,8 +398,13 @@ export const handlers = {
     docketOf(s, name).paused = paused;
     changed("dockets-changed");
   },
-  syncNow: ({ docket: name }, s) => {
-    docketOf(s, name).status.lastError = null;
+  syncNow: async ({ docket: name }, s) => {
+    const d = docketOf(s, name);
+    const script = s.syncs?.[name] ?? {};
+    if (script.delayMs) await new Promise((r) => (script.delayMs === Infinity ? undefined : setTimeout(r, script.delayMs)));
+    d.status.lastSync = Math.floor(Date.now() / 1000);
+    d.status.lastError = script.error ?? null;
+    if (!script.error) d.status.lastReport = script.report ?? { added: 0, updated: 0, closed: 0 };
     changed("dockets-changed");
   },
   previewSource: ({ plugin, config }, s) => {

@@ -644,10 +644,12 @@ impl Inner {
         session::start_over(&self.store, &self.tools(), &self.herdr(), slug, force).map_err(err)
     }
 
-    /// Sync a docket now, whatever its interval.
+    /// Sync a docket now, whatever its interval. Returns once the sync is done and its status
+    /// updated, and emits `dockets-changed` so the UI shows that status without waiting for the timer.
     pub fn sync_now(&self, docket: &str) -> Result<(), String> {
         check_id(docket)?;
         self.sync_one(docket);
+        self.notify("dockets-changed");
         Ok(())
     }
 
