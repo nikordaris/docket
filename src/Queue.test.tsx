@@ -220,7 +220,7 @@ describe("Queue status", () => {
 
   const groupHeads = () => [...document.querySelectorAll(".status-group-head .title")].map((e) => e.textContent);
 
-  it("groups the list by status by default, in progress first, newest first in each group", () => {
+  it("groups the list by status by default, in process order from the bottom (triage last), newest first in each group", () => {
     const dated = [
       item("t1", "prs", "web", { updatedAt: "2026-12-01" }),
       item("t2", "prs", "web", { updatedAt: "2026-12-05" }),
@@ -228,8 +228,8 @@ describe("Queue status", () => {
       item("p", "prs", "web", { status: "in_progress", updatedAt: "2026-11-01" }),
     ];
     show({ items: dated });
-    expect(groupHeads()).toEqual(["In progress", "Triage", "Todo"]);
-    expect(groupTitles("Workspace My app")).toEqual(["Item p", "Item t2", "Item t1", "Item o"]);
+    expect(groupHeads()).toEqual(["In progress", "Todo", "Triage"]);
+    expect(groupTitles("Workspace My app")).toEqual(["Item p", "Item o", "Item t2", "Item t1"]);
     expect(screen.getByRole("listitem", { name: "Triage items" }).querySelector(".status-group-head .when")?.textContent).toBe("2");
     fireEvent.change(screen.getByLabelText("Sort My app"), { target: { value: "updated" } });
     expect(groupHeads(), "one flat list").toEqual([]);
@@ -239,7 +239,7 @@ describe("Queue status", () => {
   it("folds done and declined next to active items, unfolds them on click, and remembers it", () => {
     localStorage.setItem("docket.filters.app", JSON.stringify({ q: "", status: "all", sources: [] }));
     showMixed();
-    expect(groupHeads()).toEqual(["In progress", "Triage", "Todo", "Done", "Declined"]);
+    expect(groupHeads()).toEqual(["Declined", "Done", "In progress", "Todo", "Triage"]);
     expect(screen.getByRole("button", { name: "Expand Done" }).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Expand Done" }));
     expect(titles()).toContain("Item x");
@@ -284,6 +284,75 @@ describe("Queue status", () => {
     showMixed("t");
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "todo" } });
     expect(api.setStatus).toHaveBeenCalledWith("t", "todo");
+  });
+});
+
+describe("Queue board", () => {
+  const mixed = [
+    item("t1", "prs", "web", { updatedAt: "2026-12-01" }),
+    item("t2", "prs", "web", { updatedAt: "2026-12-05" }),
+    item("p", "prs", "web", { status: "in_progress", sourceState: "closed" }),
+    item("x", "prs", "web", { status: "done" }),
+    item("z", "prs", "web", { status: "declined" }),
+    item("d", "old", null),
+  ];
+  const board = (props: Partial<Parameters<typeof Queue>[0]> = {}) => show({ items: mixed, layout: "board", ...props });
+  const heads = () => screen.getAllByRole("columnheader").map((h) => h.getAttribute("aria-label"));
+  const cell = (lane: string, status: string) => within(screen.getByRole("region", { name: `Lane ${lane}` })).getByRole("list", { name: `${status} items` });
+  const cards = (lane: string, status: string) => within(cell(lane, status)).queryAllByText(/^Item /).map((e) => e.textContent);
+
+  it("has a column per Docket status in process order, with counts, and a lane per workspace", () => {
+    board();
+    expect(heads()).toEqual(["Triage (3)", "Todo (0)", "In progress (1)", "Done (0)"]);
+    expect(cards("My app", "Triage"), "newest first, as the list").toEqual(["Item t2", "Item t1"]);
+    expect(cards("My app", "In progress")).toEqual(["Item p"]);
+    expect(cards("No docket", "Triage")).toEqual(["Item d"]);
+    expect(screen.queryByLabelText("Sort My app"), "the board has no sort").toBeNull();
+  });
+
+  it("shows columns the filter hides as empty drop targets", () => {
+    board();
+    expect(cards("My app", "Todo")).toEqual([]);
+    expect(within(cell("My app", "Todo")).queryByText(/Hidden by the filter/)).toBeNull();
+    expect(within(cell("My app", "Done")).getByText(/Hidden by the filter/)).toBeTruthy();
+  });
+
+  it("follows the workspace's filter", () => {
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "", status: "all", sources: [] }));
+    board();
+    expect(cards("My app", "Done")).toEqual(["Item x"]);
+  });
+
+  it("has no declined column: declined items stay in the list, and a card's status pick declines it", () => {
+    localStorage.setItem("docket.filters.app", JSON.stringify({ q: "", status: "all", sources: [] }));
+    board({ selected: "t1" });
+    expect(screen.queryByRole("list", { name: "Declined items" })).toBeNull();
+    expect(screen.queryByText("Item z")).toBeNull();
+    const card = screen.getByText("Item t1").closest("li")!;
+    fireEvent.change(within(card).getByLabelText("Status"), { target: { value: "declined" } });
+    expect(api.setStatus).toHaveBeenCalledWith("t1", "declined");
+  });
+
+  it("selects a card on click, shows what a row shows, and its status pick still works", () => {
+    const { onSelect } = board({ selected: "p" });
+    fireEvent.click(screen.getByText("Item t2"));
+    expect(onSelect).toHaveBeenCalledWith("t2");
+    const card = screen.getByText("Item p").closest("li")!;
+    expect(card.className).toContain("sel");
+    expect(within(card).getByText("closed at source")).toBeTruthy();
+    expect(card.querySelector(".badge.status"), "the column says the status").toBeNull();
+    fireEvent.change(within(card).getByLabelText("Status"), { target: { value: "done" } });
+    expect(api.setStatus).toHaveBeenCalledWith("p", "done");
+  });
+
+  it("folds a lane with the same fold as the list", () => {
+    board({ docket: ALL_DOCKETS });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse workspace My app" }));
+    expect(screen.queryByText("Item t1")).toBeNull();
+    expect(heads()[0], "counts only unfolded lanes").toBe("Triage (1)");
+    cleanup();
+    show({ items: mixed, docket: ALL_DOCKETS });
+    expect(screen.queryByText("Item t1")).toBeNull();
   });
 });
 

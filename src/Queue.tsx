@@ -5,8 +5,9 @@
 // Each workspace has its own search, status pick and source chips (`lib/queueFilter.ts`, kept
 // across restarts), shown by the funnel on its header, which stays lit while any of them narrows
 // the list. Active items (triage, todo, in progress) show by default. The list is grouped by status
-// (in progress, triage, todo, done, declined) under foldable sub-headers, or, with the Updated sort,
-// one flat list; the sort is kept with the filters. When done or declined groups show next to active
+// under foldable sub-headers in process order from the bottom (`LIST_ORDER`: triage last, declined
+// on top, so items move up as they progress), or, with the Updated sort, one flat list; the sort is
+// kept with the filters. When done or declined groups show next to active
 // ones they start folded, so the archive doesn't crowd out what needs attention; a group's fold is
 // remembered per workspace (`status:<workspace>:<status>` in `docket.collapsed`, and in
 // `docket.statusOpen` for an archive group unfolded by hand). Each row shows the
@@ -14,8 +15,11 @@
 // status you set. An item whose session or one of its tasks waits on a dialog also gets a "needs
 // you" line per blocked session, with Claude's reason. Old items whose docket is gone are a group
 // of their own at the end.
+// With `layout="board"` (App picks it from the panel's width, `lib/board.ts`) the same workspaces,
+// filters and folds show as swimlanes of a board of status columns (`Board.tsx`), whose cards show
+// what rows do (`rowBody`). Switching keeps what's selected in view.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, effectiveTags, isActive, STATUS_LABEL, STATUSES, type AgentState, type CodeState, type Docket, type Item, type Progress, type Status, type Tags, type Workspace } from "./lib/api";
 import { docketDot, workspaceDot } from "./lib/dots";
 import { titleOf } from "./lib/names";
@@ -24,7 +28,8 @@ import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 import { codeReasons } from "./lib/code";
 import { FilterIcon } from "./Icons";
-import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, sortItems, type QueueFilter, type Sort } from "./lib/queueFilter";
+import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, shownStatuses, sortItems, type QueueFilter, type Sort } from "./lib/queueFilter";
+import { Board, type Lane } from "./Board";
 
 /** Current-docket values besides a docket's name: none picked (no dockets yet), or old items in no docket. */
 export const ALL_DOCKETS = "";
@@ -106,6 +111,7 @@ export function Queue({
   states = [],
   progress = {},
   code = {},
+  layout = "list",
 }: {
   items: Item[];
   workspaces: Workspace[];
@@ -130,6 +136,8 @@ export function Queue({
   progress?: Record<string, Progress>;
   /** Where each item's code stands by slug (`lib/code.ts`), for its attention status and reasons. */
   code?: Record<string, CodeState>;
+  /** The grouped list, or the board of status columns when the panel is wide (`lib/board.ts`). */
+  layout?: "list" | "board";
 }) {
   /** Each workspace's filter, once changed here; until then, what it saved. */
   const [filters, setFilters] = useState<Record<string, QueueFilter>>({});
@@ -159,13 +167,14 @@ export function Queue({
     return d ? titleOf(d) : name;
   };
 
-  const row = (i: Item) => {
+  /** What a list row and a board card show. A card leaves out the status badge: its column says it. */
+  const rowBody = (i: Item, onBoard = false) => {
     const att = attention(i, progress[i.slug], states, code[i.slug]);
     // What in its code needs you, when that's why it does (a waiting dialog says why itself).
     const blocked = blockedSessions(states, i);
     const why = att === "needs_you" && blocked.length === 0 ? codeReasons(code[i.slug], !!progress[i.slug]?.accepted, false) : [];
     return (
-      <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
+      <>
         <div className="row1">
           <span className="title">{i.title}</span>
           <span className="when">{ago(i.updatedAt)}</span>
@@ -177,7 +186,7 @@ export function Queue({
               {docketTitle(i.docket.name)}
             </span>
           )}
-          <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>
+          {!onBoard && <span className={`badge status ${i.status}`}>{STATUS_LABEL[i.status].toLowerCase()}</span>}
           {att && att !== "done" && <span className={`badge attention ${att}`}>{ATTENTION_LABEL[att].toLowerCase()}</span>}
           {i.sourceState === "closed" && (
             <span className="badge warn" title="The source closed this item. Decide whether it's done or declined.">
@@ -204,7 +213,8 @@ export function Queue({
           </div>
         ))}
         {i.slug === selected && (
-          <div className="tags" onClick={(e) => e.stopPropagation()}>
+          // Clicks, keys and presses here are the tags' and the pick's, not the row's (or a card drag's).
+          <div className="tags" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
             {editing === i.slug ? (
               <form
                 onSubmit={(e) => {
@@ -243,9 +253,15 @@ export function Queue({
             )}
           </div>
         )}
-      </li>
+      </>
     );
   };
+
+  const row = (i: Item) => (
+    <li key={i.slug} className={`${i.slug === selected ? "sel" : ""} ${i.status}`} onClick={() => onSelect(i.slug)}>
+      {rowBody(i)}
+    </li>
+  );
 
   const foldButton = (key: string, name: string) => {
     const folded = collapsed.has(key);
@@ -327,8 +343,8 @@ export function Queue({
     </select>
   );
 
-  /** A workspace: its header, its filters, and one list of the items all its dockets bring in. */
-  const workspaceSection = (w: Workspace) => {
+  /** A workspace's header, filters and items, for either layout. */
+  const workspaceParts = (w: Workspace) => {
     const key = workspaceKey(w.name);
     const name = titleOf(w);
     const folded = collapsed.has(key);
@@ -353,8 +369,8 @@ export function Queue({
     const dot = workspaceDot(w) === "err" || mine.some((d) => docketDot(d) === "err") ? "err" : problems.length ? "paused" : null;
     const toggleSource = (d: string) =>
       setFilter(w.name, { sources: f.sources.includes(d) ? f.sources.filter((s) => s !== d) : [...f.sources.filter((s) => names.includes(s)), d] });
-    return (
-      <section key={key} className="workspace" aria-label={`Workspace ${name}`}>
+    const header = (
+      <>
         <div
           className={`workspace-head ${current ? "sel" : ""}`}
           aria-current={current ? "page" : undefined}
@@ -400,7 +416,8 @@ export function Queue({
           <div className="queue-filters">
             <input placeholder="Search title or tags…" aria-label={`Search ${name}`} value={f.q} onChange={(e) => setFilter(w.name, { q: e.target.value })} />
             {statusSelect(f, all, `Filter ${name} by status`, (status) => setFilter(w.name, { status }))}
-            {sortSelect(f, `Sort ${name}`, (sort) => setFilter(w.name, { sort }))}
+            {/* The board's columns are its grouping, newest first in each, so it has no sort. */}
+            {layout === "list" && sortSelect(f, `Sort ${name}`, (sort) => setFilter(w.name, { sort }))}
             {mine.length > 1 && (
               <div className="sources" role="group" aria-label={`Sources in ${name}`}>
                 {mine.map((d) => {
@@ -422,6 +439,18 @@ export function Queue({
             )}
           </div>
         )}
+      </>
+    );
+    const noDockets = <p className="queue-empty muted">No dockets yet. Add one with + to bring in items.</p>;
+    return { key, name, folded, mine, all, f, shown, header, noDockets };
+  };
+
+  /** A workspace in the list: its header, its filters, and one list of the items all its dockets bring in. */
+  const workspaceSection = (w: Workspace) => {
+    const { key, name, folded, mine, all, f, shown, header, noDockets } = workspaceParts(w);
+    return (
+      <section key={key} className="workspace" aria-label={`Workspace ${name}`}>
+        {header}
         {!folded && mine.length > 0 && (
           <ul>
             {f.sort === "status" ? statusGroups(w.name, shown) : shown.map(row)}
@@ -430,31 +459,39 @@ export function Queue({
             )}
           </ul>
         )}
-        {!folded && !mine.length && <p className="queue-empty muted">No dockets yet. Add one with + to bring in items.</p>}
+        {!folded && !mine.length && noDockets}
       </section>
     );
   };
 
   /** Old items whose docket is gone, active ones only. Its header opens their page. */
-  const noDocket = () => {
+  const noDocketParts = () => {
     const all = items.filter((i) => !i.docket);
     const shown = sortItems(all.filter((i) => matches(i, DEFAULT_FILTER)));
     const current = home && docket === NO_DOCKET;
+    const header = (
+      <div
+        className={`group-head ${current ? "sel" : ""}`}
+        aria-current={current ? "page" : undefined}
+        onClick={() => {
+          setFolded(NO_DOCKET, false);
+          onDocket(NO_DOCKET);
+        }}
+      >
+        {foldButton(NO_DOCKET, "No docket")}
+        <span className="title">No docket</span>
+        <span className="when">{shown.length}</span>
+      </div>
+    );
+    return { shown, header, folded: collapsed.has(NO_DOCKET) };
+  };
+
+  const noDocket = () => {
+    const { shown, header, folded } = noDocketParts();
     return (
       <section key={NO_DOCKET} className="group" aria-label="No docket">
-        <div
-          className={`group-head ${current ? "sel" : ""}`}
-          aria-current={current ? "page" : undefined}
-          onClick={() => {
-            setFolded(NO_DOCKET, false);
-            onDocket(NO_DOCKET);
-          }}
-        >
-          {foldButton(NO_DOCKET, "No docket")}
-          <span className="title">No docket</span>
-          <span className="when">{shown.length}</span>
-        </div>
-        {!collapsed.has(NO_DOCKET) && (
+        {header}
+        {!folded && (
           <ul>
             {shown.map(row)}
             {shown.length === 0 && <li className="empty">Nothing active.</li>}
@@ -464,13 +501,36 @@ export function Queue({
     );
   };
 
+  /** The board's lanes: a workspace each, then the no-docket group when it has items. */
+  const lanes = (): Lane[] => {
+    const out: Lane[] = [...workspaces].sort(byTitle).map((w) => {
+      const { name, folded, mine, f, shown, header, noDockets } = workspaceParts(w);
+      return { key: w.name, label: name, head: header, folded, items: shown, shown: shownStatuses(f), empty: mine.length ? undefined : noDockets };
+    });
+    if (items.some((i) => !i.docket)) {
+      const { shown, header, folded } = noDocketParts();
+      out.push({ key: NO_DOCKET, label: "No docket", head: header, folded, items: shown, shown: shownStatuses(DEFAULT_FILTER) });
+    }
+    return out;
+  };
+
+  // Switching layouts keeps what's selected in view.
+  const aside = useRef<HTMLElement>(null);
+  useEffect(() => {
+    aside.current?.querySelector(".sel:is(li)")?.scrollIntoView?.({ block: "nearest" });
+  }, [layout]);
+
   return (
-    <aside className="queue">
-      <div className="queue-list">
-        {[...workspaces].sort(byTitle).map(workspaceSection)}
-        {items.some((i) => !i.docket) && noDocket()}
-        {workspaces.length === 0 && <p className="queue-empty muted">No workspaces yet. Add one with + above.</p>}
-      </div>
+    <aside className={`queue ${layout}`} ref={aside}>
+      {layout === "board" ? (
+        <Board lanes={lanes()} selected={selected} onSelect={onSelect} onMove={(slug, s) => api.setStatus(slug, s)} card={(i) => rowBody(i, true)} />
+      ) : (
+        <div className="queue-list">
+          {[...workspaces].sort(byTitle).map(workspaceSection)}
+          {items.some((i) => !i.docket) && noDocket()}
+        </div>
+      )}
+      {workspaces.length === 0 && <p className="queue-empty muted">No workspaces yet. Add one with + above.</p>}
     </aside>
   );
 }

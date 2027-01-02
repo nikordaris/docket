@@ -52,7 +52,7 @@ vi.mock("./lib/api", () => ({
   ),
   effectiveTags: () => ({}),
   isActive: () => true,
-  STATUSES: [],
+  STATUSES: ["triage", "todo", "in_progress", "done", "declined"],
   STATUS_LABEL: {},
 }));
 vi.mock("./lib/ask", () => ({ ask: async () => true }));
@@ -133,7 +133,9 @@ vi.mock("./Queue", () => ({
     onDocket,
     onNewDocket,
     onSelect,
+    layout,
   }: {
+    layout?: string;
     items: { slug: string; title: string }[];
     dockets: { name: string }[];
     docket: string;
@@ -149,6 +151,7 @@ vi.mock("./Queue", () => ({
       ))}
       <li onClick={() => onNewDocket("app")}>New docket in app</li>
       <li>current:{docket || "none"}</li>
+      <li>layout:{layout}</li>
       {items.map((i) => (
         <li key={i.slug} onClick={() => onSelect(i.slug)}>
           {i.title}
@@ -188,6 +191,7 @@ vi.mock("./Home", () => ({ AllDocketsPage: () => <div>all dockets page</div> }))
 vi.mock("./Setup", () => ({ SetupBanner: () => null, ToolsSection: () => null }));
 
 import App from "./App";
+import { BOARD_MIN_WIDTH } from "./lib/board";
 
 afterEach(() => {
   cleanup();
@@ -307,6 +311,18 @@ describe("Docket panel toggle", () => {
     const again = render(<App />);
     await screen.findByText("Item A");
     expect((again.container.querySelector(".docket-panel") as HTMLElement).hidden).toBe(true);
+  });
+});
+
+describe("docket panel width", () => {
+  it("shows the list until the panel is wide enough for every status column, then the board", async () => {
+    localStorage.setItem("docket.layout", JSON.stringify({ queue: BOARD_MIN_WIDTH - 1 }));
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("layout:list")).toBeTruthy();
+    unmount();
+    localStorage.setItem("docket.layout", JSON.stringify({ queue: BOARD_MIN_WIDTH }));
+    render(<App />);
+    expect(await screen.findByText("layout:board")).toBeTruthy();
   });
 });
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { Item } from "./api";
-import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, sortItems, type QueueFilter } from "./queueFilter";
+import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, shownStatuses, sortItems, type QueueFilter } from "./queueFilter";
 
 const item = (slug: string, o: Partial<Item> = {}): Item => ({
   slug,
@@ -57,7 +57,7 @@ it("sorts newest updated first", () => {
   expect(out.map((i) => i.slug)).toEqual(["b", "c", "a"]);
 });
 
-it("groups by status: in progress, triage, todo, done, declined, newest first in each, no empty groups", () => {
+it("groups by status top to bottom: declined, done, in progress, todo, triage, newest first in each, no empty groups", () => {
   const out = groupByStatus([
     item("t1", { updatedAt: "2026-01-01" }),
     item("z", { status: "declined" }),
@@ -66,12 +66,18 @@ it("groups by status: in progress, triage, todo, done, declined, newest first in
     item("x", { status: "done" }),
   ]);
   expect(out.map(([s, list]) => [s, list.map((i) => i.slug)])).toEqual([
+    ["declined", ["z"]],
+    ["done", ["x"]],
     ["in_progress", ["p"]],
     ["triage", ["t2", "t1"]],
-    ["done", ["x"]],
-    ["declined", ["z"]],
   ]);
   expect(groupByStatus([])).toEqual([]);
+});
+
+it("says which statuses the status pick lets through, in process order", () => {
+  expect(shownStatuses(f({ status: ACTIVE }))).toEqual(["triage", "todo", "in_progress"]);
+  expect(shownStatuses(f({ status: EVERY }))).toEqual(["triage", "todo", "in_progress", "done", "declined"]);
+  expect(shownStatuses(f({ status: "done" }))).toEqual(["done"]);
 });
 
 describe("load and save", () => {

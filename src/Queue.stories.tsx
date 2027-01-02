@@ -95,8 +95,9 @@ export const Filtered: Story = {
   },
 };
 
-/** Everything picked, grouped by status: in progress, triage and todo open; done and declined
- * folded, so the archive doesn't crowd out active items. */
+/** Everything picked, grouped by status in process order from the bottom: triage last, then todo
+ * and in progress above it; done and declined on top, folded, so the archive doesn't crowd out
+ * active items. */
 export const ByStatus: Story = {
   args: {
     items: [
@@ -115,6 +116,38 @@ export const ByStatus: Story = {
       localStorage.removeItem(FILTER_KEY);
       localStorage.removeItem(OPEN_KEY);
     };
+  },
+};
+
+const everything = ByStatus.args!.items!;
+/** The board is the queue at its widest: as wide as the docket panel gets past the threshold. */
+const wide = [(Story: () => React.ReactNode) => <div style={{ width: 1000, height: "100vh", display: "flex", flexDirection: "column" }}>{Story()}</div>];
+const allPicked = () => {
+  localStorage.setItem(FILTER_KEY, JSON.stringify({ q: "", status: "all", sources: [], sort: "status" }));
+  return () => localStorage.removeItem(FILTER_KEY);
+};
+
+/** The wide panel: a column per Docket status but declined (the archive: a card's status pick
+ * declines it), left to right in process order, a lane per workspace. With the default filter,
+ * done is an empty drop target that says the filter hides it. */
+export const Board: Story = { decorators: wide, args: { items, workspaces: s.workspaces, dockets: s.dockets, docket: "web-app", layout: "board" } };
+
+/** A card picked: its tags, `edit tags` and status pick, as on a list row. */
+export const BoardSelected: Story = { decorators: wide, args: { ...Board.args, home: false, selected: slugOf(s, "Checkout") } };
+
+/** Cards carry the list's "needs you" lines and attention badges. */
+export const BoardNeedsYou: Story = { decorators: wide, args: { ...Board.args, states: NeedsYou.args!.states, progress: Attention.args!.progress } };
+
+/** Everything picked: done fills in; declined items still have no column. */
+export const BoardEverything: Story = { decorators: wide, args: { ...Board.args, items: everything }, beforeEach: allPicked };
+
+/** The status pick on one status: every other column is an empty drop target. */
+export const BoardFilteredStatus: Story = {
+  decorators: wide,
+  args: { ...Board.args, items: everything },
+  beforeEach: () => {
+    localStorage.setItem(FILTER_KEY, JSON.stringify({ q: "", status: "triage", sources: [], sort: "status" }));
+    return () => localStorage.removeItem(FILTER_KEY);
   },
 };
 

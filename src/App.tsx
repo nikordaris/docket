@@ -20,6 +20,7 @@ import { TrustGate, useTrustAsked } from "./Trust";
 import { UpdateButton, UpdatePopup, useUpdate } from "./Update";
 import { AllDocketsPage } from "./Home";
 import { Splitter } from "./Splitter";
+import { isBoard } from "./lib/board";
 import { remember, shellFor, type Shell } from "./lib/shells";
 import { ask } from "./lib/ask";
 import { docketVisible } from "./lib/files";
@@ -587,6 +588,8 @@ export default function App() {
     gridTemplateAreas: shellOn ? `${row("viewer")} ${row("shell")}` : row("viewer"),
   };
   const maxSide = Math.max(240, Math.round(window.innerWidth * 0.6));
+  // The docket panel can grow into a board (`lib/board.ts`), so it may take all but 400px for the rest.
+  const maxQueue = Math.max(maxSide, window.innerWidth - 400);
   const title = nav.ctx ? tabLabel(nav.ctx, items, NO_DOCKET, named) : "Docket";
   const navProps = { canBack: canBack(hist), canForward: canForward(hist), back: goBack, forward: goForward };
   /** What a tab shows. Only the active one renders. */
@@ -673,6 +676,7 @@ export default function App() {
           states={agentStates}
           progress={progress}
           code={code.items}
+          layout={isBoard(sizes.queue) ? "board" : "list"}
           onDocket={openDocket}
           workspace={page.kind === "workspace" ? page.name : null}
           onWorkspace={(name) => setPage({ kind: "workspace", name })}
@@ -688,7 +692,7 @@ export default function App() {
         </div>
       </div>
       {queueOpen && (
-        <Splitter area="docket" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxSide} onResize={resize("queue")} onDone={saveSizes} />
+        <Splitter area="docket" edge="right" label="Resize queue" size={sizes.queue} min={200} max={maxQueue} onResize={resize("queue")} onDone={saveSizes} />
       )}
       {/* Right: everything else, with its own top and bottom bars. */}
       <div className="main-panel">
