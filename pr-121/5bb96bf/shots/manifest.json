@@ -1,0 +1,700 @@
+{
+  "changed": [
+    {
+      "id": "screens-app--docket-overview",
+      "title": "Screens/App / Docket Overview",
+      "theme": "light",
+      "key": "screens-app--docket-overview--light",
+      "diffPixels": 16321
+    },
+    {
+      "id": "screens-app--docket-overview",
+      "title": "Screens/App / Docket Overview",
+      "theme": "dark",
+      "key": "screens-app--docket-overview--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--orchestrator-triage-before",
+      "title": "Screens/App / Orchestrator Triage Before",
+      "theme": "light",
+      "key": "screens-app--orchestrator-triage-before--light",
+      "diffPixels": 16321
+    },
+    {
+      "id": "screens-app--orchestrator-triage-before",
+      "title": "Screens/App / Orchestrator Triage Before",
+      "theme": "dark",
+      "key": "screens-app--orchestrator-triage-before--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--orchestrator-triage-after",
+      "title": "Screens/App / Orchestrator Triage After",
+      "theme": "light",
+      "key": "screens-app--orchestrator-triage-after--light",
+      "diffPixels": 16373
+    },
+    {
+      "id": "screens-app--orchestrator-triage-after",
+      "title": "Screens/App / Orchestrator Triage After",
+      "theme": "dark",
+      "key": "screens-app--orchestrator-triage-after--dark",
+      "diffPixels": 12477
+    },
+    {
+      "id": "screens-app--delete-source-approval",
+      "title": "Screens/App / Delete Source Approval",
+      "theme": "light",
+      "key": "screens-app--delete-source-approval--light",
+      "diffPixels": 16321
+    },
+    {
+      "id": "screens-app--delete-source-approval",
+      "title": "Screens/App / Delete Source Approval",
+      "theme": "dark",
+      "key": "screens-app--delete-source-approval--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "light",
+      "key": "screens-app--item-session--light",
+      "diffPixels": 1640
+    },
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "dark",
+      "key": "screens-app--item-session--dark",
+      "diffPixels": 1533
+    },
+    {
+      "id": "screens-app--item-session-dialog",
+      "title": "Screens/App / Item Session Dialog",
+      "theme": "light",
+      "key": "screens-app--item-session-dialog--light",
+      "diffPixels": 1193
+    },
+    {
+      "id": "screens-app--item-session-dialog",
+      "title": "Screens/App / Item Session Dialog",
+      "theme": "dark",
+      "key": "screens-app--item-session-dialog--dark",
+      "diffPixels": 1100
+    },
+    {
+      "id": "screens-app--item-answer",
+      "title": "Screens/App / Item Answer",
+      "theme": "light",
+      "key": "screens-app--item-answer--light",
+      "diffPixels": 1193
+    },
+    {
+      "id": "screens-app--item-answer",
+      "title": "Screens/App / Item Answer",
+      "theme": "dark",
+      "key": "screens-app--item-answer--dark",
+      "diffPixels": 1100
+    },
+    {
+      "id": "screens-app--item-no-session",
+      "title": "Screens/App / Item No Session",
+      "theme": "light",
+      "key": "screens-app--item-no-session--light",
+      "diffPixels": 209
+    },
+    {
+      "id": "screens-app--item-no-session",
+      "title": "Screens/App / Item No Session",
+      "theme": "dark",
+      "key": "screens-app--item-no-session--dark",
+      "diffPixels": 194
+    },
+    {
+      "id": "screens-app--item-end-session",
+      "title": "Screens/App / Item End Session",
+      "theme": "light",
+      "key": "screens-app--item-end-session--light",
+      "diffPixels": 209
+    },
+    {
+      "id": "screens-app--item-end-session",
+      "title": "Screens/App / Item End Session",
+      "theme": "dark",
+      "key": "screens-app--item-end-session--dark",
+      "diffPixels": 194
+    },
+    {
+      "id": "screens-app--item-start-over",
+      "title": "Screens/App / Item Start Over",
+      "theme": "light",
+      "key": "screens-app--item-start-over--light",
+      "diffPixels": 209
+    },
+    {
+      "id": "screens-app--item-start-over",
+      "title": "Screens/App / Item Start Over",
+      "theme": "dark",
+      "key": "screens-app--item-start-over--dark",
+      "diffPixels": 194
+    },
+    {
+      "id": "screens-app--item-not-started",
+      "title": "Screens/App / Item Not Started",
+      "theme": "light",
+      "key": "screens-app--item-not-started--light",
+      "diffPixels": 209
+    },
+    {
+      "id": "screens-app--item-not-started",
+      "title": "Screens/App / Item Not Started",
+      "theme": "dark",
+      "key": "screens-app--item-not-started--dark",
+      "diffPixels": 194
+    },
+    {
+      "id": "screens-app--item-plan-running",
+      "title": "Screens/App / Item Plan Running",
+      "theme": "light",
+      "key": "screens-app--item-plan-running--light",
+      "diffPixels": 1376
+    },
+    {
+      "id": "screens-app--item-plan-running",
+      "title": "Screens/App / Item Plan Running",
+      "theme": "dark",
+      "key": "screens-app--item-plan-running--dark",
+      "diffPixels": 1306
+    },
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "light",
+      "key": "screens-app--setup-needed--light",
+      "diffPixels": 15478
+    },
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "dark",
+      "key": "screens-app--setup-needed--dark",
+      "diffPixels": 12163
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "light",
+      "key": "screens-app--settings--light",
+      "diffPixels": 37183
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "dark",
+      "key": "screens-app--settings--dark",
+      "diffPixels": 30754
+    },
+    {
+      "id": "screens-app--source-page",
+      "title": "Screens/App / Source Page",
+      "theme": "light",
+      "key": "screens-app--source-page--light",
+      "diffPixels": 5923
+    },
+    {
+      "id": "screens-app--source-page",
+      "title": "Screens/App / Source Page",
+      "theme": "dark",
+      "key": "screens-app--source-page--dark",
+      "diffPixels": 6259
+    },
+    {
+      "id": "screens-app--workspace-error",
+      "title": "Screens/App / Workspace Error",
+      "theme": "light",
+      "key": "screens-app--workspace-error--light",
+      "diffPixels": 19376
+    },
+    {
+      "id": "screens-app--workspace-error",
+      "title": "Screens/App / Workspace Error",
+      "theme": "dark",
+      "key": "screens-app--workspace-error--dark",
+      "diffPixels": 17553
+    },
+    {
+      "id": "screens-app--empty",
+      "title": "Screens/App / Empty",
+      "theme": "light",
+      "key": "screens-app--empty--light",
+      "diffPixels": 3257
+    },
+    {
+      "id": "screens-app--empty",
+      "title": "Screens/App / Empty",
+      "theme": "dark",
+      "key": "screens-app--empty--dark",
+      "diffPixels": 3121
+    },
+    {
+      "id": "screens-app--update-available",
+      "title": "Screens/App / Update Available",
+      "theme": "light",
+      "key": "screens-app--update-available--light",
+      "diffPixels": 15964
+    },
+    {
+      "id": "screens-app--update-available",
+      "title": "Screens/App / Update Available",
+      "theme": "dark",
+      "key": "screens-app--update-available--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--updating",
+      "title": "Screens/App / Updating",
+      "theme": "light",
+      "key": "screens-app--updating--light",
+      "diffPixels": 16321
+    },
+    {
+      "id": "screens-app--updating",
+      "title": "Screens/App / Updating",
+      "theme": "dark",
+      "key": "screens-app--updating--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--update-folded",
+      "title": "Screens/App / Update Folded",
+      "theme": "light",
+      "key": "screens-app--update-folded--light",
+      "diffPixels": 16321
+    },
+    {
+      "id": "screens-app--update-folded",
+      "title": "Screens/App / Update Folded",
+      "theme": "dark",
+      "key": "screens-app--update-folded--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "screens-app--update-failed",
+      "title": "Screens/App / Update Failed",
+      "theme": "light",
+      "key": "screens-app--update-failed--light",
+      "diffPixels": 15966
+    },
+    {
+      "id": "screens-app--update-failed",
+      "title": "Screens/App / Update Failed",
+      "theme": "dark",
+      "key": "screens-app--update-failed--dark",
+      "diffPixels": 12419
+    },
+    {
+      "id": "components-pages--docket",
+      "title": "Components/Pages / Docket",
+      "theme": "light",
+      "key": "components-pages--docket--light",
+      "diffPixels": 17800
+    },
+    {
+      "id": "components-pages--docket",
+      "title": "Components/Pages / Docket",
+      "theme": "dark",
+      "key": "components-pages--docket--dark",
+      "diffPixels": 17995
+    },
+    {
+      "id": "components-pages--docket-setting-up",
+      "title": "Components/Pages / Docket Setting Up",
+      "theme": "light",
+      "key": "components-pages--docket-setting-up--light",
+      "diffPixels": 7101
+    },
+    {
+      "id": "components-pages--docket-setting-up",
+      "title": "Components/Pages / Docket Setting Up",
+      "theme": "dark",
+      "key": "components-pages--docket-setting-up--dark",
+      "diffPixels": 10223
+    },
+    {
+      "id": "components-pages--new-docket",
+      "title": "Components/Pages / New Docket",
+      "theme": "light",
+      "key": "components-pages--new-docket--light",
+      "diffPixels": 10526
+    },
+    {
+      "id": "components-pages--new-docket",
+      "title": "Components/Pages / New Docket",
+      "theme": "dark",
+      "key": "components-pages--new-docket--dark",
+      "diffPixels": 10503
+    },
+    {
+      "id": "components-pages--source",
+      "title": "Components/Pages / Source",
+      "theme": "light",
+      "key": "components-pages--source--light",
+      "diffPixels": 5874
+    },
+    {
+      "id": "components-pages--source",
+      "title": "Components/Pages / Source",
+      "theme": "dark",
+      "key": "components-pages--source--dark",
+      "diffPixels": 6286
+    },
+    {
+      "id": "components-pages--source-sync-error",
+      "title": "Components/Pages / Source Sync Error",
+      "theme": "light",
+      "key": "components-pages--source-sync-error--light",
+      "diffPixels": 5906
+    },
+    {
+      "id": "components-pages--source-sync-error",
+      "title": "Components/Pages / Source Sync Error",
+      "theme": "dark",
+      "key": "components-pages--source-sync-error--dark",
+      "diffPixels": 6230
+    },
+    {
+      "id": "components-pages--new-source",
+      "title": "Components/Pages / New Source",
+      "theme": "light",
+      "key": "components-pages--new-source--light",
+      "diffPixels": 9679
+    },
+    {
+      "id": "components-pages--new-source",
+      "title": "Components/Pages / New Source",
+      "theme": "dark",
+      "key": "components-pages--new-source--dark",
+      "diffPixels": 8554
+    },
+    {
+      "id": "components-pages--workspace",
+      "title": "Components/Pages / Workspace",
+      "theme": "light",
+      "key": "components-pages--workspace--light",
+      "diffPixels": 16514
+    },
+    {
+      "id": "components-pages--workspace",
+      "title": "Components/Pages / Workspace",
+      "theme": "dark",
+      "key": "components-pages--workspace--dark",
+      "diffPixels": 20583
+    },
+    {
+      "id": "components-pages--workspace-failed",
+      "title": "Components/Pages / Workspace Failed",
+      "theme": "light",
+      "key": "components-pages--workspace-failed--light",
+      "diffPixels": 19251
+    },
+    {
+      "id": "components-pages--workspace-failed",
+      "title": "Components/Pages / Workspace Failed",
+      "theme": "dark",
+      "key": "components-pages--workspace-failed--dark",
+      "diffPixels": 23421
+    },
+    {
+      "id": "components-pages--workspace-creating",
+      "title": "Components/Pages / Workspace Creating",
+      "theme": "light",
+      "key": "components-pages--workspace-creating--light",
+      "diffPixels": 15912
+    },
+    {
+      "id": "components-pages--workspace-creating",
+      "title": "Components/Pages / Workspace Creating",
+      "theme": "dark",
+      "key": "components-pages--workspace-creating--dark",
+      "diffPixels": 19883
+    },
+    {
+      "id": "components-pages--settings-tool-problems",
+      "title": "Components/Pages / Settings Tool Problems",
+      "theme": "light",
+      "key": "components-pages--settings-tool-problems--light",
+      "diffPixels": 55955
+    },
+    {
+      "id": "components-pages--settings-tool-problems",
+      "title": "Components/Pages / Settings Tool Problems",
+      "theme": "dark",
+      "key": "components-pages--settings-tool-problems--dark",
+      "diffPixels": 45998
+    },
+    {
+      "id": "components-pages--settings-tools-checking",
+      "title": "Components/Pages / Settings Tools Checking",
+      "theme": "light",
+      "key": "components-pages--settings-tools-checking--light",
+      "diffPixels": 55234
+    },
+    {
+      "id": "components-pages--settings-tools-checking",
+      "title": "Components/Pages / Settings Tools Checking",
+      "theme": "dark",
+      "key": "components-pages--settings-tools-checking--dark",
+      "diffPixels": 44213
+    },
+    {
+      "id": "components-queue--docket",
+      "title": "Components/Queue / Docket",
+      "theme": "light",
+      "key": "components-queue--docket--light",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--docket",
+      "title": "Components/Queue / Docket",
+      "theme": "dark",
+      "key": "components-queue--docket--dark",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--item-selected",
+      "title": "Components/Queue / Item Selected",
+      "theme": "light",
+      "key": "components-queue--item-selected--light",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--item-selected",
+      "title": "Components/Queue / Item Selected",
+      "theme": "dark",
+      "key": "components-queue--item-selected--dark",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--needs-you",
+      "title": "Components/Queue / Needs You",
+      "theme": "light",
+      "key": "components-queue--needs-you--light",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--needs-you",
+      "title": "Components/Queue / Needs You",
+      "theme": "dark",
+      "key": "components-queue--needs-you--dark",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--attention",
+      "title": "Components/Queue / Attention",
+      "theme": "light",
+      "key": "components-queue--attention--light",
+      "diffPixels": 50
+    },
+    {
+      "id": "components-queue--attention",
+      "title": "Components/Queue / Attention",
+      "theme": "dark",
+      "key": "components-queue--attention--dark",
+      "diffPixels": 50
+    }
+  ],
+  "added": [
+    {
+      "id": "screens-app--agent-files",
+      "title": "Screens/App / Agent Files",
+      "theme": "light",
+      "key": "screens-app--agent-files--light"
+    },
+    {
+      "id": "screens-app--agent-files",
+      "title": "Screens/App / Agent Files",
+      "theme": "dark",
+      "key": "screens-app--agent-files--dark"
+    },
+    {
+      "id": "components-pages--new-source-named",
+      "title": "Components/Pages / New Source Named",
+      "theme": "light",
+      "key": "components-pages--new-source-named--light"
+    },
+    {
+      "id": "components-pages--new-source-named",
+      "title": "Components/Pages / New Source Named",
+      "theme": "dark",
+      "key": "components-pages--new-source-named--dark"
+    },
+    {
+      "id": "components-pages--source-edit",
+      "title": "Components/Pages / Source Edit",
+      "theme": "light",
+      "key": "components-pages--source-edit--light"
+    },
+    {
+      "id": "components-pages--source-edit",
+      "title": "Components/Pages / Source Edit",
+      "theme": "dark",
+      "key": "components-pages--source-edit--dark"
+    },
+    {
+      "id": "components-pages--settings-sources",
+      "title": "Components/Pages / Settings Sources",
+      "theme": "light",
+      "key": "components-pages--settings-sources--light"
+    },
+    {
+      "id": "components-pages--settings-sources",
+      "title": "Components/Pages / Settings Sources",
+      "theme": "dark",
+      "key": "components-pages--settings-sources--dark"
+    },
+    {
+      "id": "components-pages--settings-workspaces",
+      "title": "Components/Pages / Settings Workspaces",
+      "theme": "light",
+      "key": "components-pages--settings-workspaces--light"
+    },
+    {
+      "id": "components-pages--settings-workspaces",
+      "title": "Components/Pages / Settings Workspaces",
+      "theme": "dark",
+      "key": "components-pages--settings-workspaces--dark"
+    },
+    {
+      "id": "components-pages--settings-agents",
+      "title": "Components/Pages / Settings Agents",
+      "theme": "light",
+      "key": "components-pages--settings-agents--light"
+    },
+    {
+      "id": "components-pages--settings-agents",
+      "title": "Components/Pages / Settings Agents",
+      "theme": "dark",
+      "key": "components-pages--settings-agents--dark"
+    },
+    {
+      "id": "components-pages--settings-plugins",
+      "title": "Components/Pages / Settings Plugins",
+      "theme": "light",
+      "key": "components-pages--settings-plugins--light"
+    },
+    {
+      "id": "components-pages--settings-plugins",
+      "title": "Components/Pages / Settings Plugins",
+      "theme": "dark",
+      "key": "components-pages--settings-plugins--dark"
+    },
+    {
+      "id": "components-pages--settings-tools",
+      "title": "Components/Pages / Settings Tools",
+      "theme": "light",
+      "key": "components-pages--settings-tools--light"
+    },
+    {
+      "id": "components-pages--settings-tools",
+      "title": "Components/Pages / Settings Tools",
+      "theme": "dark",
+      "key": "components-pages--settings-tools--dark"
+    },
+    {
+      "id": "components-pages--settings-workspace-in-use",
+      "title": "Components/Pages / Settings Workspace In Use",
+      "theme": "light",
+      "key": "components-pages--settings-workspace-in-use--light"
+    },
+    {
+      "id": "components-pages--settings-workspace-in-use",
+      "title": "Components/Pages / Settings Workspace In Use",
+      "theme": "dark",
+      "key": "components-pages--settings-workspace-in-use--dark"
+    }
+  ],
+  "removed": [
+    "components-pages--settings--dark",
+    "components-pages--settings--light",
+    "screens-app--docket-agents--dark",
+    "screens-app--docket-agents--light"
+  ],
+  "errors": [],
+  "diffs": {
+    "screens-app--docket-overview--light": 16321,
+    "screens-app--docket-overview--dark": 12419,
+    "screens-app--orchestrator-triage-before--light": 16321,
+    "screens-app--orchestrator-triage-before--dark": 12419,
+    "screens-app--orchestrator-triage-after--light": 16373,
+    "screens-app--orchestrator-triage-after--dark": 12477,
+    "screens-app--delete-source-approval--light": 16321,
+    "screens-app--delete-source-approval--dark": 12419,
+    "screens-app--item-session--light": 1640,
+    "screens-app--item-session--dark": 1533,
+    "screens-app--item-session-dialog--light": 1193,
+    "screens-app--item-session-dialog--dark": 1100,
+    "screens-app--item-answer--light": 1193,
+    "screens-app--item-answer--dark": 1100,
+    "screens-app--item-no-session--light": 209,
+    "screens-app--item-no-session--dark": 194,
+    "screens-app--item-end-session--light": 209,
+    "screens-app--item-end-session--dark": 194,
+    "screens-app--item-start-over--light": 209,
+    "screens-app--item-start-over--dark": 194,
+    "screens-app--item-not-started--light": 209,
+    "screens-app--item-not-started--dark": 194,
+    "screens-app--item-plan-running--light": 1376,
+    "screens-app--item-plan-running--dark": 1306,
+    "screens-app--setup-needed--light": 15478,
+    "screens-app--setup-needed--dark": 12163,
+    "screens-app--settings--light": 37183,
+    "screens-app--settings--dark": 30754,
+    "screens-app--source-page--light": 5923,
+    "screens-app--source-page--dark": 6259,
+    "screens-app--workspace-error--light": 19376,
+    "screens-app--workspace-error--dark": 17553,
+    "screens-app--empty--light": 3257,
+    "screens-app--empty--dark": 3121,
+    "screens-app--update-available--light": 15964,
+    "screens-app--update-available--dark": 12419,
+    "screens-app--updating--light": 16321,
+    "screens-app--updating--dark": 12419,
+    "screens-app--update-folded--light": 16321,
+    "screens-app--update-folded--dark": 12419,
+    "screens-app--update-failed--light": 15966,
+    "screens-app--update-failed--dark": 12419,
+    "components-pages--docket--light": 17800,
+    "components-pages--docket--dark": 17995,
+    "components-pages--docket-setting-up--light": 7101,
+    "components-pages--docket-setting-up--dark": 10223,
+    "components-pages--new-docket--light": 10526,
+    "components-pages--new-docket--dark": 10503,
+    "components-pages--source--light": 5874,
+    "components-pages--source--dark": 6286,
+    "components-pages--source-sync-error--light": 5906,
+    "components-pages--source-sync-error--dark": 6230,
+    "components-pages--new-source--light": 9679,
+    "components-pages--new-source--dark": 8554,
+    "components-pages--workspace--light": 16514,
+    "components-pages--workspace--dark": 20583,
+    "components-pages--workspace-failed--light": 19251,
+    "components-pages--workspace-failed--dark": 23421,
+    "components-pages--workspace-creating--light": 15912,
+    "components-pages--workspace-creating--dark": 19883,
+    "components-pages--settings-tool-problems--light": 55955,
+    "components-pages--settings-tool-problems--dark": 45998,
+    "components-pages--settings-tools-checking--light": 55234,
+    "components-pages--settings-tools-checking--dark": 44213,
+    "components-queue--docket--light": 50,
+    "components-queue--docket--dark": 50,
+    "components-queue--item-selected--light": 50,
+    "components-queue--item-selected--dark": 50,
+    "components-queue--needs-you--light": 50,
+    "components-queue--needs-you--dark": 50,
+    "components-queue--attention--light": 50,
+    "components-queue--attention--dark": 50
+  },
+  "total": 130
+}

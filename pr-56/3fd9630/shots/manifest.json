@@ -1,0 +1,366 @@
+{
+  "changed": [
+    {
+      "id": "screens-app--docket-overview",
+      "title": "Screens/App / Docket Overview",
+      "theme": "light",
+      "key": "screens-app--docket-overview--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--docket-overview",
+      "title": "Screens/App / Docket Overview",
+      "theme": "dark",
+      "key": "screens-app--docket-overview--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--docket-session-before",
+      "title": "Screens/App / Docket Session Before",
+      "theme": "light",
+      "key": "screens-app--docket-session-before--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--docket-session-before",
+      "title": "Screens/App / Docket Session Before",
+      "theme": "dark",
+      "key": "screens-app--docket-session-before--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--docket-session-after",
+      "title": "Screens/App / Docket Session After",
+      "theme": "light",
+      "key": "screens-app--docket-session-after--light",
+      "diffPixels": 4001
+    },
+    {
+      "id": "screens-app--docket-session-after",
+      "title": "Screens/App / Docket Session After",
+      "theme": "dark",
+      "key": "screens-app--docket-session-after--dark",
+      "diffPixels": 3622
+    },
+    {
+      "id": "screens-app--delete-source-approval",
+      "title": "Screens/App / Delete Source Approval",
+      "theme": "light",
+      "key": "screens-app--delete-source-approval--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--delete-source-approval",
+      "title": "Screens/App / Delete Source Approval",
+      "theme": "dark",
+      "key": "screens-app--delete-source-approval--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "light",
+      "key": "screens-app--item-session--light",
+      "diffPixels": 39967
+    },
+    {
+      "id": "screens-app--item-session",
+      "title": "Screens/App / Item Session",
+      "theme": "dark",
+      "key": "screens-app--item-session--dark",
+      "diffPixels": 34865
+    },
+    {
+      "id": "screens-app--item-no-session",
+      "title": "Screens/App / Item No Session",
+      "theme": "light",
+      "key": "screens-app--item-no-session--light",
+      "diffPixels": 36113
+    },
+    {
+      "id": "screens-app--item-no-session",
+      "title": "Screens/App / Item No Session",
+      "theme": "dark",
+      "key": "screens-app--item-no-session--dark",
+      "diffPixels": 28121
+    },
+    {
+      "id": "screens-app--item-flow-read",
+      "title": "Screens/App / Item Flow Read",
+      "theme": "light",
+      "key": "screens-app--item-flow-read--light",
+      "diffPixels": 42296
+    },
+    {
+      "id": "screens-app--item-flow-read",
+      "title": "Screens/App / Item Flow Read",
+      "theme": "dark",
+      "key": "screens-app--item-flow-read--dark",
+      "diffPixels": 28054
+    },
+    {
+      "id": "screens-app--item-flow-plan",
+      "title": "Screens/App / Item Flow Plan",
+      "theme": "light",
+      "key": "screens-app--item-flow-plan--light",
+      "diffPixels": 50198
+    },
+    {
+      "id": "screens-app--item-flow-plan",
+      "title": "Screens/App / Item Flow Plan",
+      "theme": "dark",
+      "key": "screens-app--item-flow-plan--dark",
+      "diffPixels": 40600
+    },
+    {
+      "id": "screens-app--item-flow-artifact",
+      "title": "Screens/App / Item Flow Artifact",
+      "theme": "light",
+      "key": "screens-app--item-flow-artifact--light",
+      "diffPixels": 57978
+    },
+    {
+      "id": "screens-app--item-flow-artifact",
+      "title": "Screens/App / Item Flow Artifact",
+      "theme": "dark",
+      "key": "screens-app--item-flow-artifact--dark",
+      "diffPixels": 48515
+    },
+    {
+      "id": "screens-app--item-flow-threads",
+      "title": "Screens/App / Item Flow Threads",
+      "theme": "light",
+      "key": "screens-app--item-flow-threads--light",
+      "diffPixels": 59193
+    },
+    {
+      "id": "screens-app--item-flow-threads",
+      "title": "Screens/App / Item Flow Threads",
+      "theme": "dark",
+      "key": "screens-app--item-flow-threads--dark",
+      "diffPixels": 51532
+    },
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "light",
+      "key": "screens-app--setup-needed--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--setup-needed",
+      "title": "Screens/App / Setup Needed",
+      "theme": "dark",
+      "key": "screens-app--setup-needed--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "light",
+      "key": "screens-app--settings--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--settings",
+      "title": "Screens/App / Settings",
+      "theme": "dark",
+      "key": "screens-app--settings--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--source-page",
+      "title": "Screens/App / Source Page",
+      "theme": "light",
+      "key": "screens-app--source-page--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--source-page",
+      "title": "Screens/App / Source Page",
+      "theme": "dark",
+      "key": "screens-app--source-page--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "screens-app--workspace-error",
+      "title": "Screens/App / Workspace Error",
+      "theme": "light",
+      "key": "screens-app--workspace-error--light",
+      "diffPixels": 6424
+    },
+    {
+      "id": "screens-app--workspace-error",
+      "title": "Screens/App / Workspace Error",
+      "theme": "dark",
+      "key": "screens-app--workspace-error--dark",
+      "diffPixels": 5568
+    },
+    {
+      "id": "components-queue--docket",
+      "title": "Components/Queue / Docket",
+      "theme": "light",
+      "key": "components-queue--docket--light",
+      "diffPixels": 6474
+    },
+    {
+      "id": "components-queue--docket",
+      "title": "Components/Queue / Docket",
+      "theme": "dark",
+      "key": "components-queue--docket--dark",
+      "diffPixels": 5526
+    },
+    {
+      "id": "components-queue--item-selected",
+      "title": "Components/Queue / Item Selected",
+      "theme": "light",
+      "key": "components-queue--item-selected--light",
+      "diffPixels": 6556
+    },
+    {
+      "id": "components-queue--item-selected",
+      "title": "Components/Queue / Item Selected",
+      "theme": "dark",
+      "key": "components-queue--item-selected--dark",
+      "diffPixels": 5653
+    }
+  ],
+  "added": [
+    {
+      "id": "screens-app--item-pr-stack",
+      "title": "Screens/App / Item Pr Stack",
+      "theme": "light",
+      "key": "screens-app--item-pr-stack--light"
+    },
+    {
+      "id": "screens-app--item-pr-stack",
+      "title": "Screens/App / Item Pr Stack",
+      "theme": "dark",
+      "key": "screens-app--item-pr-stack--dark"
+    },
+    {
+      "id": "screens-app--item-review-import",
+      "title": "Screens/App / Item Review Import",
+      "theme": "light",
+      "key": "screens-app--item-review-import--light"
+    },
+    {
+      "id": "screens-app--item-review-import",
+      "title": "Screens/App / Item Review Import",
+      "theme": "dark",
+      "key": "screens-app--item-review-import--dark"
+    },
+    {
+      "id": "screens-app--item-review-summary",
+      "title": "Screens/App / Item Review Summary",
+      "theme": "light",
+      "key": "screens-app--item-review-summary--light"
+    },
+    {
+      "id": "screens-app--item-review-summary",
+      "title": "Screens/App / Item Review Summary",
+      "theme": "dark",
+      "key": "screens-app--item-review-summary--dark"
+    },
+    {
+      "id": "screens-app--item-review-changes",
+      "title": "Screens/App / Item Review Changes",
+      "theme": "light",
+      "key": "screens-app--item-review-changes--light"
+    },
+    {
+      "id": "screens-app--item-review-changes",
+      "title": "Screens/App / Item Review Changes",
+      "theme": "dark",
+      "key": "screens-app--item-review-changes--dark"
+    },
+    {
+      "id": "screens-app--item-review-threads",
+      "title": "Screens/App / Item Review Threads",
+      "theme": "light",
+      "key": "screens-app--item-review-threads--light"
+    },
+    {
+      "id": "screens-app--item-review-threads",
+      "title": "Screens/App / Item Review Threads",
+      "theme": "dark",
+      "key": "screens-app--item-review-threads--dark"
+    },
+    {
+      "id": "screens-app--item-review-submit",
+      "title": "Screens/App / Item Review Submit",
+      "theme": "light",
+      "key": "screens-app--item-review-submit--light"
+    },
+    {
+      "id": "screens-app--item-review-submit",
+      "title": "Screens/App / Item Review Submit",
+      "theme": "dark",
+      "key": "screens-app--item-review-submit--dark"
+    },
+    {
+      "id": "screens-app--item-review-merged",
+      "title": "Screens/App / Item Review Merged",
+      "theme": "light",
+      "key": "screens-app--item-review-merged--light"
+    },
+    {
+      "id": "screens-app--item-review-merged",
+      "title": "Screens/App / Item Review Merged",
+      "theme": "dark",
+      "key": "screens-app--item-review-merged--dark"
+    },
+    {
+      "id": "screens-app--docket-skills",
+      "title": "Screens/App / Docket Skills",
+      "theme": "light",
+      "key": "screens-app--docket-skills--light"
+    },
+    {
+      "id": "screens-app--docket-skills",
+      "title": "Screens/App / Docket Skills",
+      "theme": "dark",
+      "key": "screens-app--docket-skills--dark"
+    }
+  ],
+  "removed": [
+    "screens-app--docket-prompts--dark",
+    "screens-app--docket-prompts--light"
+  ],
+  "errors": [],
+  "diffs": {
+    "screens-app--docket-overview--light": 6424,
+    "screens-app--docket-overview--dark": 5568,
+    "screens-app--docket-session-before--light": 6424,
+    "screens-app--docket-session-before--dark": 5568,
+    "screens-app--docket-session-after--light": 4001,
+    "screens-app--docket-session-after--dark": 3622,
+    "screens-app--delete-source-approval--light": 6424,
+    "screens-app--delete-source-approval--dark": 5568,
+    "screens-app--item-session--light": 39967,
+    "screens-app--item-session--dark": 34865,
+    "screens-app--item-no-session--light": 36113,
+    "screens-app--item-no-session--dark": 28121,
+    "screens-app--item-flow-read--light": 42296,
+    "screens-app--item-flow-read--dark": 28054,
+    "screens-app--item-flow-plan--light": 50198,
+    "screens-app--item-flow-plan--dark": 40600,
+    "screens-app--item-flow-artifact--light": 57978,
+    "screens-app--item-flow-artifact--dark": 48515,
+    "screens-app--item-flow-threads--light": 59193,
+    "screens-app--item-flow-threads--dark": 51532,
+    "screens-app--setup-needed--light": 6424,
+    "screens-app--setup-needed--dark": 5568,
+    "screens-app--settings--light": 6424,
+    "screens-app--settings--dark": 5568,
+    "screens-app--source-page--light": 6424,
+    "screens-app--source-page--dark": 5568,
+    "screens-app--workspace-error--light": 6424,
+    "screens-app--workspace-error--dark": 5568,
+    "components-queue--docket--light": 6474,
+    "components-queue--docket--dark": 5526,
+    "components-queue--item-selected--light": 6556,
+    "components-queue--item-selected--dark": 5653
+  },
+  "total": 90
+}

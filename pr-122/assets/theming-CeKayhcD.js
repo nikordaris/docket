@@ -1,0 +1,1 @@
+import"./iframe-nQb_EofP.js";import{Et as e,Lt as t}from"./DocsRenderer-JROSPFPF-CdGuH4EN.js";e();export{t as color};
