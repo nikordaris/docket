@@ -4,7 +4,12 @@
 // Clicking a workspace's header opens its page; the + on it adds a docket.
 // Each workspace has its own search, status pick and source chips (`lib/queueFilter.ts`, kept
 // across restarts), shown by the funnel on its header, which stays lit while any of them narrows
-// the list. Active items (triage, todo, in progress) show by default. The list is grouped by status
+// the list. Next to the funnel, the refresh button syncs the workspace's dockets now (the unpaused
+// ones whose plugin is ready, `lib/workspaceSync.ts`): its icon spins and it's disabled until every
+// sync settles, then a line under the header says what came in ("2 new, 1 closed", or "Up to
+// date", gone after a few seconds) and each docket whose sync failed (kept until closed or the next
+// refresh). The header's controls are icon buttons from `Icons.tsx`. Active items (triage, todo,
+// in progress) show by default. The list is grouped by status
 // under foldable sub-headers in process order from the bottom (`LIST_ORDER`: triage last, declined
 // on top, so items move up as they progress), or, with the Updated sort, one flat list; the sort is
 // kept with the filters. When done or declined groups show next to active
@@ -27,7 +32,8 @@ import { sourceLabel } from "./lib/tabs";
 import { blockedSessions, reasonText } from "./lib/panel";
 import { attention, ATTENTION_LABEL } from "./lib/attention";
 import { codeReasons } from "./lib/code";
-import { FilterIcon } from "./Icons";
+import { FilterIcon, PlusIcon, RefreshIcon } from "./Icons";
+import { refreshTitle, results, summary, syncTargets, type DocketResult } from "./lib/workspaceSync";
 import { ACTIVE, DEFAULT_FILTER, EVERY, groupByStatus, loadFilter, matches, saveFilter, shownStatuses, sortItems, type QueueFilter, type Sort } from "./lib/queueFilter";
 import { Board, type Lane } from "./Board";
 
@@ -89,6 +95,12 @@ const COLLAPSED_KEY = "docket.collapsed";
 const FILTERS_OPEN_KEY = "docket.filtersOpen";
 /** Done and declined groups unfolded by hand (they start folded next to active ones), as `status:<workspace>:<status>`. */
 const STATUS_OPEN_KEY = "docket.statusOpen";
+
+/** How long a refresh's counts stay under the header. Errors stay until closed. */
+const SYNC_NOTE_MS = 5000;
+
+/** A workspace's refresh: running, or finished with each docket's result and, for a while, the counts. */
+type SyncRun = { id: number; syncing: true } | { id: number; syncing: false; results: DocketResult[]; note: string | null };
 
 const workspaceKey = (name: string) => `workspace:${name}`;
 const statusKey = (workspace: string, s: Status) => `status:${workspace}:${s}`;
@@ -152,6 +164,49 @@ export function Queue({
   const [collapsed, setFolded] = useStoredSet(COLLAPSED_KEY);
   const [filtersOpen, setFiltersOpen] = useStoredSet(FILTERS_OPEN_KEY);
   const [statusOpen, setStatusOpen] = useStoredSet(STATUS_OPEN_KEY);
+  const [syncRuns, setSyncRuns] = useState<Record<string, SyncRun>>({});
+  // Which workspaces are refreshing right now, so a second click in the same tick doesn't start another.
+  const syncing = useRef(new Set<string>());
+  const syncRunId = useRef(0);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  /** Sync a workspace's dockets now, then show what came in. */
+  const refresh = async (ws: string, mine: Docket[]) => {
+    const { sync } = syncTargets(mine);
+    if (!sync.length || syncing.current.has(ws)) return;
+    syncing.current.add(ws);
+    const id = ++syncRunId.current;
+    setSyncRuns((r) => ({ ...r, [ws]: { id, syncing: true } }));
+    const settled = await Promise.allSettled(sync.map((d) => api.syncNow(d.name)));
+    let after: Docket[] = [];
+    try {
+      after = await api.listDockets();
+    } catch {
+      // Then the results say only what the syncs themselves returned.
+    }
+    syncing.current.delete(ws);
+    const rs = results(sync, settled, after);
+    setSyncRuns((r) => ({ ...r, [ws]: { id, syncing: false, results: rs, note: rs.every((x) => x.error) ? null : summary(rs) } }));
+    const t = setTimeout(() => {
+      timers.current.delete(t);
+      setSyncRuns((r) => {
+        const run = r[ws];
+        if (!run || run.id !== id || run.syncing) return r;
+        const rest = { ...r };
+        if (run.results.some((x) => x.error)) rest[ws] = { ...run, note: null };
+        else delete rest[ws];
+        return rest;
+      });
+    }, SYNC_NOTE_MS);
+    timers.current.add(t);
+  };
+  /** Close a refresh's error lines. */
+  const dismissSync = (ws: string) =>
+    setSyncRuns((r) => {
+      const rest = { ...r };
+      delete rest[ws];
+      return rest;
+    });
   // The workspace of what's open stays unfolded (or the no-docket group, for an old item).
   const selectedDocket = items.find((i) => i.slug === selected)?.docket?.name ?? (selected ? NO_DOCKET : null);
   const openDocket = selectedDocket ?? (docket === ALL_DOCKETS ? null : docket);
@@ -367,6 +422,8 @@ export function Queue({
       }),
     ];
     const dot = workspaceDot(w) === "err" || mine.some((d) => docketDot(d) === "err") ? "err" : problems.length ? "paused" : null;
+    const run = syncRuns[w.name];
+    const canSync = syncTargets(mine).sync.length > 0;
     const toggleSource = (d: string) =>
       setFilter(w.name, { sources: f.sources.includes(d) ? f.sources.filter((s) => s !== d) : [...f.sources.filter((s) => names.includes(s)), d] });
     const header = (
@@ -374,7 +431,9 @@ export function Queue({
         <div
           className={`workspace-head ${current ? "sel" : ""}`}
           aria-current={current ? "page" : undefined}
-          onClick={() => {
+          onClick={(e) => {
+            // A click on one of its buttons is the button's, even a disabled one (which has no handler to stop it).
+            if ((e.target as Element).closest("button")) return;
             setFolded(key, false);
             onWorkspace(w.name);
           }}
@@ -387,7 +446,7 @@ export function Queue({
           {mine.length > 0 && <span className="when">{triage ? `${triage} to triage` : `${shown.length}`}</span>}
           {mine.length > 0 && (
             <button
-              className={`filter-toggle ${open ? "on" : ""} ${filtering ? "applied" : ""}`}
+              className={`icon-btn filter-toggle ${open ? "on" : ""} ${filtering ? "applied" : ""}`}
               aria-label={`Filters for ${name}`}
               aria-pressed={open}
               title={filtering ? `Filters for ${name} (some applied)` : `Filters for ${name}`}
@@ -400,8 +459,23 @@ export function Queue({
               <FilterIcon size={13} />
             </button>
           )}
+          {mine.length > 0 && (
+            <button
+              className="icon-btn refresh"
+              aria-label={`Sync ${name}'s dockets now`}
+              aria-busy={run?.syncing ? true : undefined}
+              title={run?.syncing ? `Syncing ${name}'s dockets…` : refreshTitle(mine)}
+              disabled={!!run?.syncing || !canSync}
+              onClick={(e) => {
+                e.stopPropagation();
+                refresh(w.name, mine);
+              }}
+            >
+              <RefreshIcon size={13} />
+            </button>
+          )}
           <button
-            className="link new-docket"
+            className="icon-btn new-docket"
             aria-label={`New docket in ${name}`}
             title={`New docket in ${name}`}
             onClick={(e) => {
@@ -409,9 +483,28 @@ export function Queue({
               onNewDocket(w.name);
             }}
           >
-            +
+            <PlusIcon size={13} />
           </button>
         </div>
+        {run && !run.syncing && (run.note || run.results.some((x) => x.error)) && (
+          <div className="queue-sync" role="status" aria-label={`Sync of ${name}`}>
+            {run.note && <div className="note">{run.note}</div>}
+            {run.results
+              .filter((x) => x.error)
+              .map((x) => (
+                <div key={x.name} className="err-line">
+                  <span>
+                    <b>{x.title}:</b> {x.error}
+                  </span>
+                </div>
+              ))}
+            {run.results.some((x) => x.error) && (
+              <button className="dismiss" aria-label={`Close ${name}'s sync errors`} title="Close" onClick={() => dismissSync(w.name)}>
+                ×
+              </button>
+            )}
+          </div>
+        )}
         {!folded && open && mine.length > 0 && (
           <div className="queue-filters">
             <input placeholder="Search title or tags…" aria-label={`Search ${name}`} value={f.q} onChange={(e) => setFilter(w.name, { q: e.target.value })} />

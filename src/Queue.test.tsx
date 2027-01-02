@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Docket, Item, Workspace } from "./lib/api";
 
-const api = vi.hoisted(() => ({ setStatus: vi.fn(async () => {}), setUserTags: vi.fn() }));
+const api = vi.hoisted(() => ({
+  setStatus: vi.fn(async () => {}),
+  setUserTags: vi.fn(),
+  syncNow: vi.fn(async (_docket: string) => {}),
+  listDockets: vi.fn(async (): Promise<Docket[]> => []),
+}));
 vi.mock("./lib/api", async (orig) => ({ ...(await orig<typeof import("./lib/api")>()), api }));
 
 import { ALL_DOCKETS, Queue } from "./Queue";
@@ -401,5 +406,92 @@ describe("Queue needs you", () => {
     const row = screen.getByText("Item a").closest("li")!;
     expect(row.querySelectorAll(".needs-you").length).toBe(2);
     expect(screen.getByText("Item b").closest("li")!.querySelector(".needs-you")).toBeNull();
+  });
+});
+
+describe("Queue refresh", () => {
+  const report = (added: number, updated: number, closed: number) => ({ lastSync: 1, lastError: null, lastReport: { added, updated, closed } });
+  const mixed = [
+    docket("web", "app"),
+    docket("ops", "app", { title: "Ops desk" }),
+    docket("design", "app", { title: "Design reviews", paused: true }),
+    docket("off", "app", { pluginReady: false }),
+    docket("infra", "api"),
+  ];
+  const both = [workspace("app", { title: "My app" }), workspace("api")];
+  const button = () => within(app()).getByRole("button", { name: "Sync My app's dockets now" });
+  // Earlier tests' scripted syncs don't carry over.
+  beforeEach(() => {
+    api.syncNow.mockReset().mockImplementation(async () => {});
+    api.listDockets.mockReset().mockResolvedValue([]);
+  });
+
+  it("syncs every unpaused, ready docket in that workspace only, and says which paused ones it skips", async () => {
+    show({ dockets: mixed, workspaces: both });
+    expect(button().getAttribute("title")).toBe("Sync this workspace's dockets now · never synced · skips paused: Design reviews");
+    fireEvent.click(button());
+    await waitFor(() => expect(api.listDockets).toHaveBeenCalled());
+    expect(api.syncNow.mock.calls.map(([d]) => d).sort()).toEqual(["ops", "web"]);
+  });
+
+  it("is disabled while the syncs run, so a second click starts nothing, then shows what came in", async () => {
+    let finish = () => {};
+    api.syncNow.mockImplementation(() => new Promise<void>((r) => (finish = r)));
+    api.listDockets.mockResolvedValue([docket("web", "app", { status: report(2, 0, 1) })]);
+    const { onWorkspace } = show({ dockets: [docket("web", "app")] });
+    fireEvent.click(button());
+    fireEvent.click(button());
+    expect(api.syncNow).toHaveBeenCalledTimes(1);
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(button().getAttribute("aria-busy")).toBe("true");
+    expect(onWorkspace).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(await within(app()).findByRole("status")).toHaveProperty("textContent", "2 new, 1 closed");
+    expect((button() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says up to date, then hides the counts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.listDockets.mockResolvedValue([docket("web", "app", { status: report(0, 0, 0) })]);
+      show({ dockets: [docket("web", "app")] });
+      fireEvent.click(button());
+      expect((await within(app()).findByRole("status")).textContent).toBe("Up to date");
+      await act(async () => vi.advanceTimersByTime(5000));
+      expect(within(app()).queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows each docket whose sync failed until closed", async () => {
+    api.syncNow.mockImplementation(async (d: string) => {
+      if (d === "ops") throw "gh: not logged in";
+    });
+    api.listDockets.mockResolvedValue([docket("web", "app", { status: report(1, 0, 0) }), docket("ops", "app", { title: "Ops desk" })]);
+    show({ dockets: [docket("web", "app"), docket("ops", "app", { title: "Ops desk" })] });
+    fireEvent.click(button());
+    const status = await within(app()).findByRole("status");
+    expect(status.querySelector(".note")?.textContent).toBe("1 new");
+    expect(status.querySelector(".err-line")?.textContent).toBe("Ops desk: gh: not logged in");
+    fireEvent.click(within(status).getByRole("button", { name: "Close My app's sync errors" }));
+    expect(within(app()).queryByRole("status")).toBeNull();
+  });
+
+  it("is disabled when every docket is paused", () => {
+    show({ dockets: [docket("web", "app", { paused: true })] });
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(button().getAttribute("title")).toBe("All of this workspace's dockets are paused");
+  });
+
+  it("makes the header's controls labelled icon buttons", () => {
+    show();
+    for (const name of ["Filters for My app", "Sync My app's dockets now", "New docket in My app"]) {
+      const b = within(app()).getByRole("button", { name });
+      expect(b.tagName).toBe("BUTTON");
+      expect(b.classList.contains("icon-btn")).toBe(true);
+      expect(b.getAttribute("title")).toBeTruthy();
+      expect(b.querySelector("svg")).not.toBeNull();
+    }
   });
 });

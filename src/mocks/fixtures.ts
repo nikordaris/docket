@@ -48,6 +48,9 @@ export interface State {
   agents: AgentState[];
   /** Where each item's branch and pull requests stand (`code.rs`), and the problem reading GitHub. */
   code: CodeView;
+  /** What syncing a docket does, by docket: how long it takes (`Infinity` never finishes), what it
+   * reports, or the error it fails with. Dockets not listed sync at once and find nothing new. */
+  syncs?: Record<string, { delayMs?: number; report?: { added: number; updated: number; closed: number }; error?: string }>;
 }
 
 /** An item's code: on branch `branch`, pushed, up to date, no pull request yet. */
